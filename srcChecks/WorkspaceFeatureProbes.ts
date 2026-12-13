@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import { Database } from 'bun:sqlite';
 import type * as fastify from 'fastify';
 import * as dbUpgrade from '../scripts/Db_Upgrade.js';
-import * as mainEntry from '../src/Main.ts';
+import * as mainEntry from '../src/Flow_A1_Main.ts';
 import * as harnessPrompt from '../src/plugins/bots/HarnessPrompt.ts';
 import * as httpTrace from '../src/plugins/ch_web_api/HttpCore.ts';
 import * as recordUtils from '../src/utils/RecordUtils.ts';
@@ -297,10 +297,10 @@ export async function 检查工作区插件闭环(input: {
       }
       ok(httpTrace.是否静默轮询请求({ method: 'GET', pathname: '/api/workspaces' }) &&
           httpTrace.是否静默轮询请求({ method: 'GET', pathname: '/api/workspaces/ws-alpha/sessions/map' }), '[工作区轮询静默白名单缺失]');
-      const b0 = fs.statSync(app.bus.logFilePath).size;
+      const b0 = fs.statSync(app.bus.trace.logFilePath).size;
       await h.req(fastifyInst, 'GET', '/api/workspaces');
       await h.req(fastifyInst, 'GET', '/api/workspaces/ws-alpha/sessions/map');
-      ok(fs.statSync(app.bus.logFilePath).size === b0, '[工作区轮询刷屏写总日志]');
+      ok(fs.statSync(app.bus.trace.logFilePath).size === b0, '[工作区轮询刷屏写总日志]');
     });
 
 
@@ -461,8 +461,8 @@ export async function 检查工作清单插件闭环(input: {
       const r200 = await h.injectJson(fastifyInst, { method: 'GET', url: '/api/checklist/meta',
         remoteAddress: '10.20.30.40', headers: { authorization: `Bearer ${tok}` } });
       ok(r401.status === 401 && r200.status === 200, '[清单鉴权失败]');
-      if (fs.existsSync(app.bus.logFilePath)) {
-        ok(!fs.readFileSync(app.bus.logFilePath, 'utf8').includes('/api/checklist/meta'), '[清单轮询静默失效]');
+      if (fs.existsSync(app.bus.trace.logFilePath)) {
+        ok(!fs.readFileSync(app.bus.trace.logFilePath, 'utf8').includes('/api/checklist/meta'), '[清单轮询静默失效]');
       }
 
       const m0 = await getMeta();

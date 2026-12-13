@@ -26,8 +26,7 @@ import * as recordUtils from './RecordUtils.ts';
 //  0. 模块常量与校验错误类型
 //==========================================================
 
-/** 合法 HTTP 监听主机字符串校验正则（拒绝空白字符、斜杠、查询符、锚点与空字节）。 */
-const SAFE_LISTEN_HOST_RE = /^[^\s/?#\0]+$/u;
+
 
 /** 机器人配置允许写回的局部更新键集合。 */
 const UPDATABLE_PATCH_KEYS = [
@@ -228,20 +227,6 @@ export function parseConfigYaml(yamlText: string): ConfigSnapshot {
 /** 命令行与健康接口共用展示版本，Bun 打包时嵌入仓根 version.json。 */
 export function readPackageVersion(): string {
   return process.env.JIMUBOTS_PKG_VERSION?.trim() || versionInfo.appVersion;
-}
-
-/** 从磁盘 config.yaml 安全读取可选 server.host 监听主机地址（缺失或非法时返回 undefined）。 */
-export function readServerHostFromConfig(configPath: string): string | undefined {
-  try {
-    if (!fs.existsSync(configPath) || !fs.statSync(configPath).isFile()) return undefined;
-    const rawRecord = recordUtils.toPlainObject(yaml.parse(fs.readFileSync(configPath, 'utf8')));
-    const serverObj = recordUtils.toPlainObject(rawRecord.server);
-    const rawHost = recordUtils.readStringField({ record: serverObj, keys: ['host'] });
-    if (rawHost.length === 0 || !SAFE_LISTEN_HOST_RE.test(rawHost)) return undefined;
-    return rawHost;
-  } catch {
-    return undefined;
-  }
 }
 
 //==========================================================

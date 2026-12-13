@@ -1,6 +1,6 @@
 [package]
 name = "jimubots-shell"
-version = "1.0.1"
+version = "1.0.2"
 description = "XGAI Minimal Zero-Business-Logic Tauri v2 Desktop Shell"
 authors = ["jimubots contributors"]
 license = "MIT OR Apache-2.0"

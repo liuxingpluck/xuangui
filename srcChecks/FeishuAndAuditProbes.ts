@@ -13,7 +13,7 @@ import { Database } from 'bun:sqlite';
 import type * as fastify from 'fastify';
 import * as dbUpgrade from '../scripts/Db_Upgrade.js';
 import type { JimuApp } from '../src/Bus.ts';
-import * as mainEntry from '../src/Main.ts';
+import * as mainEntry from '../src/Flow_A1_Main.ts';
 import * as feishuRt from '../src/plugins/ch_feishu/ClientRuntime.ts';
 import * as feishuDedupe from '../src/plugins/ch_feishu/DedupeStore.ts';
 import * as httpAuth from '../src/plugins/ch_web_api/HttpCore.ts';

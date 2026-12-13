@@ -3,7 +3,7 @@
  * 1. 基于 Fastify 5 挂载桌面端（`dist/web/`）与手机版（`/m/`）前端界面，默认独立开发端口 `127.0.0.1:30086`；
  * 2. 以 Drizzle `webPreferencesTable` 为唯一表结构源登记 `web_preferences`，并集中装配全套业务与开放 API 路由；
  * 3. 核心导出：`webPreferencesTable`、`WebApiChannel`（暴露 `host` / `port` / `baseUrl` / `startListening`）。
- * 上游调用方：`src/plugins/Index.ts`、`srcChecks/`；
+ * 上游调用方：`src/Flow_A1_Main.ts`、`srcChecks/`；
  * 下游依赖：`HttpCore.ts`、`StaticServe.ts` 及全部 7 组 `*Routes.ts` 路由模块。
  */
 import * as cordis from 'cordis';

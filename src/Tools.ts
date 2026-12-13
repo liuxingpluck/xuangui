@@ -4,7 +4,7 @@
  * 2. 架构边界：零依赖 `resources` / `sessions`，全部内建文件与子会话工具由独立插件 `src/plugins/builtin-tools/` 注册；
  * 3. 核心导出：`Tools` 服务类及静态能力清单 `Tools.manifest`（提供 `register` / `listForKind` / `listAll` / `execute`）；
  * 4. 上下游协作：
- *    - 上游调用方：由 `src/Main.ts` 装配，被各领域插件注册工具，被 `src/flows/RunSessionFlow.ts` 在模型调用工具时触发；
+ *    - 上游调用方：由 `src/Flow_A1_Main.ts` 装配，被各领域插件注册工具，被 `src/Flow_B3_Turn.ts` 在模型调用工具时触发；
  *    - 下游协作者：通过 `Bus` 发出串行关口事件 `session/before-tool`，供安全审查与审批插件拦截或中止。
  */
 import * as cordis from 'cordis';
@@ -83,7 +83,7 @@ export class Tools extends cordis.Service {
 
   /**
    * 执行单个工具调用：先经关口三（`session/before-tool`）串行检查 `deny`/`stop`，再校验可见性与必填参数后执行。
-   * 调用方：由 `src/flows/RunSessionFlow.ts` 在主循环拿到模型 toolCall 后逐个触发；
+   * 调用方：由 `src/Flow_B3_Turn.ts` 在主循环拿到模型 toolCall 后逐个触发；
    * 边界：任何工具抛出的异常都会被捕获并包装为 `isError: true` 的工具输出文本，不中断会话主循环。
    */
   async execute(input: types.ToolExecuteInput): Promise<types.ToolOutcome> {

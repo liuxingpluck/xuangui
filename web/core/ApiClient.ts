@@ -553,10 +553,10 @@ export async function fetchFeishuStatus(input?: { readonly silent?: boolean }): 
 
 /** 读取单会话服务端执行轨迹日志（GET ./api/sessions/:id/log）。 */
 export async function fetchSessionLog(input: {
-  readonly sessionId: string; readonly silent?: boolean;
+  readonly sessionId: string; readonly silent?: boolean; readonly rawOnly?: boolean;
 }): Promise<types.SessionLogResponse> {
   const res = await httpBase.requestJson<Partial<types.SessionLogResponse>>({
-    path: `./api/sessions/${encodeURIComponent(input.sessionId)}/log`,
+    path: `./api/sessions/${encodeURIComponent(input.sessionId)}/log` + (input.rawOnly ? '?view=raw' : ''),
     reason: '读取单会话执行轨迹日志', silent: input.silent === true,
   });
   return {

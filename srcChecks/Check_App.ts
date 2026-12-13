@@ -15,7 +15,8 @@ import * as busService from '../src/Bus.ts';
 import type * as webApiPlugin from '../src/plugins/ch_web_api/Index.ts';
 import * as modelRunnerPlugin from '../src/plugins/model-runner/Index.ts';
 import * as resourcesPlugin from '../src/Resources.ts';
-import * as sessionsPlugin from '../src/sessions/Sessions.ts';
+import * as tracing from '../src/trace/Tracer.ts';
+import * as sessionsPlugin from '../src/Sessions.ts';
 import * as toolsPlugin from '../src/Tools.ts';
 import type { EventDispatchMode, ModuleManifest, SessionMessage } from '../src/types/Types.ts';
 import * as checkSuiteRegistry from './CheckSuiteRegistry.ts';
@@ -37,14 +38,12 @@ const APP_DIR = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '
 /** 允许直接使用底层 ctx 原语的基础设施文件白名单。 */
 const RAW_CTX_EXEMPT_FILES = new Set<string>([
   'Bus.ts', /** 总线显式门面本身封装 Cordis 原语 */
-  'trace/Tracer.ts', /** 总线追踪上下文控制器协同封装 */
 ]);
 
 /** 禁止业务源码以小写形式调用的公开 Bus 方法列表。 */
 const LOWER_BUS_RE = new RegExp(
   '\\bbus\\.(' + [
     'mount', 'callFn', 'readVal', 'emit', 'on', 'registerManifest',
-    'setTraceSink', 'runWithScope', 'runTraceEntry', 'emitCustomLine', 'writeDirectLine', 'runSilent',
   ].join('|') + ')\\s*\\(',
   'gu',
 );
@@ -157,8 +156,8 @@ function runStaticScans(
     const cleanText = stripCommentsKeepLines(rawText);
     // 限制关键关口的发起位置，禁止插件通过声明同名事件取得循环推进权。
     const drivesTurn = /\.Emit\(\s*\{[^}]*?event:\s*['"]session\/(before-model|call-model|after-model|after-tool)['"]/u;
-    if (relPath !== 'flows/RunSessionFlow.ts' && drivesTurn.test(cleanText)) {
-      errors.push('[会话推进越界] ' + relPath + ' 只能反馈给 RunSessionFlow');
+    if (relPath !== 'Flow_B3_Turn.ts' && drivesTurn.test(cleanText)) {
+      errors.push('[会话推进越界] ' + relPath + ' 只能反馈给 Flow_B3_Turn');
     }
     if (/\b(?:from\s+|import\s*\(\s*)['"](?:[^'"]*\/)?(?:srcChecks|checks)\//u.test(cleanText)) {
       errors.push(`[目录隔离违例] 运行期源码 ${relPath} 禁止导入离线探针目录 srcChecks/`);
@@ -201,9 +200,9 @@ async function checkBusFirstAndLogFile(errors: string[]): Promise<void> {
   await h.withTempDir('jimu-bus-log-', async (tempLogDir) => {
     const probeCtx = new cordis.Context();
     const capturedLogs: string[] = [];
-    const probeBus = new busService.Bus(probeCtx, {
+    const probeBus = new busService.Bus({ ctx: probeCtx, trace: new tracing.Tracer({
       logDir: tempLogDir, consoleLog: false, onLog: (line) => capturedLogs.push(line),
-    });
+    }) });
     try {
       // 1. 挂载临时三大骨架插件并注册竞争监听器验证 first 短路语义
       await probeBus.Mount({
@@ -243,11 +242,11 @@ async function checkBusFirstAndLogFile(errors: string[]): Promise<void> {
           && l.includes('首响应返回 true 并立即收口') && l.includes('| 响应=session/call-model'),
       );
       h.check(errors, hasEmit && hasHandle, '[竖线日志缺失] bus.emit + bus.on 未输出完整 [EMIT] 或缩进 [HANDLE] 日志');
-      const exists = fs.existsSync(probeBus.logFilePath);
-      h.check(errors, /jimu-\d{8}\.log$/u.test(probeBus.logFilePath) && exists,
-        `[日志落盘失败] 未按天生成日志文件：${probeBus.logFilePath}`);
+      const exists = fs.existsSync(probeBus.trace.logFilePath);
+      h.check(errors, /jimu-\d{8}\.log$/u.test(probeBus.trace.logFilePath) && exists,
+        `[日志落盘失败] 未按天生成日志文件：${probeBus.trace.logFilePath}`);
       if (exists) {
-        const disk = fs.readFileSync(probeBus.logFilePath, 'utf8');
+        const disk = fs.readFileSync(probeBus.trace.logFilePath, 'utf8');
         h.check(errors, disk.includes('[EMIT]') && disk.includes('[HANDLE]'),
           '[落盘内容缺失] 按天日志文件未写入 [EMIT] / [HANDLE] 记录');
       }

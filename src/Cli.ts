@@ -1,13 +1,13 @@
 /**
  * 积木 AI 极简命令行对话入口（v0.8.106）：
- * 1. 核心职责：解析 CLI 参数并经 `src/Main.ts` 装配精简运行时（关闭飞书长连接与定时任务），跑通单轮真实模型对话；
+ * 1. 核心职责：解析 CLI 参数并经 `src/Flow_A1_Main.ts` 装配精简运行时（关闭飞书长连接与定时任务），跑通单轮真实模型对话；
  * 2. 核心导出：`parseCliArgs`（解析参数切片）、`runCli`（执行单轮对话并返回进程退出码 0/1/2）；
  * 3. 上下游协作：
  *    - 上游调用方：用户通过 `bun src/Cli.ts "<提问>"` 直接启动，或由 CLI 自检脚本导入 `runCli` 验证；
- *    - 下游协作者：调用 `src/Main.ts` 总装应用，经 Bus 协同 `resources` 与 `sessions` 完成创建、执行与停机回收。
+ *    - 下游协作者：调用 `src/Flow_A1_Main.ts` 总装应用，经 Bus 协同 `resources` 与 `sessions` 完成创建、执行与停机回收。
  */
 import * as util from 'node:util';
-import * as mainEntry from './Main.ts';
+import * as mainEntry from './Flow_A1_Main.ts';
 import type { CliOptions } from './types/Types.ts';
 import * as recordUtils from './utils/RecordUtils.ts';
 
@@ -67,7 +67,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   const app = await mainEntry.createApp({
     dataDir: options.dataDir,
     configPath: options.configPath,
-    feishu: { enabled: false },
+    webApi: { enabled: false }, feishu: { enabled: false },
     scheduler: { autoStart: false },
     argv,
   });

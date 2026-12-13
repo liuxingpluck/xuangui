@@ -4,7 +4,7 @@
  * 2. 提供全媒体出站发送引擎：支持 5 种来源（`base64` / `content` / `attachmentId` / `filePath` / `url`）与
  *    6 种飞书消息形态（`image` / `file` / `audio` / `media` / `post` / `card`），并内置敏感路径与 SSRF 硬防线；
  * 3. 核心导出：`ChFeishu`、`MAX_OUTBOUND_FILE_BYTES`、`resolveFeishuUploadFileType`、`sendOutboundFile`、`sendOutboundCard`。
- * 上游调用方：`src/plugins/Index.ts`、`builtin-tools/CompanionOps.ts`、`ch_web_api/FeatureRoutes.ts`；
+ * 上游调用方：`src/Flow_A1_Main.ts`、`builtin-tools/CompanionOps.ts`、`ch_web_api/FeatureRoutes.ts`；
  * 下游依赖：`ClientRuntime.ts`、`DedupeStore.ts`、`utils/BoardAndRoomUtils.ts`、`utils/PathGuard.ts`。
  */
 import * as fs from 'node:fs';
@@ -600,10 +600,9 @@ export class ChFeishu extends cordis.Service {
     summary: '飞书多应用 WS 长连接渠道插件（去重、媒体落盘、安全隔离与连发合并）',
     inject: ['resources', 'store', 'bots'],
     emits: [],
-    listens: [
-      { event: 'app/ready', handler: 'onAppReady', description: '应用就绪后按配置启动飞书 WS 长连接' },
-    ],
+    listens: [],
     exports: [
+      { name: 'startAll', kind: 'method', description: '装配完成后启动飞书连接' },
       { name: 'status', kind: 'method', description: '查询飞书多应用脱敏运行状态快照' },
       { name: 'reconnect', kind: 'method', description: '触发指定或全部启用飞书应用重连' },
       { name: 'sendText', kind: 'method', description: '向飞书聊天分片发送纯文本消息' },
@@ -614,8 +613,6 @@ export class ChFeishu extends cordis.Service {
 
   /** 总线门面，用于与 resources / store / bots 插件受控通信。 */
   private readonly bus: Bus;
-  /** 是否在 `app/ready` 时自动建立飞书 WS 长连接（自检/单测可关闭）。 */
-  private readonly autoConnect: boolean;
   /** 停机标记：置 `true` 后拒绝入站/出站操作。 */
   private disposed = false;
   /** 解析后的飞书渠道配置快照。 */
@@ -631,23 +628,19 @@ export class ChFeishu extends cordis.Service {
     readonly reactionId: string;
   }>();
 
-  /** 构造飞书渠道插件：解析配置、初始化去重表与运行时并在卸载时释放全部长连接。 */
+  /** 构造飞书渠道插件：接收 A3 解析的配置、初始化去重表与运行时并在卸载时释放全部长连接。 */
   constructor(
     ctx: cordis.Context,
     config: {
       readonly bus: Bus;                            /** 总线门面 */
-      readonly autoConnect?: boolean;               /** 是否自动建立 WS 长连接 */
+      readonly channel: rt.FeishuConfig;            /** 已校验的渠道配置 */
       readonly sdkFactory?: rt.FeishuSdkFactory;    /** 可选自定义 SDK 工厂 */
     },
   ) {
     super(ctx, 'feishu');
     this.bus = config.bus;
-    this.autoConnect = config.autoConnect !== false;
 
-    const appConfig = this.bus.ReadVal({
-      from: 'ch_feishu', plugin: 'resources', key: 'config', reason: '初始化：读取 config.yaml 中的 channels.feishu 配置',
-    });
-    this.feishuConfig = rt.parseFeishuConfig({ config: appConfig });
+    this.feishuConfig = config.channel;
     this.warnIfWhitelistEmpty();
 
     this.dedupe = new dedupeStore.FeishuDedupeStore({ bus: this.bus });
@@ -658,24 +651,16 @@ export class ChFeishu extends cordis.Service {
       onInboundEvent: (payload) => this.handleInboundEvent(payload),
     });
 
-    this.bus.On({
-      module: 'ch_feishu', event: 'app/ready', handlerName: 'onAppReady',
-      reason: '应用就绪后启动已启用飞书应用长连接',
-      handler: () => {
-        if (this.autoConnect && this.feishuConfig.enabled && !this.disposed) {
-          void this.runtime.startAll().catch((err: unknown) => {
-            const secrets = this.feishuConfig.apps.map((item) => item.appSecret);
-            const safeMsg = rt.sanitizeSecretText({ text: recordUtils.getErrorMessage(err), secrets });
-            console.error(`[ch_feishu] 启动飞书长连接失败: ${safeMsg}`);
-          });
-        }
-      },
-    });
     this.ctx.effect(() => async () => {
       this.disposed = true;
       this.dedupe.stop();
       await this.runtime.stopAll();
     });
+  }
+
+  /** 由 A1 显式启动连接，断线重连和关闭由渠道管理。 */
+  async startAll(): Promise<void> {
+    if (!this.disposed && this.feishuConfig.enabled) await this.runtime.startAll();
   }
 
   /** 启动阶段检查各启用应用的白名单配置，全空且未允许全员时输出明确安全警告。 */

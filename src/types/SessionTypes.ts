@@ -187,13 +187,6 @@ export interface MergeOutcome {
   readonly count: number;       /** 本批合并的碎片总条数 */
 }
 
-/** 提交一条待合并碎片消息的入参。 */
-export interface MergeMessageInput {
-  readonly key: string;                                        /** 合并分组键 */
-  readonly text: string;                                       /** 本条消息正文 */
-  readonly dispatch: (text: string) => Promise<MergedTurn>;    /** 窗口收口后用合并文本开跑会话 */
-}
-
 /** Bots 统一渠道收件入口入参（供 web / feishu / cli 等所有入站渠道调用）。 */
 export interface ReceiveMessageInput {
   readonly channel: string;                       /** 来源渠道标识（如 web / feishu / cli） */

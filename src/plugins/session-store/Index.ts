@@ -766,7 +766,7 @@ WHERE bm.bot_id = ? ${cursorClause} ORDER BY bm.created_at DESC, bm.id DESC LIMI
     }
 
     // 2. 清理 logs/sessions/ 下的单会话切片日志、轨迹 JSONL、可读审计 Markdown、提示词快照与 logs/payloads/ 快照
-    const logDir = this.bus.logDirPath;
+    const logDir = this.bus.trace.logDirPath;
     if (logDir.length > 0 && fs.existsSync(logDir)) {
       const sessionsDir = path.join(logDir, 'sessions');
       if (fs.existsSync(sessionsDir)) {

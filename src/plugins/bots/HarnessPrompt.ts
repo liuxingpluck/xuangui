@@ -1,9 +1,9 @@
 /**
- * 积木 AI 机器人提示词分段、独立提示词文件、连发合并、外置中继路由与自动标题助手（归属 `bots` 插件，v0.8.106）：
+ * 积木 AI 机器人提示词分段、独立提示词文件、外置中继路由与自动标题助手（归属 `bots` 插件，v0.8.106）：
  * 1. 提示词与文件：维护 DeepSeek Harness 基础段、积木 AI 覆盖段（含画布/前后台分工）与 `prompts/` 目录按序解析；
- * 2. 合帧与中继：提供 1 秒固定窗口连发消息合并器与 `config.yaml` `relay` 多级动态分流路由；
- * 3. 静默标题：每轮对话收敛后在 `bus.RunSilent` 静默域中异步提炼 8~16 字目的标题并落盘；
- * 4. 上游调用方：由 `src/plugins/bots/Index.ts` 与 `src/plugins/bots/ChannelInbox.ts` 调用。
+ * 2. 中继：提供 `config.yaml` `relay` 多级动态分流路由；
+ * 3. 静默标题：每轮对话收敛后在 `bus.trace.RunSilent` 静默域中异步提炼 8~16 字目的标题并落盘；
+ * 4. 上游调用方：由 `src/plugins/bots/Index.ts` 与 `src/Flow_B1_Message.ts` 调用。
  */
 
 //==========================================================
@@ -15,8 +15,6 @@ import type { Bus } from '../../Bus.ts';
 import * as tracer from '../../trace/Tracer.ts';
 import type {
   ConfigSnapshot,
-  MergeMessageInput,
-  MergeOutcome,
   PromptSegmentRecord,
   SessionInstance,
 } from '../../types/Types.ts';
@@ -41,8 +39,6 @@ const BOTS_SUBDIR_NAME = 'bots';
 /** 机器人文件 ID 安全白名单正则（防止目录穿越）。 */
 const SAFE_BOT_ID_RE = /^[\p{L}\p{N}_-]{1,64}$/u;
 
-/** 1 秒连发合帧默认窗口毫秒数。 */
-export const DEFAULT_MERGE_WINDOW_MS = 1000;
 
 /** 自动提炼纯文本标题的最大保留字符数。 */
 const MAX_AUTO_TITLE_CHARS = 24;
@@ -239,60 +235,8 @@ export function 解析机器人提示词清单(input: {
 }
 
 //==========================================================
-//  2. 1 秒连发合帧与外置中继路由（原 MessageMerge + RelayRoutingHelper）
+//  2. 外置中继路由
 //==========================================================
-
-/** 单个连发合帧窗口槽位状态。 */
-interface MergeBatchSlot {
-  readonly texts: string[];                               /** 累计到达正文列表 */
-  readonly resolves: Array<(r: MergeOutcome) => void>;    /** 等待兑现回调队列 */
-  readonly rejects: Array<(e: unknown) => void>;          /** 等待拒绝回调队列 */
-  readonly timer: ReturnType<typeof setTimeout>;          /** 窗口到期定时器 */
-}
-
-/** 创建 1 秒连发合并器：同键窗口期内累计正文，到期 \n 拼起派发一次。 */
-export function 创建连发合并器(options: {
-  readonly windowMs?: number;  /** 可选窗口毫秒数 */
-} = {}): {
-  readonly add: (i: MergeMessageInput) => Promise<MergeOutcome>;    /** 提交消息入窗函数 */
-  readonly clear: () => void;                                       /** 停机清理全部定时器 */
-} {
-  let windowMs = DEFAULT_MERGE_WINDOW_MS;
-  if (typeof options.windowMs === 'number' && options.windowMs >= 0) windowMs = options.windowMs;
-  const batches = new Map<string, MergeBatchSlot>();
-
-  const add = (input: MergeMessageInput): Promise<MergeOutcome> => new Promise((resolve, reject) => {
-    const slot = batches.get(input.key);
-    if (slot !== undefined) {
-      slot.texts.push(input.text);
-      slot.resolves.push(resolve);
-      slot.rejects.push(reject);
-      return;
-    }
-    const texts = [input.text];
-    const resolves: Array<(r: MergeOutcome) => void> = [resolve];
-    const rejects: Array<(e: unknown) => void> = [reject];
-    const timer = setTimeout(() => {
-      batches.delete(input.key);
-      void input.dispatch(texts.join('\n')).then(
-        (turn) => {
-          const count = resolves.length;
-          for (let idx = 0; idx < count; idx += 1) resolves[idx]({ turn, index: idx, count });
-        },
-        (err: unknown) => {
-          for (const fail of rejects) fail(err);
-        },
-      );
-    }, windowMs);
-    batches.set(input.key, { texts, resolves, rejects, timer });
-  });
-
-  const clear = (): void => {
-    for (const item of batches.values()) clearTimeout(item.timer);
-    batches.clear();
-  };
-  return { add, clear };
-}
 
 /** 判断入站规则列表首条命中项并返回目标 helper 名称。 */
 function matchRuleList(list: unknown, match: (rec: Record<string, unknown>) => boolean): string {
@@ -456,7 +400,7 @@ function resolveTitleSummaryModel(bus: Bus, sessionModel: string): string {
   return fastHit !== undefined ? fastHit.full : (directModels[0]?.full ?? '');
 }
 
-/** 响应 `session/change` 事件：若满足条件，在 `bus.RunSilent` 静默上下文触发后台标题提炼。 */
+/** 响应 `session/change` 事件：若满足条件，在 `bus.trace.RunSilent` 静默上下文触发后台标题提炼。 */
 export function scheduleSessionTitleUpdate(input: {
   readonly bus: Bus;                     /** 总线门面 */
   readonly session: SessionInstance;     /** 变更后的会话实例 */
@@ -486,7 +430,7 @@ export function scheduleSessionTitleUpdate(input: {
 
 
   // 3. 在静默总线域异步请求模型并回写自动标题（任何异常均静默消化）
-  bus.RunSilent(() => {
+  bus.trace.RunSilent(() => {
     void (async () => {
       const rawTitle = await bus.CallFn({
         from: 'bots',

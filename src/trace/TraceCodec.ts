@@ -756,20 +756,52 @@ export function buildTraceStep(input: {
   };
 }
 
+/** 仅读取日志文件尾部指定字节窗口并按行切分，防止超大日志文件占满内存。 */
+export async function readLogFileTailLines({ filePath, maxBytes }: {
+  filePath: string;    /** 文件路径 */
+  maxBytes: number;    /** 最大读取字节数 */
+}): Promise<string[]> {
+  const handle = await fs.open(filePath, 'r');
+  try {
+    const stat = await handle.stat();
+    if (stat.size <= 0) return [];
+    const readBytes = Math.min(stat.size, maxBytes);
+    const offset = stat.size - readBytes;
+    const buffer = Buffer.allocUnsafe(readBytes);
+    let totalRead = 0;
+    while (totalRead < readBytes) {
+      const chunk = await handle.read(buffer, totalRead, readBytes - totalRead, offset + totalRead);
+      if (chunk.bytesRead <= 0) break;
+      totalRead += chunk.bytesRead;
+    }
+    let rawText = buffer.subarray(0, totalRead).toString('utf8');
+    if (offset > 0) {
+      const firstNewline = rawText.indexOf('\n');
+      if (firstNewline >= 0) rawText = rawText.slice(firstNewline + 1);
+    }
+    const splitLines = rawText.split(/\r?\n/u);
+    if (splitLines.length > 0 && splitLines[splitLines.length - 1] === '') splitLines.pop();
+    return splitLines;
+  } finally {
+    await handle.close();
+  }
+}
+
 /** 异步读取指定会话 .trace.jsonl 文件尾部最多 maxSteps 条结构化步骤（文件缺失返回 []）。 */
 export async function readTailSteps(input: {
   readonly filePath: string;    /** trace.jsonl 文件完整路径 */
   readonly maxSteps: number;    /** 尾部保留最大条数 */
 }): Promise<StructuredTraceStep[]> {
   if (input.filePath.length === 0) return [];
-  let rawText: string;
+  let lines: string[];
   try {
-    rawText = await fs.readFile(input.filePath, 'utf8');
+    // 最多读取末尾 4 MiB。跳过跨窗口的残行，避免每次刷新重读整个会话。
+    lines = await readLogFileTailLines({ filePath: input.filePath, maxBytes: 4 * 1024 * 1024 });
   } catch {
     return [];
   }
   const steps: StructuredTraceStep[] = [];
-  for (const line of rawText.split(/\r?\n/u)) {
+  for (const line of lines.slice(-input.maxSteps)) {
     const trimmed = line.trim();
     if (trimmed.length === 0) continue;
     try {
@@ -781,5 +813,5 @@ export async function readTailSteps(input: {
       // 忽略并发追加或截断导致的残缺行，保证接口稳定返回已落盘步骤。
     }
   }
-  return steps.length <= input.maxSteps ? steps : steps.slice(steps.length - input.maxSteps);
+  return steps;
 }

@@ -405,7 +405,12 @@ export class SessionReadableDocManager {
       from: 'bots', plugin: 'resources', fn: 'listEventBindings', args: [], reason: '获取启动时的监听关系',
     });
     const lines = [
-      '# 玄圭 AI · 启动全景', '', '会话推进入口　src/flows/RunSessionFlow.ts → 处理本轮消息',
+      '# 玄圭 AI · 启动全景', '',
+      '启动　src/Flow_A1_Main.ts → A2 HTTP / A3 飞书（按配置）',
+      '新消息　B1 合并与分流 → B2 运行会话 → B3 推理和工具',
+      '会话推进入口　src/Flow_B3_Turn.ts → runTurn',
+      '可选分支　B4 长上下文压缩（如有需要） · C1 工作子会话 → B2',
+      '日志归属　A1 创建 Trace，B2 绑定会话编号。执行顺序由 Flow 决定。',
       '', '## 会话关口与响应者', '',
     ];
     for (const item of modules.flatMap((m) => m.emits)) {

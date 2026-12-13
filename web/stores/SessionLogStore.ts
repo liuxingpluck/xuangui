@@ -81,11 +81,17 @@ export const useSessionLogStore = zustand.create<SessionLogStoreState>((set, get
   /** 拉取指定会话的服务端切片执行轨迹日志并在尾部确有增量时更新状态。 */
   const fetchAndApply = async (cleanId: string, silent: boolean): Promise<void> => {
     // 1. 去重守卫并向服务端拉取执行轨迹日志与结构化步骤
-    if (!cleanId || inFlightLogIds.has(cleanId)) return;
-    inFlightLogIds.add(cleanId);
+    const mode = get().viewMode;
+    if (mode === 'readable') {
+      if (get().loading) set({ loading: false });
+      return;
+    }
+    const key = cleanId + '/' + mode;
+    if (!cleanId || inFlightLogIds.has(key)) return;
+    inFlightLogIds.add(key);
     try {
-      const res = await apiClient.fetchSessionLog({ sessionId: cleanId, silent });
-      if (get().targetSessionId !== cleanId) return;
+      const res = await apiClient.fetchSessionLog({ sessionId: cleanId, silent, rawOnly: mode === 'raw' });
+      if (get().targetSessionId !== cleanId || get().viewMode !== mode) return;
 
 
       // 2. 静默轮询场景比对末尾日志行与末尾步骤指纹，无变化时直接跳过 set 避免闪烁
@@ -100,10 +106,10 @@ export const useSessionLogStore = zustand.create<SessionLogStoreState>((set, get
       if (silent && (prevLines.length > 0 || prevSteps.length > 0) && sameLen && sameTail && sameStep) return;
       set({ lines: res.lines, treeSteps: nextSteps, loading: false, error: '' });
     } catch (err: unknown) {
-      if (get().targetSessionId !== cleanId) return;
+      if (get().targetSessionId !== cleanId || get().viewMode !== mode) return;
       set({ loading: false, error: commonUtils.extractErrorMessage({ err, fallback: '加载会话执行轨迹失败' }) });
     } finally {
-      inFlightLogIds.delete(cleanId);
+      inFlightLogIds.delete(key);
     }
   };
 
@@ -132,7 +138,12 @@ export const useSessionLogStore = zustand.create<SessionLogStoreState>((set, get
 
     /** 切换执行轨迹展示视图模式与大屏宽表放大状态。 */
     setViewMode(input): void {
-      if (get().viewMode !== input.viewMode) set({ viewMode: input.viewMode });
+      const { viewMode, targetSessionId, open } = get();
+      if (viewMode === input.viewMode) return;
+      set({ viewMode: input.viewMode });
+      if (open && targetSessionId) {
+        void fetchAndApply(targetSessionId, false);
+      }
     },
     toggleExpanded(): void {
       set((prev) => ({ expanded: !prev.expanded }));

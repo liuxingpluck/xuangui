@@ -6,7 +6,7 @@
  * 上游调用方：`srcChecks/Check_App.ts`；下游依赖：全仓插件入口与 5 个 `*Probes.ts` 套件。
  */
 import type * as fastify from 'fastify';
-import * as mainEntry from '../src/Main.ts';
+import * as mainEntry from '../src/Flow_A1_Main.ts';
 import * as botsPlugin from '../src/plugins/bots/Index.ts';
 import * as builtinToolsPlugin from '../src/plugins/builtin-tools/Index.ts';
 import * as externalFlows from '../src/plugins/ExternalFlows.ts';
@@ -21,7 +21,7 @@ import * as sessionStorePlugin from '../src/plugins/session-store/Index.ts';
 import * as storePlugin from '../src/plugins/store/Index.ts';
 import * as workspacesPlugin from '../src/plugins/workspaces/Index.ts';
 import * as resourcesPlugin from '../src/Resources.ts';
-import * as sessionsPlugin from '../src/sessions/Sessions.ts';
+import * as sessionsPlugin from '../src/Sessions.ts';
 import * as toolsPlugin from '../src/Tools.ts';
 import type { ModuleManifest } from '../src/types/Types.ts';
 import * as coreProbes from './CoreRuntimeProbes.ts';
@@ -59,7 +59,7 @@ export function buildStaticCheckCatalog(): {
   const entries: ReadonlyArray<readonly [string, ModuleManifest]> = [
     ['Resources.ts', resourcesPlugin.Resources.manifest],
     ['Tools.ts', toolsPlugin.Tools.manifest],
-    ['sessions/Sessions.ts', sessionsPlugin.Sessions.manifest],
+    ['Sessions.ts', sessionsPlugin.Sessions.manifest],
     ['plugins/builtin-tools/Index.ts', builtinToolsPlugin.BuiltinTools.manifest],
     ['plugins/ExternalFlows.ts', externalFlows.manifest],
     ['plugins/store/Index.ts', storePlugin.Store.manifest],
@@ -73,17 +73,20 @@ export function buildStaticCheckCatalog(): {
     ['plugins/model-tree/Index.ts', modelTreePlugin.ModelTree.manifest],
     ['plugins/ch_web_api/Index.ts', webApiPlugin.WebApiChannel.manifest],
     ['plugins/ch_feishu/Index.ts', feishuPlugin.ChFeishu.manifest],
-    ['Main.ts', mainEntry.APP_MANIFEST],
+    ['Flow_A1_Main.ts', mainEntry.APP_MANIFEST],
   ];
   const manifests = entries.map(([, m]) => m);
   const fileEmits = new Map<string, ReadonlySet<string>>(
     entries.map(([rel, m]) => [rel, new Set(m.emits.map((spec) => spec.event))]),
   );
   // 会话实体只发布消息与状态事实。模型推进、审查和战报只允许从主流程派发。
-  const notices = new Set(['session/new-message', 'session/change']);
+  const notices = new Set(['session/new-message', 'session/change', 'session/run-finished']);
   const gates = sessionsPlugin.Sessions.manifest.emits.map((s) => s.event).filter((event) => !notices.has(event));
-  fileEmits.set('sessions/Sessions.ts', notices);
-  fileEmits.set('flows/RunSessionFlow.ts', new Set(gates));
+  fileEmits.set('Flow_B1_Message.ts', new Set(botsPlugin.Bots.manifest.emits.map((s) => s.event)));
+  fileEmits.set('plugins/bots/Index.ts', new Set());
+  fileEmits.set('Sessions.ts', new Set());
+  fileEmits.set('Flow_B2_Session.ts', notices);
+  fileEmits.set('Flow_B3_Turn.ts', new Set(gates));
   return { manifests, fileEmits };
 }
 

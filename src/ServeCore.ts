@@ -5,13 +5,13 @@
  * 3. 核心导出：`ServeCliOptions`、`parseServeArgs`、`formatServeVersionLine`、`runServe`、`startServeMain`；
  * 4. 上下游协作：
  *    - 上游调用方：由 `src/Serve.js` 垫片、编译后可执行文件或直接 `bun src/ServeCore.ts` 启动；
- *    - 下游协作者：调用 `src/Main.ts` 总装应用并开启 `webApi` 插件，委托 `src/utils/ConfigUtils.ts` 读取版本号与默认主机。
+ *    - 下游协作者：调用 `src/Flow_A1_Main.ts` 总装应用并按配置开启渠道，委托 `src/utils/ConfigUtils.ts` 读取版本号。
  */
 import * as path from 'node:path';
 import * as url from 'node:url';
 import * as util from 'node:util';
 import type { JimuApp } from './Bus.ts';
-import * as mainEntry from './Main.ts';
+import * as mainEntry from './Flow_A1_Main.ts';
 import * as configUtils from './utils/ConfigUtils.ts';
 import * as recordUtils from './utils/RecordUtils.ts';
 
@@ -32,6 +32,7 @@ export interface ServeCliOptions {
   readonly dbPath?: string;          /** 可选 SQLite 数据库文件路径 */
   readonly host: string;             /** 监听主机地址 */
   readonly hostExplicit: boolean;    /** 命令行是否显式传入 --host */
+  readonly portExplicit: boolean;    /** 是否显式传入 --port */
   readonly port: number;             /** 监听端口号 */
   readonly showVersion: boolean;     /** 是否请求打印版本后立即退出 */
 }
@@ -80,7 +81,7 @@ export function parseServeArgs(argv: readonly string[]): ServeCliOptions {
   }
   return {
     dataDir, configPath: parsed.values.config, dbPath: parsed.values.db,
-    host, hostExplicit, port, showVersion,
+    host, hostExplicit, port, portExplicit: parsed.values.port !== undefined, showVersion,
   };
 }
 
@@ -93,34 +94,15 @@ export function formatServeVersionLine(): string {
 // 三、服务启动与进程信号托管
 //==========================================================
 
-/**
- * 启动 HTTP 服务并输出实际监听基址横幅。
- * 若命令行未显式指定 `--host`，提前探测目标 `config.yaml` 的 `server.host` 作为默认绑定地址。
- */
+/** 传入显式地址覆盖项。HTTP 与飞书是否启动分别由 A2、A3 读取配置。 */
 export async function runServe(argv: readonly string[]): Promise<JimuApp> {
-  // 1. 解析启动参数并回读配置文件中的默认 server.host
   const opts = parseServeArgs(argv);
-  let effectiveHost = opts.host;
-  if (!opts.hostExplicit) {
-    let targetConfigPath = path.join(path.resolve(opts.dataDir), 'config.yaml');
-    if (opts.configPath !== undefined && opts.configPath.trim().length > 0) {
-      targetConfigPath = path.resolve(opts.configPath);
-    }
-    const configuredHost = configUtils.readServerHostFromConfig(targetConfigPath);
-    if (configuredHost !== undefined) effectiveHost = configuredHost;
-  }
-
-
-  // 2. 装配应用并自动监听 Web API 端口，打印实际监听基址横幅
-  const app = await mainEntry.createApp({
+  const host = opts.hostExplicit ? opts.host : undefined;
+  const port = opts.portExplicit ? opts.port : undefined;
+  return mainEntry.createApp({
     dataDir: opts.dataDir, configPath: opts.configPath, dbPath: opts.dbPath, argv,
-    webApi: { enabled: true, host: effectiveHost, port: opts.port, autoListen: true },
+    webApi: { host, port },
   });
-  const baseUrl = app.bus.ReadVal({
-    from: 'serve', plugin: 'webApi', key: 'baseUrl', reason: '读取 HTTP 服务实际监听地址并打印启动横幅',
-  });
-  console.log(`[jimu] HTTP 服务已启动：${baseUrl}`);
-  return app;
 }
 
 /**

@@ -12,7 +12,7 @@ import * as url from 'node:url';
 import { Database } from 'bun:sqlite';
 import * as drizzle from 'drizzle-orm';
 import type * as fastify from 'fastify';
-import * as mainEntry from '../src/Main.ts';
+import * as mainEntry from '../src/Flow_A1_Main.ts';
 import * as harnessPrompt from '../src/plugins/bots/HarnessPrompt.ts';
 import * as httpAuth from '../src/plugins/ch_web_api/HttpCore.ts';
 import * as modelRunnerPlugin from '../src/plugins/model-runner/Index.ts';
@@ -49,22 +49,22 @@ function waitForAbort(signal: AbortSignal, timeoutMs: number): Promise<void> {
 export async function 检查两级会话日志(errors: string[]): Promise<void> {
   const ok = h.mkOk(errors);
   await h.withProbeApp({ prefix: 'jimu-twolevel-', configYaml: '', enableStore: false, logDir: undefined,
-      extra: { logDir: undefined } }, async ({ app }) => { ok(/jimu-\d{8}\.log$/u.test(app.bus.logFilePath)
-        && fs.existsSync(app.bus.logFilePath), `[两级日志失效] 未创建按天总日志：${app.bus.logFilePath}`);
+      extra: { logDir: undefined } }, async ({ app }) => { ok(/jimu-\d{8}\.log$/u.test(app.bus.trace.logFilePath)
+        && fs.existsSync(app.bus.trace.logFilePath), `[两级日志失效] 未创建按天总日志：${app.bus.trace.logFilePath}`);
       const session = h.busCall(app, 'sessions', 'create', [{ model: 'xiaomi/mimo-v2.6-flash' }]);
       const sid = session.row.id;
       const slicePath = h.busCall(app, 'sessions', 'getLogPath', [sid]);
       ok(slicePath.endsWith(path.join('sessions', `${sid}.log`)), `[切片路径不一致] ${slicePath}`);
 
       const asyncReason = '验证 ALS 异步上下文自动归属切片日志';
-      await app.bus.RunWithScope({ scopeId: sid, fn: async () => {
+      await app.bus.trace.RunWithScope({ scopeId: sid, fn: async () => {
           await Promise.resolve();
           app.bus.CallFn({ from: 'check', plugin: 'resources', fn: 'resolveModel', args: ['xiaomi/mimo-v2.6-flash'],
             reason: asyncReason });
         } });
       session.send('两级日志切片测试消息');
 
-      const masterText = fs.readFileSync(app.bus.logFilePath, 'utf8');
+      const masterText = fs.readFileSync(app.bus.trace.logFilePath, 'utf8');
       ok(masterText.includes(`[SESSION] ${sid}`) && masterText.includes(`logs/sessions/${sid}.log`),
         '[总日志指针缺失] jimu-YYYYMMDD.log 未登记 [SESSION] 切片指针行');
       ok(countSubstr(masterText, `[SESSION] ${sid}`) === 1, '[总日志指针重复] 不应重复登记指针');
@@ -214,7 +214,7 @@ export async function 检查存储与HTTP渠道(input: {
               ts: '12:34:56.789', tag: 'ACTION', from: 'bots-chat', target: 'ChatStore.sendMessage',
               reason: '自检验证前端竖线日志落盘', detail: 'x'.repeat(700) }] });
       const webLogFile = h.field(clOk.body, 'logFile');
-      const absWebLog = path.resolve(path.dirname(app.bus.logFilePath), path.basename(webLogFile));
+      const absWebLog = path.resolve(path.dirname(app.bus.trace.logFilePath), path.basename(webLogFile));
       ok(clOk.status === 200 && clOk.body.ok === true && clOk.body.written === 1 &&
           /^logs\/web-\d{8}\.log$/u.test(webLogFile) && fs.existsSync(absWebLog), `[前端日志落盘失败] ${clOk.raw}`);
       if (fs.existsSync(absWebLog)) {
@@ -225,8 +225,8 @@ export async function 检查存储与HTTP渠道(input: {
 
       const mapRes = await h.req(fastifyInst, 'GET', '/api/sessions/map?botId=demo-bot');
       ok(mapRes.status === 200, `[地图静默探针] ${String(mapRes.status)}`);
-      if (fs.existsSync(app.bus.logFilePath)) {
-        const master = fs.readFileSync(app.bus.logFilePath, 'utf8');
+      if (fs.existsSync(app.bus.trace.logFilePath)) {
+        const master = fs.readFileSync(app.bus.trace.logFilePath, 'utf8');
         ok(!master.includes('/api/client-logs') && !master.includes('自检验证前端竖线日志落盘'), '[前端日志静默失效]');
         ok(!master.includes('/api/sessions/map'), '[地图轮询静默失效]');
         ok(!master.includes('/api/bots/demo-bot/messages'), '[聊天流轮询静默失效]');

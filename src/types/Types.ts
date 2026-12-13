@@ -759,7 +759,7 @@ export interface DecideApprovalResponse {
 
 /** 可选 HTTP 渠道插件（ch_web_api）挂载参数。 */
 export interface WebApiMountConfig {
-  readonly enabled?: boolean;       /** 是否启用 HTTP 服务（默认 false，由 Serve.js 开启） */
+  readonly enabled?: boolean;       /** false 禁用，实际监听需要 server.enabled 为 true */
   readonly host?: string;           /** 监听主机地址（默认 127.0.0.1） */
   readonly port?: number;           /** 监听端口（默认 30086，严禁撞 30186） */
   readonly autoListen?: boolean;    /** 是否立即 listen（测试 inject 时可设为 false） */
@@ -767,7 +767,7 @@ export interface WebApiMountConfig {
 
 /** 可选飞书渠道插件（ch_feishu）挂载参数。 */
 export interface FeishuMountConfig {
-  readonly enabled?: boolean;        /** 是否覆盖启用飞书渠道（未传时读取 channels.feishu.enabled） */
+  readonly enabled?: boolean;        /** false 禁用，挂载需要 channels.feishu.enabled 为 true */
   readonly autoConnect?: boolean;    /** 是否立即启动长连接（默认 true，离线测试可传 false） */
   readonly sdkFactory?: unknown;     /** 可选离线 SDK 客户端工厂（仅用于离线探针，不连外网） */
 }
@@ -897,6 +897,7 @@ export interface FeishuSendCardResult {
 
 /** 飞书渠道插件（ch_feishu）对外暴露的服务接口。 */
 export interface FeishuApi {
+  startAll(): Promise<void>;    /** 在全部插件装配后启动连接 */
   status(): FeishuStatusSnapshot;                                             /** 查询脱敏连接状态快照 */
   reconnect(input?: FeishuReconnectInput): Promise<FeishuReconnectResult>;    /** 触发指定或全部应用长连接重连 */
   sendText(input: FeishuSendTextInput): Promise<FeishuSendTextResult>;        /** 发送并自动分片纯文本消息 */

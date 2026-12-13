@@ -10,6 +10,7 @@ import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Bus } from '../../Bus.ts';
+import * as traceCodec from '../../trace/TraceCodec.ts';
 import * as tracer from '../../trace/Tracer.ts';
 import type { StructuredTraceStep } from '../../types/BusTypes.ts';
 import type {
@@ -57,34 +58,6 @@ async function readValidSessionId(params: unknown, reply: FastifyReply): Promise
     return '';
   }
   return sessionId;
-}
-
-/** 仅读取日志文件尾部指定字节窗口并按行切分，防止超大日志文件占满内存。 */
-async function readLogFileTailLines(filePath: string, maxBytes: number): Promise<string[]> {
-  const handle = await fsp.open(filePath, 'r');
-  try {
-    const stat = await handle.stat();
-    if (stat.size <= 0) return [];
-    const readBytes = Math.min(stat.size, maxBytes);
-    const offset = stat.size - readBytes;
-    const buffer = Buffer.allocUnsafe(readBytes);
-    let totalRead = 0;
-    while (totalRead < readBytes) {
-      const chunk = await handle.read(buffer, totalRead, readBytes - totalRead, offset + totalRead);
-      if (chunk.bytesRead <= 0) break;
-      totalRead += chunk.bytesRead;
-    }
-    let rawText = buffer.subarray(0, totalRead).toString('utf8');
-    if (offset > 0) {
-      const firstNewline = rawText.indexOf('\n');
-      if (firstNewline >= 0) rawText = rawText.slice(firstNewline + 1);
-    }
-    const splitLines = rawText.split(/\r?\n/u);
-    if (splitLines.length > 0 && splitLines[splitLines.length - 1] === '') splitLines.pop();
-    return splitLines;
-  } finally {
-    await handle.close();
-  }
 }
 
 /** 从请求体兼容读取机器人标识（优先 botId，回落 bot 字段）。 */
@@ -685,8 +658,13 @@ export function registerSessionRoutes(deps: {
     });
     let lines: string[] = [];
     let treeSteps: StructuredTraceStep[] = [];
-    if (logPath.length > 0) {
-      try { lines = await readLogFileTailLines(logPath, MAX_SESSION_LOG_BYTES); } catch { lines = []; }
+    const rawOnly = recordUtils.toPlainObject(req.query).view === 'raw';
+    if (logPath) {
+      try {
+        lines = await traceCodec.readLogFileTailLines({ filePath: logPath, maxBytes: MAX_SESSION_LOG_BYTES });
+      } catch { lines = []; }
+    }
+    if (logPath && !rawOnly) {
       treeSteps = await tracer.ReadTailSteps({
         filePath: logPath.replace(/\.log$/u, '.trace.jsonl'),
         maxSteps: MAX_TRACE_TREE_STEPS,

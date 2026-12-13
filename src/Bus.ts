@@ -1,6 +1,6 @@
 /**
  * 玄圭 AI 的 Cordis 调用入口。调用处用 reason 解释目的，日志附带源码位置和耗时。
- * 插件由 plugins/Index.ts 组合。下一步做什么由会话流程决定，这里只检查声明、转交调用并记录结果。
+ * 插件由 Flow_A1_Main.ts 组合。下一步做什么由会话流程决定，这里只检查声明、转交调用并记录结果。
  */
 import type * as cordis from 'cordis';
 import * as tracer from './trace/Tracer.ts';
@@ -14,6 +14,12 @@ import * as recordUtils from './utils/RecordUtils.ts';
 export type * from './types/BusTypes.ts';
 
 
+/** 这些关口必须等待所有响应。新增串行事件时由 TypeScript 检查是否漏登。 */
+const 串行事件: Record<EventNamesByMode<'serial'>, true> = {
+  'session/before-model': true, 'session/after-model': true,
+  'session/before-tool': true, 'session/after-tool': true,
+};
+
 /** 由 createApp 创建，退出时调用 close 释放 Cordis 和各插件持有的资源。 */
 export interface JimuApp {
   readonly ctx: cordis.Context;    /** Cordis 4 插件运行时容器 */
@@ -24,10 +30,8 @@ export interface JimuApp {
 
 /** 命令用 CallFn，读取属性用 ReadVal，派发和监听用 Emit、On。 */
 export class Bus {
-  readonly logDirPath: string;               /** 日志根目录，禁用时为空 */
-  readonly logFilePath: string;              /** 当日总日志路径 */
-  private readonly ctx: cordis.Context;      /** 当前宿主的插件容器 */
-  private readonly tracer: tracer.Tracer;    /** 共用的追踪器 */
+  readonly trace: tracer.Tracer;
+  private readonly ctx: cordis.Context;
 
   /** 只存两类校验索引，完整插件清单由 Resources 保管。 */
   private readonly 事件表 = new Map<string, Map<string, EventDispatchMode>>();
@@ -35,13 +39,10 @@ export class Bus {
 
 
   /** 每个应用各自拥有容器、索引和追踪上下文。 */
-  constructor(ctx: cordis.Context, options: busTypes.BusOptions = {}) {
+  constructor({ ctx, trace }: { ctx: cordis.Context; trace: tracer.Tracer }) {
     this.ctx = ctx;
-    this.tracer = new tracer.Tracer(options);
-    this.logDirPath = this.tracer.logDirPath;
-    this.logFilePath = this.tracer.logFilePath;
+    this.trace = trace;
   }
-
 
   /** 主程序和插件共用的登记入口，服务名与插件名可以不同。 */
   RegisterManifest(manifest: ModuleManifest): void {
@@ -83,7 +84,7 @@ export class Bus {
     } finally {
       const state = error === undefined ? 'ok' : 'failed';
       this.资源服务?.recordPluginStatus({ name, state, error: error ?? '' });
-      this.tracer.RecordMount({ moduleName: name, reason, location: site.loc, cols: site.cols, startMs, error });
+      this.trace.RecordMount({ module: name, reason, location: site.loc, cols: site.cols, startMs, error });
     }
   }
 
@@ -100,20 +101,22 @@ export class Bus {
     }
     /** 保留服务方法的接收者和参数顺序。建议英文：invoke */
     const 调用 = () => Reflect.apply(method, service, args) as ReturnType<ServiceMethod<P, K>>;
-    if (!this.tracer.IsActive()) {
+    if (!this.trace.IsActive()) {
       return 调用();
     }
 
     // r: 在调用前截取参数摘要，等同步返回或异步结算后记录结果。
     const site = tracer.ResolveCallSite({ kind: 'CALL', from, target: plugin + '.' + fn, reason, loc: params.__loc });
-    const activeScope = this.tracer.ResolveScope({ kind: 'CALL', plugin, member: fn, args });
-    const argsSummary = args.map((item) => tracer.SummarizeValue(item)).join(', ');
-    const span = this.创建追踪节点();
+    const activeScope = this.trace.尝试记录(() => this.trace.ResolveScope({
+      kind: 'CALL', plugin, member: fn, args,
+    })) ?? '';
+    const argsSummary = this.trace.尝试记录(() => args.map((item) => tracer.SummarizeValue(item)).join(', ')) ?? '';
+    const span = this.trace.创建追踪节点();
     return recordUtils.observeExecution({
-      runner: () => this.tracer.RunInSpan({ ...span, fn: 调用 }),
-      onDone: (result, error) => this.tracer.RecordCall({
+      runner: () => this.trace.RunInSpan({ span, fn: 调用 }),
+      onDone: (result, error) => this.trace.RecordCall({
         from, plugin, fn, reason, location: site.loc, cols: site.cols, args, argsSummary, activeScope,
-        ...span, callSpanId: span.spanId, callDepth: span.depth, callTime: span.time, result, error,
+        ...span, result, error,
       }),
     });
   }
@@ -124,11 +127,11 @@ export class Bus {
     const { from, plugin, key, reason } = params;
     const service = this.核对服务成员(params, key, 'readonly');
     const value = service[key] as BusServiceMap[P][K];
-    if (this.tracer.IsActive()) {
+    if (this.trace.IsActive()) {
       const site = tracer.ResolveCallSite({
         kind: 'READ', from, target: plugin + '.' + key, reason, loc: params.__loc,
       });
-      this.tracer.RecordRead({ from, plugin, key, reason, location: site.loc, cols: site.cols, value });
+      this.trace.RecordRead({ from, plugin, key, reason, location: site.loc, cols: site.cols, value });
     }
     return value;
   }
@@ -157,32 +160,24 @@ export class Bus {
 
     // m: 两种等待模式都由 Cordis 串行调用。On 在 serial 模式下屏蔽监听器的返回值。
     /** 传递本次事件的投递模式。建议英文：dispatch */
-    const 派发 = () => this.tracer.RunWithDispatchMode({
-      mode,
-      fn: () => {
-        if (mode === 'emit') {
-          this.ctx.emit(event as never, payload as never);
-          return;
-        }
-        const result = this.ctx.serial(event as never, payload as never);
-        if (mode === 'first') {
-          return result.then((value: unknown) => value !== undefined && value !== false);
-        }
-        return result;
-      },
-    });
-    if (!this.tracer.IsActive()) {
+    const 派发 = () => {
+      if (mode === 'emit') return this.ctx.emit(event as never, payload as never);
+      const result = this.ctx.serial(event as never, payload as never);
+      if (mode === 'first') return result.then((value: unknown) => value !== undefined && value !== false);
+      return result;
+    };
+    if (!this.trace.IsActive()) {
       return 派发();
     }
 
     // r: 事件作为其所有监听器的父节点，便于从日志定位响应来源。
     const site = tracer.ResolveCallSite({ kind: 'EMIT', from, target: event, reason, loc: params.__loc });
-    const span = this.创建追踪节点();
-    this.tracer.RecordEmit({
+    const span = this.trace.创建追踪节点();
+    this.trace.RecordEmit({
       from, event, mode, payload, reason, location: site.loc, cols: site.cols,
-      ...span, emitSpanId: span.spanId, emitDepth: span.depth, emitTime: span.time,
+      ...span,
     });
-    return this.tracer.RunInSpan({ ...span, fn: 派发 });
+    return this.trace.RunInSpan({ span, fn: 派发 });
   }
 
   /** 登记响应者，返回 Cordis 的取消监听函数。静默运行和开启日志时的派发规则相同。 */
@@ -197,16 +192,16 @@ export class Bus {
       /** 调用所登记的监听器。建议英文：handle */
       const 响应 = () => handler(payload as BusEventMap[E]['payload']);
       let result: BusEventMap[E]['result'];
-      if (this.tracer.IsActive()) {
-        const scopeId = this.tracer.ResolveScope({ kind: 'HANDLE', payload });
-        const span = this.创建追踪节点();
+      if (this.trace.IsActive()) {
+        const scopeId = this.trace.尝试记录(() => this.trace.ResolveScope({ kind: 'HANDLE', payload })) ?? '';
+        const span = this.trace.创建追踪节点();
         result = recordUtils.observeExecution({
-          runner: () => this.tracer.RunInSpan({
-            ...span, fn: () => this.RunWithScope({ scopeId, fn: 响应 }),
+          runner: () => this.trace.RunInSpan({
+            span, scopeId, fn: 响应,
           }),
-          onDone: (value, error) => this.tracer.RecordHandle({
+          onDone: (value, error) => this.trace.RecordHandle({
             module, handlerName, event, reason, location: site.loc, cols: site.cols, scopeId, payload,
-            ...span, handleSpanId: span.spanId, handleDepth: span.depth, handleTime: span.time, result: value, error,
+            ...span, result: value, error,
           }),
         });
       } else {
@@ -214,7 +209,7 @@ export class Bus {
       }
 
       // g: 插件返回的说明文字可以写入日志，但不能让 Cordis 跳过后面的串行审查。
-      if (this.tracer.GetDispatchMode() === 'serial') {
+      if (Object.hasOwn(串行事件, event)) {
         return Promise.resolve(result).then(() => undefined);
       }
       return result;
@@ -258,51 +253,4 @@ export class Bus {
   }
 
 
-  /** 调用、派发和响应共用同一套父子关系与起始时间。建议英文：createTraceSpan */
-  private 创建追踪节点() {
-    const parent = this.tracer.ReadCurrentSpan();
-    return {
-      spanId: this.tracer.AllocateSpanId(), parentSpanId: parent.parentSpanId,
-      depth: parent.parentDepth + 1, rootEntry: parent.rootEntry,
-      startMs: performance.now(), time: tracer.FormatClockMs(),
-    };
-  }
-
-
-  // 以下接口只连接日志系统。业务插件无需关心追踪器的内部状态。
-
-  /** 由会话模块登记日志接管器，卸载时传入 undefined。 */
-  SetTraceSink(sink: busTypes.BusTraceSink | undefined): void {
-    this.tracer.SetSink(sink);
-  }
-
-
-  /** 将异步调用链上的日志归到指定会话。 */
-  RunWithScope<T>(params: busTypes.BusScopeRunParams<T>): T {
-    return this.tracer.RunWithScope(params);
-  }
-
-
-  /** 记录请求入口，作为后续调用的根节点。 */
-  RunTraceEntry<T>(params: busTypes.BusTraceEntryRunParams<T>): T {
-    return this.tracer.RunTraceEntry(params);
-  }
-
-
-  /** 将渠道自行生成的日志接入当前调用链。 */
-  EmitCustomLine(params: busTypes.BusCustomLineParams): void {
-    this.tracer.EmitCustomLine(params);
-  }
-
-
-  /** 将已排版的日志写到指定文件。 */
-  WriteDirectLine(params: busTypes.BusDirectLineParams): void {
-    this.tracer.WriteDirectLine(params);
-  }
-
-
-  /** 高频轮询可跳过日志，保留权限校验。 */
-  RunSilent<T>(fn: () => T): T {
-    return this.tracer.RunSilent(fn);
-  }
 }

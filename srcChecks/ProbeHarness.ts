@@ -4,7 +4,7 @@
  * 2. 提供通用断言（`check` / `mkOk` / `assertNoHostPathLeak`）、总线简写（`busCall` / `busRead`）与确定性模型钩子（`onModel` / `onReply`）；
  * 3. 核心导出：`DEMO_PROV`、`DEFAULT_PROBE_YAML`、`LEGACY_SESSIONS_DDL`、`withTempDir`、`withProbeApp`、
  *    `withLocalServer`、`injectJson`、`req`、`waitUntil`。
- * 上游调用方：`Check_App.ts` 及全部 5 个 `*Probes.ts` 探针套件；下游依赖：`src/Main.ts`、`src/utils/RecordUtils.ts`。
+ * 上游调用方：`Check_App.ts` 及全部 5 个 `*Probes.ts` 探针套件；下游依赖：`src/Flow_A1_Main.ts`、`src/utils/RecordUtils.ts`。
  */
 import * as fs from 'node:fs';
 import * as http from 'node:http';
@@ -12,7 +12,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type * as fastify from 'fastify';
 import type { JimuApp } from '../src/Bus.ts';
-import * as mainEntry from '../src/Main.ts';
+import * as mainEntry from '../src/Flow_A1_Main.ts';
 import type {
   BusServiceMap, ChatRequest, CreateAppOptions, ServiceFnKey, ServiceMethod,
   ServiceKey, ServiceValKey, SessionInstance, ToolCall, ToolOutcome, WebApiMountConfig,

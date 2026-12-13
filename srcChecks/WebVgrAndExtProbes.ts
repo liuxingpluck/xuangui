@@ -14,7 +14,7 @@ import * as sqlite from 'bun:sqlite';
 import * as fastifyPkg from 'fastify';
 import type * as fastify from 'fastify';
 import * as browserAdapter from '../extensions/aobb/Index.ts';
-import * as mainEntry from '../src/Main.ts';
+import * as mainEntry from '../src/Flow_A1_Main.ts';
 import * as harnessPrompt from '../src/plugins/bots/HarnessPrompt.ts';
 import * as httpTrace from '../src/plugins/ch_web_api/HttpCore.ts';
 import * as staticServe from '../src/plugins/ch_web_api/StaticServe.ts';
@@ -119,8 +119,8 @@ export async function 检查手机版托管与Serve入口(input: {
       ok(r401.status === 401 && r200.status === 200, '[GET /api/programs 鉴权异常]');
       const mBlk = await fInst.inject({ method: 'GET', url: '/m/assets/..%2Fconfig.yaml' });
       ok(mBlk.statusCode === 403, '[集成手机版穿越拦截失败]');
-      if (fs.existsSync(app.bus.logFilePath)) {
-        ok(!fs.readFileSync(app.bus.logFilePath, 'utf8').includes('/api/programs'), '[轮询静默失效 /api/programs]');
+      if (fs.existsSync(app.bus.trace.logFilePath)) {
+        ok(!fs.readFileSync(app.bus.trace.logFilePath, 'utf8').includes('/api/programs'), '[轮询静默失效 /api/programs]');
       }
     });
 
@@ -146,7 +146,7 @@ export async function 检查手机版托管与Serve入口(input: {
     fs.mkdirSync(d1, { recursive: true });
     fs.mkdirSync(d2, { recursive: true });
     fs.writeFileSync(path.join(d1, 'config.yaml'),
-      'server:\n  host: 0.0.0.0\nbots:\n  - { id: demo-bot, name: 测试, model: demo/m1 }\n', 'utf8');
+      'server:\n  enabled: true\n  host: 0.0.0.0\nbots:\n  - { id: demo-bot, name: 测试, model: demo/m1 }\n', 'utf8');
     const a1 = await serveEntry.runServe(['serve', '--data', d1, '--port', '0']);
     try {
       const host1 = h.busRead(a1, 'webApi', 'host');
@@ -158,6 +158,11 @@ export async function 检查手机版托管与Serve入口(input: {
     }
     const a2 = await serveEntry.runServe(['serve', '--data', d1, '--port', '0', '--host', '127.0.0.1']);
     try { ok(h.busRead(a2, 'webApi', 'host') === '127.0.0.1', '[--host 覆盖失败]'); } finally { await a2.close(); }
+    const disabled = await serveEntry.runServe(['--data', d2, '--port', '0']);
+    try {
+      ok(!h.busCall(disabled, 'resources', 'isPluginOnline', ['ch_web_api']), '[未配置时不应挂载 HTTP]');
+    } finally { await disabled.close(); }
+    fs.writeFileSync(path.join(d2, 'config.yaml'), 'server: { enabled: true }\n', 'utf8');
     const a3 = await serveEntry.runServe(['--data', d2, '--port', '0']);
     try { ok(h.busRead(a3, 'webApi', 'host') === '127.0.0.1', '[默认 host 回退失败]'); } finally { await a3.close(); }
   });
@@ -325,8 +330,8 @@ export async function 检查附件托管闭环(input: {
           '/api/attachments/a?token=***&download=1', '[HttpTrace 脱敏函数异常]');
       ok(logs.some((l) => l.includes(`/api/attachments/${pngId}?token=***&download=1`)) &&
           !logs.some((l) => l.includes(tok)), '[HttpTrace 附件日志脱敏异常]');
-      if (fs.existsSync(app.bus.logFilePath))
-        ok(!fs.readFileSync(app.bus.logFilePath, 'utf8').includes(tok), '[总日志泄露附件 token]');
+      if (fs.existsSync(app.bus.trace.logFilePath))
+        ok(!fs.readFileSync(app.bus.trace.logFilePath, 'utf8').includes(tok), '[总日志泄露附件 token]');
 
       for (const id of allIds) {
         const del = await h.injectJson(f, { method: 'DELETE', url: `/api/attachments/${id}`,

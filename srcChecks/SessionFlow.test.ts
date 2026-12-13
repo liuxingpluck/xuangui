@@ -149,3 +149,110 @@ t.test('同名插件挂载失败后，原服务仍可被调用和派发事件', 
     t.expect(row.reply).toBe('回滚后正常');
   });
 });
+
+
+t.test('A1 缺省不挂载渠道，明确关闭时忽略端口和无效飞书配置', async () => {
+  for (const disabled of [false, true]) {
+    let configYaml = h.DEFAULT_PROBE_YAML;
+    if (disabled) configYaml = [
+      h.DEFAULT_PROBE_YAML, 'server: { enabled: false, port: -2 }',
+      'channels: { feishu: { enabled: false, apps: [{ enabled: true }] } }',
+    ].join('\n');
+    await h.withProbeApp({
+      prefix: 'xgai-disabled-', configYaml,
+      extra: disabled ? { feishu: { enabled: true }, webApi: { enabled: true, port: 0 } } : {},
+    }, async ({ app }) => {
+      const modules = h.busCall(app, 'resources', 'listModuleManifests', []).map((item) => item.name);
+      t.expect(modules).not.toContain('ch_feishu');
+      t.expect(modules).not.toContain('ch_web_api');
+    });
+  }
+});
+
+
+t.test('B2 重复运行共享同一轮，停止后的重跑只执行一次，再次停止可取消重跑', async () => {
+  for (const cancel of [true, false]) {
+    await h.withProbeApp({ prefix: 'xgai-rerun-', enableStore: false }, async ({ app }) => {
+      const session = h.createProbeSession(app, 'demo-bot', 'cli');
+      const started = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      let count = 0;
+      h.onReply(app, '等待停止', async () => {
+        count++;
+        started.resolve();
+        await finish.promise;
+        return '回答' + String(count);
+      });
+      session.send('第一条');
+      const first = session.run();
+      await started.promise;
+      t.expect(session.run()).toBe(first);
+      session.stop('停止');
+      session.appendMessage({ content: '第二条' });
+      const second = session.run();
+      t.expect(session.run()).toBe(second);
+      if (cancel) session.stop('撤回重跑');
+      finish.resolve();
+      const final = await second;
+      t.expect(count).toBe(cancel ? 1 : 2);
+      t.expect(final.reply).toBe(cancel ? '撤回重跑' : '回答2');
+      t.expect(session.loopRunning).toBe(false);
+      t.expect(session.appendMessages).toHaveLength(0);
+    });
+  }
+});
+
+
+t.test('Trace 开关、静默与写入异常不改变串行审查、首个模型响应或业务异常', async () => {
+  for (const mode of ['on', 'off', 'silent', 'error']) {
+    await h.withProbeApp({
+      prefix: 'xgai-trace-', enableStore: false,
+      extra: { enableLog: mode !== 'off', onLog: () => { if (mode === 'error') throw new Error('记录失败'); } },
+    }, async ({ app }) => {
+      const calls: string[] = [];
+      const session = h.createProbeSession(app, 'demo-bot', 'cli');
+      app.bus.On({
+        module: 'probe', event: 'session/before-model', handlerName: '第一个', reason: '返回说明文字',
+        handler: async () => { calls.push('第一'); return '审查完成'; },
+      });
+      h.onReply(app, '第二个', () => { calls.push('第二'); return '成功'; });
+      app.bus.On({
+        module: 'probe', event: 'session/call-model', handlerName: '备用', reason: '模型已答复时不应执行',
+        handler: () => { calls.push('不应执行'); return true; },
+      });
+      session.send('你好');
+      const run = () => session.run();
+      const result = mode === 'silent' ? app.bus.trace.RunSilent(run) : run();
+      const row = await result;
+      t.expect(calls).toEqual(['第一', '第二']);
+      t.expect(row.reply).toBe('成功');
+      h.onModel(app, '业务失败', () => { throw new Error('审查失败'); });
+      const failed = await session.run();
+      t.expect(failed.state).toBe('failed');
+      t.expect(failed.reply).toContain('审查失败');
+    });
+  }
+});
+
+
+t.test('父会话等子会话期间，另一个会话插入日志，三份文件互不串写', async () => {
+  await h.withProbeApp({ prefix: 'xgai-scope-', enableStore: false, extra: { logDir: undefined } }, async ({ app }) => {
+    const trace = app.bus.trace;
+    const ids = ['20261214000000000001', '20261214000000000002', '20261214000000000003'];
+    const wait = Promise.withResolvers<void>();
+    const parent = trace.RunWithScope({ scopeId: ids[0], fn: async () => {
+      trace.EmitCustomLine({ line: '父开始' });
+      await trace.RunWithScope({ scopeId: ids[1], fn: async () => {
+        trace.EmitCustomLine({ line: '子开始' });
+        await wait.promise;
+        trace.EmitCustomLine({ line: '子回复' });
+      } });
+      trace.EmitCustomLine({ line: '父结束' });
+    } });
+    trace.RunWithScope({ scopeId: ids[2], fn: () => trace.EmitCustomLine({ line: '网页消息' }) });
+    wait.resolve();
+    await parent;
+    const logs = ids.map((id) => fs.readFileSync(trace.sessions.getSessionLogPath(id), 'utf8').trim());
+    t.expect(logs).toEqual(['父开始\n父结束', '子开始\n子回复', '网页消息']);
+  });
+});

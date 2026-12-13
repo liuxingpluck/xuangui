@@ -1,9 +1,9 @@
 /**
  * 积木 AI Bus 总线原语入参及通用追踪扩展钩子类型定义（独立拆出以保持 `src/Bus.ts` 清爽易读，v0.8.106）：
  * 1. 核心职责：定义 Bus 五大原语入参（Mount / CallFn / ReadVal / Emit / On）、异步追踪上下文（Span / Entry）
- *    以及 7 类结构化轨迹卡片模板（`TraceStepTemplate`）与 `BusTraceSink` 接管器契约；
+ *    以及 7 类结构化轨迹卡片模板（`TraceStepTemplate`）；
  * 2. 上游引用方：由 `src/Bus.ts` 统一重导出，并被 `src/trace/Tracer.ts`、`src/trace/TraceCodec.ts`、
- *    `src/sessions/SessionRuntime.ts` 及各业务插件共享。
+ *    `src/trace/SessionLog.ts` 及各业务插件共享。
  */
 import type * as cordis from 'cordis';
 import type {
@@ -83,13 +83,13 @@ export interface OnParams<E extends BusEventName> {
 // 二、异步作用域、调用树 Span 与入口 ENTRY 上下文
 //==========================================================
 
-/** bus.RunWithScope 通用异步作用域执行入参。 */
+/** bus.trace.RunWithScope 通用异步作用域执行入参。 */
 export interface BusScopeRunParams<T> {
   readonly scopeId: string;    /** 当前异步调用链绑定的通用作用域标识 */
   readonly fn: () => T;        /** 在作用域内执行的同步或异步回调 */
 }
 
-/** bus.EmitCustomLine 输出自定义格式化竖线日志入参。 */
+/** bus.trace.EmitCustomLine 输出自定义格式化竖线日志入参。 */
 export interface BusCustomLineParams {
   readonly line: string;        /** 已格式化完毕的竖线日志文本 */
   readonly scopeId?: string;    /** 可选归属作用域标识（缺省自动读取当前异步作用域） */
@@ -112,7 +112,7 @@ export interface BusTraceScopeQuery {
   readonly payload?: unknown;                            /** 可选事件载荷 */
 }
 
-/** bus.RunTraceEntry 会话入口树形根上下文入参描述符。 */
+/** bus.trace.RunTraceEntry 会话入口树形根上下文入参描述符。 */
 export interface BusTraceEntryInput {
   readonly api: string;             /** 入口接口或渠道标识（如 POST /api/message/async） */
   readonly message?: string;        /** 可选用户发送的原始消息正文 */
@@ -139,7 +139,7 @@ export interface BusSpanContext {
   readonly rootEntry?: BusRootEntryHolder;     /** 可选关联的根 ENTRY 载体 */
 }
 
-/** bus.RunTraceEntry 在调用树根上下文中执行回调的入参。 */
+/** bus.trace.RunTraceEntry 在调用树根上下文中执行回调的入参。 */
 export interface BusTraceEntryRunParams<T> {
   readonly entry: BusTraceEntryInput;    /** 会话入口受理信息 */
   readonly fn: () => T;                  /** 在树根上下文中执行的回调 */
@@ -241,7 +241,7 @@ export interface StructuredTraceStep {
 }
 
 //==========================================================
-// 四、追踪接管器（BusTraceSink）记录与扩展钩子
+// 四、日志记录
 //==========================================================
 
 /** 投递给外部追踪接管器的单条总线日志记录。 */
@@ -267,10 +267,4 @@ export interface BusTraceRecord {
   readonly event?: string;                                                    /** 可选 HANDLE 响应的事件名 */
   readonly mode?: EventDispatchMode;                                          /** 可选 EMIT 事件派发语义 */
   readonly rootEntry?: BusRootEntryHolder;                                    /** 可选关联根 ENTRY 载体 */
-}
-
-/** 总线通用追踪扩展钩子接口（可由 Sessions 等插件注册接管作用域推导与分片落盘）。 */
-export interface BusTraceSink {
-  resolveScopeId?(input: BusTraceScopeQuery): string;    /** 推导当前总线调用或事件归属的作用域标识 */
-  writeRecord(record: BusTraceRecord): boolean;          /** 消费并路由该条日志；返回 true 表示已接管不再写总日志 */
 }

@@ -1,8 +1,10 @@
-# 玄圭 AI · XGAI V1.001
+# 玄圭 AI · XGAI V1.002
 
-首个独立版本为 V1.001。命令行、网页和桌面标题使用 `version.json` 中的展示版本。npm、Cargo 和 Tauri 使用三段式打包版本 1.0.1。
+从 [A1 启动](src/Flow_A1_Main.ts) 或 [B1 收件](src/Flow_B1_Message.ts) 读起。推理、重试和工具循环都在 [B3](src/Flow_B3_Turn.ts)。[会话流程与插件接入](docs/会话流程与插件接入.md) 给出断点顺序和日志归属实例。
 
-从 [会话流程与插件接入](docs/会话流程与插件接入.md) 开始。查看一次推理为什么继续或停止，直接读 [RunSessionFlow.ts](src/flows/RunSessionFlow.ts)。
+**升级提醒**　网页和桌面端依赖 HTTP。要使用它们，在已有的 `server` 节中设置 `enabled: true`。飞书读取 `channels.feishu.enabled`。两个开关缺省均关闭，更改后重启。`--port` 只指定端口。请保留已有的地址、鉴权和机器人配置，参考 [配置示例](config.example.yaml)。
+
+首个独立版本为 V1.001。当前展示版本来自 `version.json`，npm、Cargo 和 Tauri 打包版本为 1.0.2。
 
 下方保留上游项目的原始使用说明与发布链接，旧版架构图仅供对照。
 

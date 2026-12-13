@@ -12,7 +12,7 @@ import * as zlib from 'node:zlib';
 import type * as larkSdk from '@larksuiteoapi/node-sdk';
 import type * as fastify from 'fastify';
 import type { JimuApp } from '../src/Bus.ts';
-import * as mainEntry from '../src/Main.ts';
+import * as mainEntry from '../src/Flow_A1_Main.ts';
 import * as harnessPrompt from '../src/plugins/bots/HarnessPrompt.ts';
 import * as sessionPathGuard from '../src/plugins/builtin-tools/FileAndCmdOps.ts';
 import type { FeishuSdkFactory } from '../src/plugins/ch_feishu/ClientRuntime.ts';
@@ -650,6 +650,9 @@ export async function 检查提示词配置与树形轨迹(input: {
       ok(logRes.status === 200 && Array.isArray(logRes.body.lines) && logRes.body.lines.length > 0,
         '[GET /api/sessions/:id/log 失败]');
       h.assertNoHostPathLeak(errors, 'GET /api/sessions/:id/log', logRes.raw);
+      const rawLog = await h.req(f!, 'GET', '/api/sessions/' + sid + '/log?view=raw');
+      ok(rawLog.status === 200 && h.toObjList(rawLog.body.treeSteps).length === 0 &&
+        Array.isArray(rawLog.body.lines) && rawLog.body.lines.length > 0, '[原始日志不应加载调用树]');
       const steps = h.toObjList(logRes.body.treeSteps);
       const spans = new Set(steps.map((s) => h.str(s.spanId)).filter((s) => s.length > 0));
       const depths = new Set(steps.map((s) => s.depth).filter((d): d is number => typeof d === 'number'));
@@ -695,7 +698,7 @@ async function assertEntryFirstLine(p: {
     errors.push(`[入口轨迹探针] 非法 sid=${sessionId}`);
     return;
   }
-  const slicePath = app.bus.RunSilent(() => h.busCall(app, 'sessions', 'getLogPath', [sessionId]));
+  const slicePath = app.bus.trace.RunSilent(() => h.busCall(app, 'sessions', 'getLogPath', [sessionId]));
   if (!fs.existsSync(slicePath)) {
     errors.push(`[入口轨迹探针] 缺失切片日志 (${endpoint})`);
     return;

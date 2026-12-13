@@ -4,7 +4,7 @@
  * 2. 表结构单源：提供 `buildCreateTableSql` / `registerDrizzleTable` 直接由 Drizzle `sqliteTable` 推导幂等建表 DDL；
  * 3. 性能与卸载保护：启用 `WAL + synchronous=NORMAL + temp_store=MEMORY + 32MB cache`，
  *    并用 `WeakRef` 追踪全部 `Statement` 在关库前统一 `finalize` + `wal_checkpoint(TRUNCATE)` 防止 Windows 句柄锁残留；
- * 4. 上下游协作：由 `src/plugins/Index.ts` 在 `enableStore !== false` 时挂载，被全部持久化插件经 Bus 调用。
+ * 4. 上下游协作：由 `src/Flow_A1_Main.ts` 在 `enableStore !== false` 时挂载，被全部持久化插件经 Bus 调用。
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -172,7 +172,7 @@ function trackPreparedStatements(rawDb: Database): { readonly finalizeAll: () =>
 
 /**
  * Cordis 存储底座服务：统一管理唯一 `bun:sqlite` 连接、Drizzle ORM 实例、预编译语句缓存与业务表台账。
- * 调用方：由 `src/plugins/Index.ts` 在启用 `enableStore` 时挂载，全仓经 Bus 访问。
+ * 调用方：由 `src/Flow_A1_Main.ts` 在启用 `enableStore` 时挂载，全仓经 Bus 访问。
  */
 export class Store extends cordis.Service {
   /** 声明前置依赖 `resources`。 */

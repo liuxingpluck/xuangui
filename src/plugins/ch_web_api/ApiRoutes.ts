@@ -64,7 +64,7 @@ function launchDetachedCommand(cmd: string, args: readonly string[]): void {
   childProcess.spawn(cmd, args, { detached: true, stdio: 'ignore' }).unref();
 }
 
-/** 解析当前生效的本地源码 src/ 根目录（兼容 Main.ts 与 Main.js，绝不暴露给远端）。 */
+/** 解析当前生效的本地源码 src/ 根目录（定位 Flow_A1_Main，绝不暴露给远端）。 */
 function resolveEffectiveSourceRoot(bus?: Bus): { readonly available: boolean; readonly srcRoot: string } {
   let configuredSourceDir = '';
   if (bus !== undefined) {
@@ -76,7 +76,7 @@ function resolveEffectiveSourceRoot(bus?: Bus): { readonly available: boolean; r
     }
   }
   const hasMainEntry = (root: string): boolean => (
-    fs.existsSync(path.join(root, 'Main.ts')) || fs.existsSync(path.join(root, 'Main.js'))
+    fs.existsSync(path.join(root, 'Flow_A1_Main.ts')) || fs.existsSync(path.join(root, 'Flow_A1_Main.js'))
   );
   if (configuredSourceDir.length > 0) {
     const configuredSrcRoot = path.resolve(configuredSourceDir, 'src');

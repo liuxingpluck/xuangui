@@ -4,7 +4,7 @@
  * 2. 模型树核心语义：支持「树目录 -> 因果果子节点（果/+促进因/-阻碍因/公理/?缺口）」、证真状态、折叠态与中转台碎片提炼；
  * 3. 只读知识库桥接：提供 `importFromKnowledgeBase` 从现有知识库只读复制导入子树，方便在不影响原库前提下对比预览；
  * 4. AI 协同工具：向 `tools` 骨架登记 `model_tree_list`、`model_tree_upsert`、`model_tree_prune` 三个工具。
- * 上游调用方：`src/plugins/Index.ts`、`ch_web_api/ModelTreeRoutes.ts`；下游依赖：`store`、`tools`、`decision`。
+ * 上游调用方：`src/Flow_A1_Main.ts`、`ch_web_api/ModelTreeRoutes.ts`；下游依赖：`store`、`tools`、`decision`。
  */
 import * as crypto from 'node:crypto';
 import * as cordis from 'cordis';

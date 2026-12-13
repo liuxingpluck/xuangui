@@ -26,6 +26,7 @@ import * as docTextUtils from '../../utils/DocTextUtils.ts';
 import * as pathGuard from '../../utils/PathGuard.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as vgrMemorySync from '../../utils/VgrMemorySync.ts';
+import * as messageFlow from '../../Flow_B1_Message.ts';
 import * as channelInbox from './ChannelInbox.ts';
 import * as harnessPrompt from './HarnessPrompt.ts';
 import * as sessionReadableDoc from './SessionReadableDoc.ts';
@@ -213,7 +214,7 @@ export class Bots extends cordis.Service {
   };
 
   private readonly bus: Bus;                                                     /** 强类型总线门面实例 */
-  private readonly merger: ReturnType<typeof harnessPrompt.创建连发合并器>;             /** 1 秒固定窗口连发合并器 */
+  private readonly batches = new Map<string, messageFlow.MergeBatchSlot>();    /** 待合并的收件 */
   private readonly titleAbortController = new AbortController();                 /** 停机中止标题请求控制器 */
   private disposed = false;                                                      /** 插件是否已停机卸载 */
   private readonly promptsDir: string;                                           /** 独立系统提示词目录 */
@@ -226,7 +227,6 @@ export class Bots extends cordis.Service {
     // 1. 初始化连发合并器、提示词目录、可读审计托管器与外置中继数据表
     super(ctx, 'bots');
     this.bus = config.bus;
-    this.merger = harnessPrompt.创建连发合并器({ windowMs: harnessPrompt.DEFAULT_MERGE_WINDOW_MS });
     this.promptsDir = harnessPrompt.初始化提示词目录({ bus: this.bus });
     const logsRootDir = this.bus.CallFn({
       from: 'bots', plugin: 'resources', fn: 'getRuntimeDir', args: ['logs'],
@@ -281,23 +281,18 @@ export class Bots extends cordis.Service {
     this.ctx.effect(() => async () => {
       this.disposed = true;
       this.titleAbortController.abort();
-      this.merger.clear();
+      for (const item of this.batches.values()) {
+        clearTimeout(item.timer);
+        item.reject(new Error('服务已关闭，消息尚未派发'));
+      }
+      this.batches.clear();
       await this.readableDoc.close();
     });
   }
 
   /** 统一渠道收件入口：1 秒合并并开跑 20 位并发会话或投递至外置中继队列。 */
   receiveMessage(input: ReceiveMessageInput): Promise<MergeOutcome> {
-    return channelInbox.接收渠道消息({
-      bus: this.bus,
-      mergeMessage: this.merger.add,
-      input,
-      onRelayEnqueued: (payload) => {
-        this.bus.Emit({
-          from: 'bots', event: 'relay/inbox-created', mode: 'emit', payload, reason: '外置中继新收件入库，唤醒长轮询监听',
-        });
-      },
-    });
+    return messageFlow.接收渠道消息({ bus: this.bus, batches: this.batches, input });
   }
 
   /** 查询指定机器人当前实际生效的提示词相对路径列表。 */

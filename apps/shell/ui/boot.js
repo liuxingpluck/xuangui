@@ -9,7 +9,7 @@
 
   // 1. 解析 Tauri 初始化脚本注入的运行参数并归一化展示信息
   const server = (window.__JIMUBOTS_SERVER__ || 'http://127.0.0.1:30186').replace(/\/+$/, '');
-  const shellVersion = String(window.__JIMUBOTS_SHELL_VERSION__ || '1.001').trim().replace(/^v/i, '') || '1.001';
+  const shellVersion = String(window.__JIMUBOTS_SHELL_VERSION__ || '1.002').trim().replace(/^v/i, '') || '1.002';
   const appName = String(window.__JIMUBOTS_APP_NAME__ || '玄圭AI').trim() || '玄圭AI';
   window.__JIMUBOTS_SHELL_VERSION__ = shellVersion;
 

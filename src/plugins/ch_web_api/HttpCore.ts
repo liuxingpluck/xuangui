@@ -452,7 +452,7 @@ export function 挂载请求日志钩子(deps: {
   deps.app.addHook('onRequest', (req, _reply, done) => {
     const pathname = parseUrlPath(req.url);
     if (是否静默轮询请求({ method: req.method, pathname })) {
-      deps.bus.RunSilent(() => { done(); });
+      deps.bus.trace.RunSilent(() => { done(); });
       return;
     }
     done();
@@ -471,11 +471,11 @@ export function 挂载请求日志钩子(deps: {
         reason: getHttpReason(req.method, pathname), location,
       },
     });
-    deps.bus.EmitCustomLine({ line: httpLine, scopeId: sid });
+    deps.bus.trace.EmitCustomLine({ line: httpLine, scopeId: sid });
 
     const entryInfo = extractSessionEntryInfo(req, pathname, location, sid);
     if (entryInfo !== undefined) {
-      deps.bus.RunTraceEntry({ entry: entryInfo, fn: () => { done(); } });
+      deps.bus.trace.RunTraceEntry({ entry: entryInfo, fn: () => { done(); } });
       return;
     }
     done();

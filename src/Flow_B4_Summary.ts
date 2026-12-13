@@ -3,10 +3,10 @@
  * 通过 model.completeSimple 发起独立单轮对话，不注册工具，不进入父会话循环，不依赖记忆库。
  */
 import * as crypto from 'node:crypto';
-import type { Bus } from '../Bus.ts';
-import type { ChatRequest, SessionInstance } from '../types/Types.ts';
-import * as audience from '../utils/BoardAndRoomUtils.ts';
-import * as recordUtils from '../utils/RecordUtils.ts';
+import type { Bus } from './Bus.ts';
+import type { ChatRequest, SessionInstance } from './types/Types.ts';
+import * as audience from './utils/BoardAndRoomUtils.ts';
+import * as recordUtils from './utils/RecordUtils.ts';
 
 
 /** 同一会话的工具循环常共享历史前缀。只缓存最后一份，随会话实例释放。 */
@@ -17,7 +17,7 @@ const previous = new WeakMap<SessionInstance, {
 
 
 /** 只在显式指定摘要模型且超过阈值时发起子对话。失败保留全文，取消交由主流程收口。 建议英文：summarizeIfNeeded */
-export async function 按需压缩上下文(bus: Bus, request: ChatRequest): Promise<string | undefined> {
+export async function 按需压缩上下文({ bus, request }: { bus: Bus; request: ChatRequest }): Promise<string | undefined> {
   const { messages, session, signal } = request;
   // g: 外部客户资料不转给摘要模型，未配置时也不隐式产生额外模型请求。
   if (audience.isExternalCustomerSession(session) || audience.getExternalTurn(session.row.id)) {
