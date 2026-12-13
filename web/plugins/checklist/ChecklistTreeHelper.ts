@@ -202,13 +202,3 @@ export function getChecklistAncestors(input: {
   }
   return chain.reverse();
 }
-
-/** 兼容移动端统计函数别名。 */
-export const buildChecklistStatsMap = computeChecklistStatsMap;
-
-/** 兼容移动端祖先链提取别名（参数名 itemId 转发至 getChecklistAncestors）。 */
-export function buildChecklistAncestorChain(input: {
-  readonly items: readonly ChecklistItem[]; readonly itemId: string;
-}): readonly ChecklistItem[] {
-  return getChecklistAncestors({ items: input.items, targetId: input.itemId });
-}

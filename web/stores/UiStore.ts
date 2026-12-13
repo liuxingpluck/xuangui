@@ -88,7 +88,6 @@ async function loadNormalizedPrefs(fallbackTheme: types.ThemeMode): Promise<{
 export interface UiStoreState {
   readonly theme: types.ThemeMode;                                 /** 当前激活界面主题 */
   readonly activeNav: types.ActiveNavTab;                          /** 当前主导航页签 */
-  readonly settingsOpen: boolean;                                  /** 兼容设置打开标志 */
   readonly guideOpen: boolean;                                     /** 交互式新手引导弹窗开关 */
   readonly guideStepIndex: number;                                 /** 当前新手引导停留步骤下标 */
   readonly guideCompleted: readonly string[];                      /** 已掌握的新手引导步骤 ID */
@@ -97,7 +96,6 @@ export interface UiStoreState {
   readonly authError: string;                                      /** 鉴权门禁错误提示文案 */
   readonly authMe: types.AuthMeResponse | undefined;               /** 当前登录用户与鉴权摘要 */
   readonly settingsSnapshot: Record<string, unknown> | undefined;  /** 脱敏服务端配置快照缓存 */
-  readonly loadingSettings: boolean;                               /** 是否正在拉取设置快照 */
   readonly reloadingSettings: boolean;                             /** 是否正在热重载 config.yaml */
   /** 从本地缓存快速恢复首帧主题样式 */
   readonly initThemeFromCache: () => void;
@@ -107,8 +105,6 @@ export interface UiStoreState {
   readonly setTheme: (input: { readonly theme: types.ThemeMode }) => void;
   /** 在预设界面主题之间轮换切换 */
   readonly toggleTheme: () => void;
-  /** 控制兼容设置面板展开或收起 */
-  readonly setSettingsOpen: (input: { readonly open: boolean }) => void;
   /** 控制交互式新手引导弹窗开关 */
   readonly setGuideOpen: (input: { readonly open: boolean }) => void;
   /** 切换新手引导当前停留步骤下标 */
@@ -129,17 +125,15 @@ export interface UiStoreState {
   readonly logout: () => void;
   /** 响应 401 事件将界面置为未鉴权门禁态 */
   readonly setUnauthorized: () => void;
-  /** 拉取服务端脱敏系统配置快照 */
-  readonly loadSettingsSnapshot: (input?: { readonly silent?: boolean }) => Promise<void>;
   /** 触发服务端热重载 config.yaml 并刷新快照 */
   readonly reloadServerConfig: () => Promise<void>;
 }
 
 /** 全局界面状态 Zustand 5 Store 实例。 */
 export const useUiStore = zustand.create<UiStoreState>((set, get) => ({
-  theme: 'dark-tech', activeNav: 'bots', settingsOpen: false, guideOpen: false, guideStepIndex: 0,
+  theme: 'dark-tech', activeNav: 'bots', guideOpen: false, guideStepIndex: 0,
   guideCompleted: [], authState: 'checking', authSubmitting: false, authError: '', authMe: undefined,
-  settingsSnapshot: undefined, loadingSettings: false, reloadingSettings: false,
+  settingsSnapshot: undefined, reloadingSettings: false,
 
   /** 从 localStorage 快速恢复首帧主题，避免刷新白闪。 */
   initThemeFromCache(): void {
@@ -150,9 +144,8 @@ export const useUiStore = zustand.create<UiStoreState>((set, get) => ({
 
   /** 切换主导航页签并在离开工作区时自动收起执行轨迹抽屉。 */
   setActiveNav(input): void {
-    const nextSettingsOpen = input.nav === 'settings';
-    if (get().activeNav === input.nav && get().settingsOpen === nextSettingsOpen) return;
-    set({ activeNav: input.nav, settingsOpen: nextSettingsOpen });
+    if (get().activeNav === input.nav) return;
+    set({ activeNav: input.nav });
     logger.logLine({
       tag: 'ACTION', from: 'UiStore', target: 'setActiveNav', reason: '用户切换左侧主导航栏', detail: input.nav,
     });
@@ -173,13 +166,6 @@ export const useUiStore = zustand.create<UiStoreState>((set, get) => ({
   /** 在暗黑科技风与极简护眼柔绿模式间一键切换。 */
   toggleTheme(): void {
     get().setTheme({ theme: get().theme === 'light' ? 'dark-tech' : 'light' });
-  },
-
-  /** 兼容调用：打开时跳转系统设置页签，关闭时回到机器人主视图。 */
-  setSettingsOpen(input): void {
-    if (input.open) { get().setActiveNav({ nav: 'settings' }); return; }
-    if (get().activeNav === 'settings') { get().setActiveNav({ nav: 'bots' }); return; }
-    if (get().settingsOpen) set({ settingsOpen: false });
   },
 
   /** 新手引导弹窗开关与步骤进度持久化动作。 */
@@ -281,16 +267,7 @@ export const useUiStore = zustand.create<UiStoreState>((set, get) => ({
     });
   },
 
-  /** 拉取或热重载脱敏服务端配置快照。 */
-  async loadSettingsSnapshot(input): Promise<void> {
-    set({ loadingSettings: true });
-    try {
-      const settingsSnapshot = await apiClient.fetchSettings({ silent: input?.silent === true });
-      set({ settingsSnapshot, loadingSettings: false });
-    } catch {
-      set({ loadingSettings: false });
-    }
-  },
+  /** 热重载脱敏服务端配置快照。 */
   async reloadServerConfig(): Promise<void> {
     set({ reloadingSettings: true });
     try {

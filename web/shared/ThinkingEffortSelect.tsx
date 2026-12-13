@@ -12,18 +12,8 @@ import type * as types from '../types/Types.ts';
 import * as effortUtils from '../utils/DomainUtils.ts';
 
 //==========================================================
-// 纯函数透传与按作用域持久化 Hook（useScopedThinkingEffort）
+// 按作用域持久化 Hook（useScopedThinkingEffort）
 //==========================================================
-
-/** 透传导出思考强度纯函数工具，保持既有调用方导入契约稳定。 */
-export const formatThinkingEffortLabel = effortUtils.formatThinkingEffortLabel;
-export const formatThinkingEffortBadgeLabel = effortUtils.formatThinkingEffortBadgeLabel;
-export const formatThinkingEffortTreeLabel = effortUtils.formatThinkingEffortTreeLabel;
-export const normalizeThinkingEffort = effortUtils.normalizeThinkingEffort;
-export const resolveDefaultThinkingEffort = effortUtils.resolveDefaultThinkingEffort;
-export const resolveModelReasoningSpec = effortUtils.resolveModelReasoningSpec;
-export const readSavedThinkingEffort = effortUtils.readSavedThinkingEffort;
-export const saveThinkingEffort = effortUtils.saveThinkingEffort;
 
 /**
  * 按「作用域:模型」管理并持久化思考强度的 React Hook（缺失或失效自动回落次高档）。

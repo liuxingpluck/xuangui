@@ -133,21 +133,6 @@ export function formatLocalClockMs(input?: { readonly date?: Date }): string {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${ms}`;
 }
 
-/** 格式化毫秒耗时为直观中文时长或紧凑英文时长。 */
-export function formatDurationLabel(input: { readonly ms: number; readonly style?: 'zh' | 'compact' }): string {
-  const safeMs = Math.max(0, input.ms);
-  const compact = input.style === 'compact';
-  if (safeMs < 1000) {
-    const r = String(Math.round(safeMs));
-    return compact ? `${r}ms` : `${r} 毫秒`;
-  }
-  const sec = safeMs / 1000;
-  if (sec < 60) return compact ? `${sec.toFixed(1)}s` : `${sec.toFixed(1)} 秒`;
-  const mins = String(Math.floor(sec / 60));
-  const rem = String(Math.round(sec % 60));
-  return compact ? `${mins}m${rem}s` : `${mins} 分 ${rem} 秒`;
-}
-
 /** 将毫秒时间戳格式化为友好中文相对时间（刚刚 / N 分钟前 / 昨天 / 日期）。 */
 export function formatRelativeTimeLabel(input: { readonly timestamp: number }): string {
   const ts = input.timestamp;

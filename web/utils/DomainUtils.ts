@@ -190,27 +190,6 @@ export function buildSessionTurnItems(input: {
   return items;
 }
 
-/** 从单会话完整 transcript 提取扁平化的全部配对工具执行清单（含孤立 toolResult 兜底）。 */
-export function collectTranscriptPairedTools(input: {
-  readonly transcript: readonly types.SessionMessage[];
-}): readonly types.PairedToolExecution[] {
-  const all: types.PairedToolExecution[] = [];
-  let orphanIdx = 0;
-  for (const item of buildSessionTurnItems(input)) {
-    if (item.role === 'assistant' && item.pairedTools.length > 0) {
-      all.push(...item.pairedTools);
-    } else if (item.role === 'toolResult') {
-      orphanIdx += 1;
-      const displayId = item.toolCallId?.trim() || `orphan-result-${String(orphanIdx)}`;
-      all.push({
-        id: displayId, name: `工具返回 #${displayId}`, arguments: {},
-        resultText: item.text, hasResult: true, isError: item.isError,
-      });
-    }
-  }
-  return all;
-}
-
 //==========================================================
 // 3. 九档思考强度规整、模型探测与本地持久化
 //==========================================================
@@ -371,11 +350,6 @@ export function readSavedConcreteThinkingEffort(
   if (clean.length === 0) return undefined;
   const hit = readAllSavedEfforts()[clean];
   return hit !== undefined && hit !== 'default' ? hit : undefined;
-}
-
-/** 读取指定作用域持久化的思考强度（未记录回退 'default'）。 */
-export function readSavedThinkingEffort(input: { readonly scopeKey: string }): types.ThinkingEffort {
-  return readSavedConcreteThinkingEffort(input) ?? 'default';
 }
 
 /** 解析当前作用域与模型最终生效的具体思考强度（优先本地记忆，否则回落次高档）。 */

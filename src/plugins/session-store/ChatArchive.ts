@@ -3,7 +3,7 @@
  * 1. 核心职责：将全渠道聊天消息平铺归档至 `<dataDir>/channels/<平铺目录>/YYYY-MM-DD/chat.md`
  *    （定时与工作区按单场会话独立命名），与同日 `attachments/` 平行存放，并附带指向会话详细审计 `.md` 的相对链接；
  * 2. 并发保护：按目标文件路径维护 Promise 串行追加链，避免同文件并发追加写撕裂，卸载前等待全部刷盘；
- * 3. 核心导出：`resolveChannelDirName`、`resolveArchivePath`、`formatArchiveBlock`、`BotChatArchive`；
+ * 3. 核心导出：`resolveArchivePath`、`formatArchiveBlock`、`BotChatArchive`；
  * 4. 上游调用方：由 `src/plugins/session-store/Index.ts` 在消息落库事务成功后调用。
  */
 import * as fs from 'node:fs';
@@ -17,9 +17,6 @@ import * as recordUtils from '../../utils/RecordUtils.ts';
 //==========================================================
 // 一、归档常量与路径/段落格式化辅助
 //==========================================================
-
-/** 透传平铺渠道目录名解析函数。 */
-export const resolveChannelDirName = channelPathUtils.resolveChannelDirName;
 
 /** 按天聊天归档单条工具输出正文最大保留字符数。 */
 const MAX_TOOL_TEXT_CHARS = 2000;
@@ -36,7 +33,7 @@ export function resolveArchivePath(input: {
   readonly sessionId?: string;      /** 可选会话编号 */
   readonly silent?: boolean;        /** 是否为定时静默会话 */
 }): string {
-  const dirName = resolveChannelDirName(input);
+  const dirName = channelPathUtils.resolveChannelDirName(input);
   if (dirName.length === 0) return '';
 
   const rootDir = path.resolve(input.rootDir);
@@ -153,7 +150,7 @@ export class BotChatArchive {
       channel: input.channel,
       message: input.message,
     });
-    const label = resolveChannelDirName(input) || input.botId;
+    const label = channelPathUtils.resolveChannelDirName(input) || input.botId;
     this.appendInOrder(filePath, label, text);
   }
 

@@ -9,10 +9,9 @@ import type * as types from './Types.ts';
 // 1. 会话地图与思考图 / 知识库领域契约
 //==========================================================
 
-/** 机器人工作区视图、地图筛选、思考节点与检查状态联合枚举。 */
-export type WorkspaceViewMode = 'chat' | 'focus' | 'map';
+/** 机器人工作区视图、思考节点与检查状态联合枚举。 */
+export type WorkspaceViewMode = 'chat' | 'focus';
 export type SessionMapEdgeKind = 'fork' | 'sequence';
-export type MapStateFilter = 'all' | 'running' | 'done' | 'stopped' | 'failed';
 export type ThinkingNodeType = 'topic' | 'constraint' | 'execution' | 'knowledge' | 'tool';
 export type ThinkingCheckStatus = 'used' | 'traversed' | 'followed' | 'waived' | 'pending';
 
@@ -417,9 +416,4 @@ export interface ChatCanvasLayoutResult {
   readonly bounds: CanvasBounds;          /** 完整包围盒尺寸 */
   readonly nodeCount: number;             /** 节点总数统计 */
   readonly edgeCount: number;             /** 连线总数统计 */
-}
-export interface CanvasViewportState {
-  readonly x: number;     /** 视口内容水平偏移像素 */
-  readonly y: number;     /** 视口内容垂直偏移像素 */
-  readonly scale: number; /** 当前缩放倍率 */
 }

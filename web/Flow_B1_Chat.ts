@@ -6,7 +6,6 @@ import type * as types from './types/Types.ts';
 import * as commonUtils from './utils/CommonUtils.ts';
 import * as domainUtils from './utils/DomainUtils.ts';
 import * as botStoreMod from './stores/BotStore.ts';
-import * as mapStoreMod from './stores/MapStore.ts';
 import * as sessionLogStoreMod from './stores/SessionLogStore.ts';
 import * as uiStoreMod from './stores/UiStore.ts';
 import { buildEntriesFromBotMessages, finalizeRunningEntry } from './utils/ChatTimeline.ts';
@@ -356,11 +355,10 @@ export const useChatStore = zustand.create<ChatStoreState>((set, get) => ({
 }));
 
 
-/** 显式切换当前激活机器人并联动清空会话地图选中态、重拉新机器人连续聊天流。 */
+/** 显式切换当前激活机器人并重拉新机器人连续聊天流。 */
 export function switchActiveBot(input: { readonly botId: string }): void {
   const id = input.botId.trim();
   if (!id || !botStoreMod.useBotStore.getState().selectBot({ botId: id })) return;
-  mapStoreMod.useMapStore.getState().clearForBotSwitch();
   const chat = useChatStore.getState();
   chat.clearForBotSwitch({ botId: id });
   void chat.loadBotMessages({ botId: id });
@@ -386,7 +384,7 @@ function finishTurn({ meta, detail }: { meta: types.RunningTurnMeta; detail: typ
 
 /** 同场会话只允许一个定时器，上一条请求没结束就跳过本次。 */
 function startConcurrentPoll(meta: types.RunningTurnMeta): void {
-  const { sessionId, botId } = meta;
+  const { sessionId } = meta;
   stopPollForSession(sessionId);
   let inFlight = false;
   const timer = window.setInterval(() => {
@@ -407,10 +405,6 @@ function startConcurrentPoll(meta: types.RunningTurnMeta): void {
       finishTurn({ meta, detail });
       domainUtils.triggerNewMessageAttention({ label: '🔔 新消息' });
       uiStoreMod.useUiStore.getState().completeGuideStep({ stepId: 'send-first-chat' });
-      const map = mapStoreMod.useMapStore.getState();
-      if (map.workspaceView === 'map' && botStoreMod.useBotStore.getState().selectedBotId === botId) {
-        void map.loadMapSnapshot({ botId, silent: true });
-      }
     } catch {
       // 临时离线时保留占位行，下次再查。
     } finally {

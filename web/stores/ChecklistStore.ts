@@ -47,8 +47,6 @@ export interface ChecklistStoreState {
   readonly setStatusFilter: (input: { readonly status: domainTypes.ChecklistStatusFilter }) => void;
   /** 切换单个标签筛选条件的选中态 */
   readonly toggleTagFilter: (input: { readonly tag: string }) => void;
-  /** 设置多标签组合匹配模式（AND / OR） */
-  readonly setTagMatchMode: (input: { readonly mode: ChecklistTagMatchMode }) => void;
   /** 在 AND 与 OR 之间切换多标签匹配模式 */
   readonly toggleTagMatchMode: () => void;
   /** 一次性覆写选中的标签集合与可选匹配模式 */
@@ -156,7 +154,6 @@ export const useChecklistStore = zustand.create<ChecklistStoreState>((set, get) 
     const nextTags = cur.includes(tag) ? cur.filter((i) => i !== tag) : [...cur, tag];
     set({ selectedTags: nextTags });
   },
-  setTagMatchMode(input): void { if (get().tagMatchMode !== input.mode) set({ tagMatchMode: input.mode }); },
   toggleTagMatchMode(): void { set({ tagMatchMode: get().tagMatchMode === 'or' ? 'and' : 'or' }); },
   applyTagFilter(input): void {
     const selectedTags = commonUtils.normalizeTagList({ raw: input.tags });

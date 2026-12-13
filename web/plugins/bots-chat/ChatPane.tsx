@@ -127,7 +127,7 @@ function ChatContextBar(props: {
   let triggerAria = `管理 ${props.botName} 配置与定时任务`;
   if (props.isGroup) triggerAria = `管理群聊 ${props.botName} 成员与接入配置`;
   let activeSeg: 'chat' | 'focus' = 'chat';
-  if (props.workspaceView === 'focus' || props.workspaceView === 'map') activeSeg = 'focus';
+  if (props.workspaceView === 'focus') activeSeg = 'focus';
 
   return (
     <header className="jb-context-bar">
@@ -307,14 +307,9 @@ export function ChatPane(props: ChatPaneProps): react.JSX.Element {
     }
     if (overrideText === undefined) { setDraft(''); setPendingAttachments([]); }
     if (workspaceView === 'chat') pendingScrollBottomRef.current = true;
-    const createdId = await chatStoreMod.useChatStore.getState().sendMessage({
+    await chatStoreMod.useChatStore.getState().sendMessage({
       botId: selectedBotId, botName, model: selectedBot?.model ?? '', executionMode, text: payload,
     });
-    if (workspaceView === 'map') {
-      const mapState = mapStoreMod.useMapStore.getState();
-      if (createdId) mapState.selectNode({ sessionId: createdId });
-      void mapState.loadMapSnapshot({ botId: selectedBotId, silent: true });
-    }
   };
 
   /** 右键引用某条历史或刚发出的消息，并记录精确原消息 ID 提示。 */
@@ -410,7 +405,7 @@ export function ChatPane(props: ChatPaneProps): react.JSX.Element {
         topRightControls={<chatMsgParts.ExecutionModeToggle
           mode={executionMode} disabled={selectedBotId.length === 0}
           onChange={({ mode }) => { setExecutionMode(mode); domainUtils.writeExecutionMode({ mode }); }} />} />
-      {(workspaceView === 'focus' || workspaceView === 'map') && (
+      {workspaceView === 'focus' && (
         <focusStagePane.FocusStagePane
           botId={selectedBotId} botName={botName} focusedCardId={focusedCardId}
           chatPanelSlot={chatMessagesAndComposerEl} onSelectFocusedCard={setFocusedCard}

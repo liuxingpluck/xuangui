@@ -3,7 +3,7 @@
  * 1. 核心职责：结合说话转写与会话地图节点进行快速意图判定并派发 7 类地图/会话动作，
  *    同时统一对外暴露思考图管理与 Obsidian 原生 Markdown 知识库双向同步接口；
  * 2. 本机离线语音：提供 `sherpa-onnx` 流式语音识别能力状态检测与单连接解码流句柄工厂；
- * 3. 核心导出：`Decision`、`createVoiceAsrStream`、`getVoiceAsrCapabilityStatus`、`redactSecrets`；
+ * 3. 核心导出：`Decision`、`createVoiceAsrStream`、`getVoiceAsrCapabilityStatus`；
  * 4. 上下游协作：内部委托 `ThinkingGraphStore.ts` 管理表与工具、`KnowledgeVaultSync.ts` 管理磁盘镜像同步。
  */
 import * as crypto from 'node:crypto';
@@ -36,8 +36,6 @@ import type {
 import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as vaultSync from './KnowledgeVaultSync.ts';
 import * as thinkingGraphStore from './ThinkingGraphStore.ts';
-
-export { redactSecrets } from './KnowledgeVaultSync.ts';
 
 //==========================================================
 // 一、决策参数常量、系统提示词与类型定义

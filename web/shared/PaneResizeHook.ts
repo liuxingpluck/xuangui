@@ -16,10 +16,6 @@ export const DEFAULT_SIDEBAR_WIDTH = 288;
 export const MIN_SIDEBAR_WIDTH = 200;
 export const MAX_SIDEBAR_WIDTH = 420;
 export const SIDEBAR_WIDTH_STORAGE_KEY = 'jb:layout:sidebar-width';
-export const DEFAULT_INSPECTOR_WIDTH = 410;
-export const MIN_INSPECTOR_WIDTH = 320;
-export const MAX_INSPECTOR_VIEWPORT_RATIO = 0.68;
-export const INSPECTOR_WIDTH_STORAGE_KEY = 'jb:layout:inspector-width';
 const DEFAULT_EXPANDED_VIEWPORT_RATIO = 0.85;
 
 /** 面板拖拽 Hook 入参契约。 */

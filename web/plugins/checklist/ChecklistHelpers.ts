@@ -104,16 +104,6 @@ export function extractMarkdownPreview(input: { readonly markdownText: string; r
 // 3. 父子任务计数与防环上级选项构造
 //==========================================================
 
-/** 统计每个任务挂载的直接子任务数量映射表。 */
-export function buildChildCountMap(input: { readonly items: readonly ChecklistItem[] }): ReadonlyMap<string, number> {
-  const counts = new Map<string, number>();
-  for (const it of input.items) {
-    const pId = it.parentId?.trim() ?? '';
-    if (pId.length > 0) counts.set(pId, (counts.get(pId) ?? 0) + 1);
-  }
-  return counts;
-}
-
 /** 构造防成环的父任务下拉选项列表（自动排除自身及全部下级子孙任务）。 */
 export function buildParentTaskOptions(input: {
   readonly items: readonly ChecklistItem[]; readonly currentItemId: string;

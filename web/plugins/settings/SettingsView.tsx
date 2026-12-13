@@ -274,7 +274,7 @@ export function SettingsView(): react.JSX.Element {
       }
       if (!refs.current.mounted) return;
       setSlices((prev) => ({
-        ...prev, schedulerJobs: api.replaceScheduledJob({ list: prev.schedulerJobs, updated: job }),
+        ...prev, schedulerJobs: prev.schedulerJobs.map((i) => (i.id === job.id ? job : i)),
       }));
       void antdMsg.success(okMsg);
     } catch (err: unknown) {

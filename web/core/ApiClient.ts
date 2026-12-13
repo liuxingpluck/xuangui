@@ -165,56 +165,6 @@ export function patchSession(input: types.PatchSessionInput): Promise<types.Patc
   });
 }
 
-/** 物理彻底删除整场会话及关联聊天流、磁盘归档与 VGR 记忆抽屉（DELETE ./api/sessions/:id）。 */
-export function deleteSession(input: {
-  readonly sessionId: string;
-  readonly purgeVgr?: boolean;
-  readonly purgeFiles?: boolean;
-}): Promise<{
-  readonly ok: boolean;
-  readonly sessionId: string;
-  readonly deleted: boolean;
-  readonly deletedSessions: number;
-  readonly deletedMessages: number;
-  readonly deletedBotMessages: number;
-  readonly removedFiles: number;
-  readonly removedVgrSources: number;
-}> {
-  const path = httpBase.buildQueryPath(`./api/sessions/${encodeURIComponent(input.sessionId.trim())}`, [
-    ['purgeVgr', input.purgeVgr === false ? 'false' : undefined],
-    ['purgeFiles', input.purgeFiles === false ? 'false' : undefined],
-  ]);
-  return httpBase.requestJson({ path, method: 'DELETE', reason: '物理删除会话及关联记忆' });
-}
-
-/** 物理删除机器人连续聊天流中的单条消息（DELETE ./api/bots/:botId/messages/:messageId）。 */
-export function deleteBotMessage(input: {
-  readonly botId: string;
-  readonly messageId: string;
-  readonly purgeSession?: boolean;
-}): Promise<{
-  readonly ok: boolean;
-  readonly botId: string;
-  readonly messageId: string;
-  readonly sessionId: string;
-  readonly deleted: boolean;
-  readonly deletedMessages: number;
-}> {
-  const path = httpBase.buildQueryPath(
-    `./api/bots/${encodeURIComponent(input.botId.trim())}/messages/${encodeURIComponent(input.messageId.trim())}`,
-    [['purgeSession', input.purgeSession === true ? 'true' : undefined]],
-  );
-  return httpBase.requestJson({ path, method: 'DELETE', reason: '物理删除机器人单条聊天消息' });
-}
-
-/** 读取脱敏服务端配置快照（GET ./api/settings）。 */
-export async function fetchSettings(input?: { readonly silent?: boolean }): Promise<Record<string, unknown>> {
-  const res = await httpBase.requestJson<{ readonly settings?: Record<string, unknown> }>({
-    path: './api/settings', reason: '读取脱敏服务端配置快照', silent: input?.silent,
-  });
-  return res.settings ?? {};
-}
-
 /** 触发服务端重新读取 config.yaml 并返回最新脱敏配置（POST ./api/settings/reload）。 */
 export async function reloadSettings(): Promise<Record<string, unknown>> {
   const res = await httpBase.requestJson<{ readonly settings?: Record<string, unknown> }>({
@@ -555,8 +505,10 @@ export async function fetchFeishuStatus(input?: { readonly silent?: boolean }): 
 export async function fetchSessionLog(input: {
   readonly sessionId: string; readonly silent?: boolean; readonly rawOnly?: boolean;
 }): Promise<types.SessionLogResponse> {
+  let query = '';
+  if (input.rawOnly) query = '?view=raw';
   const res = await httpBase.requestJson<Partial<types.SessionLogResponse>>({
-    path: `./api/sessions/${encodeURIComponent(input.sessionId)}/log` + (input.rawOnly ? '?view=raw' : ''),
+    path: `./api/sessions/${encodeURIComponent(input.sessionId)}/log${query}`,
     reason: '读取单会话执行轨迹日志', silent: input.silent === true,
   });
   return {
@@ -1795,13 +1747,6 @@ export function buildModelSelectOptions(input: {
   const cur = input.currentValue.trim();
   if (cur && !seen.has(cur)) opts.unshift({ value: cur, label: `${cur}（当前配置）` });
   return opts;
-}
-
-/** 按任务 ID 替换定时任务列表中的单个更新条目。 */
-export function replaceScheduledJob(input: {
-  readonly list: readonly types.ScheduledJob[]; readonly updated: types.ScheduledJob;
-}): readonly types.ScheduledJob[] {
-  return input.list.map((i) => (i.id === input.updated.id ? input.updated : i));
 }
 
 /** 模型树因果节点角色枚举。 */

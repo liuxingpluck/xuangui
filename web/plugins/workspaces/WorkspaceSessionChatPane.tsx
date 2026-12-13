@@ -22,16 +22,14 @@ import { KnowledgeDotCanvas } from '../../shared/knowledge-graph/KnowledgeDotCan
 import { useThinkingGraphData } from '../../shared/knowledge-graph/useThinkingGraphData.ts';
 import { ModelSearchSelect } from '../../shared/ModelSearchSelect.tsx';
 import { SessionMetaHeader } from '../../shared/session-map/MapInspectorParts.tsx';
-import {
-  resolveModelReasoningSpec, ThinkingEffortSelect, useScopedThinkingEffort,
-} from '../../shared/ThinkingEffortSelect.tsx';
+import { ThinkingEffortSelect, useScopedThinkingEffort } from '../../shared/ThinkingEffortSelect.tsx';
 import { useBotStore } from '../../stores/BotStore.ts';
 import { useWorkspaceStore } from '../../stores/WorkspaceStore.ts';
 import type { SessionMapNode } from '../../types/DomainTypes.ts';
 import type { SessionLogViewMode, ThinkingEffort, ToolCatalogEntry, UploadedAttachment } from '../../types/Types.ts';
 import { copyTextSafe, extractErrorMessage, formatClockTime } from '../../utils/CommonUtils.ts';
 import {
-  buildBotSelectOptions, buildModelSelectOptions, type SessionTurnDisplayItem,
+  buildBotSelectOptions, buildModelSelectOptions, resolveModelReasoningSpec, type SessionTurnDisplayItem,
 } from '../../utils/DomainUtils.ts';
 import { ThinkingNodeInspector } from '../session-map/ThinkingNodeInspector.tsx';
 import { ComposerVoiceDock } from '../voice/ComposerVoiceDock.tsx';

@@ -3,7 +3,7 @@
  * 1. 提供 7 项高阶协作与陪伴工具：`memory_list` / `memory_read` / `memory_write` /
  *    `read_channel_history` / `push_message` / `feishu_send_file` / `focus_set`；
  * 2. 严格实施人头记忆域隔离（外部飞书绑定机器人仅读写 `bot_<id>`，其余归属 `master`）与目标越权拦截；
- * 3. 核心导出：`读取人头记忆索引`、`构造记忆与陪伴工具清单`、`构造飞书发送工具清单`、`buildFocusSetToolSpec`。
+ * 3. 核心导出：`构造记忆与陪伴工具清单`、`构造飞书发送工具清单`、`buildFocusSetToolSpec`。
  * 上游调用方：`builtin-tools/Index.ts`（工具装配）、`src/plugins/bots/`（提示词注入人头记忆索引）；
  * 下游依赖：`FileAndCmdOps.ts`（桌面任务栏闪烁）、`utils/BoardAndRoomUtils.ts`、`utils/PathGuard.ts`。
  */
@@ -26,8 +26,6 @@ import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as vgrMemorySync from '../../utils/VgrMemorySync.ts';
 import * as fileAndCmdOps from './FileAndCmdOps.ts';
 
-/** 注入提示词的 `INDEX.md` 记忆索引最大字符数。 */
-const MAX_INDEX_INJECT_CHARS = 4_000;
 /** 单次 `memory_read` 或历史回看允许返回的最大字符数。 */
 const MAX_READ_CHARS = 16_000;
 /** 对 `front` 与 `work` 两类会话均开放的工具作用域。 */
@@ -155,43 +153,6 @@ async function collectMemoryFiles(currentDir: string, prefix: string): Promise<s
     }
   }
   return out;
-}
-
-/**
- * 供 `bots` 在模型调用前读取 `<dataDir>/memory/<scope>/INDEX.md` 只读快照（缺失或越界时降级返回空串）。
- * 安全边界：通过 `realpathSync.native` 二次复核，阻断符号链接逃逸。
- */
-export function 读取人头记忆索引(input: {
-  readonly bus: Bus;                       /** 总线门面 */
-  readonly session: SessionInstance;       /** 当前会话实例 */
-}): { readonly scope: string; readonly text: string; readonly relPath: string } {
-  const { scope, isExternalAudience } = resolveSessionMemoryDomain(input.bus, input.session);
-  if (isExternalAudience || scope.length === 0) return { scope: '', text: '', relPath: '' };
-  const relPath = `memory/${scope}/INDEX.md`;
-  try {
-    // 1. 解析并复核 INDEX.md 真实路径未逃逸隔离目录
-    const { scopeDir, targetPath } = resolveSafeMemoryPath({
-      bus: input.bus, scope, relPath: 'INDEX.md', createDir: false,
-    });
-    const stat = pathGuard.安全读取链接状态({ targetPath });
-    if (stat === undefined || stat.isSymbolicLink() || !stat.isFile()) return { scope, text: '', relPath };
-    const realScope = fs.realpathSync.native(scopeDir);
-    const realTarget = fs.realpathSync.native(targetPath);
-    if (!pathGuard.严格位于目录内({ rootPath: realScope, targetPath: realTarget, allowRoot: false })) {
-      return { scope, text: '', relPath };
-    }
-
-
-    // 2. 读取索引正文并按注入上限做温和截断
-    const raw = fs.readFileSync(targetPath, 'utf8').trim();
-    let clipped = raw;
-    if (raw.length > MAX_INDEX_INJECT_CHARS) {
-      clipped = `${raw.slice(0, MAX_INDEX_INJECT_CHARS)}\n…（索引已截断，完整内容请用 memory_read 查看）`;
-    }
-    return { scope, text: clipped, relPath };
-  } catch {
-    return { scope, text: '', relPath };
-  }
 }
 
 /**

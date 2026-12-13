@@ -79,9 +79,6 @@ export function resolveApiBasePrefix(): string {
   return tail === '' || tail.startsWith('/') ? p.slice(0, idx) : '';
 }
 
-/** 兼容旧手机端命名的路径前缀推导别名。 */
-export const resolveMobileBasePrefix = resolveApiBasePrefix;
-
 /** 将相对 `./api/...` 路径规整为支持桌面 `/` 与手机 `/m/` 反代子路径的最终请求地址。 */
 export function resolveApiRequestPath(rawPath: string): string {
   let clean = rawPath.trim();

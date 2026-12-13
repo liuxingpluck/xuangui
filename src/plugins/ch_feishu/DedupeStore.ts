@@ -2,13 +2,12 @@
  * 飞书入站消息 SQLite 去重存储辅助类（归属 `ch_feishu` 插件）：
  * 1. 基于 Drizzle `sqliteTable` 单源定义 `feishu_dedupe` 表（复合主键 `(app_id, message_id)`）与创建时间索引；
  * 2. 提供 `tryClaim` 原子抢占、`releaseClaim` 前置异常释放、`cleanupExpired` 过期清理与后台定时巡检；
- * 3. 核心导出：`feishuDedupeTable`、`FEISHU_DEDUPE_CREATE_SQL`、`FEISHU_DEDUPE_INDEXES`、`FeishuDedupeStore`。
+ * 3. 核心导出：`feishuDedupeTable`、`FEISHU_DEDUPE_INDEXES`、`FeishuDedupeStore`。
  * 上游调用方：`ch_feishu/Index.ts`、`scripts/checks/FeishuAndAuditProbes.ts`；
  * 下游依赖：`src/plugins/store/Index.ts`（建表 SQL 构造与 `store` 经总线执行 SQLite）。
  */
 import * as sqliteCore from 'drizzle-orm/sqlite-core';
 import type * as busService from '../../Bus.ts';
-import { buildCreateTableSql } from '../store/Index.ts';
 
 //==========================================================
 //  1. 常量与 Drizzle 去重表 Schema 定义
@@ -28,8 +27,6 @@ export const feishuDedupeTable = sqliteCore.sqliteTable('feishu_dedupe', {
   extJson: sqliteCore.text('ext_json').notNull().default('{}'),
 }, (t) => [sqliteCore.primaryKey({ columns: [t.appId, t.messageId] })]);
 
-/** 由 Drizzle Schema 派生的建表 DDL（供迁移与自检引用）。 */
-export const FEISHU_DEDUPE_CREATE_SQL = buildCreateTableSql(feishuDedupeTable);
 /** 去重表按创建时间清理所需的二级索引清单。 */
 export const FEISHU_DEDUPE_INDEXES = [
   'CREATE INDEX IF NOT EXISTS idx_feishu_dedupe_created ON feishu_dedupe (created_at);',

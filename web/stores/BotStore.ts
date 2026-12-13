@@ -31,15 +31,12 @@ export interface BotStoreState {
   readonly selectedBotId: string;                                 /** 当前选中的激活机器人或群聊 ID */
   readonly selectedModelByBot: Readonly<Record<string, string>>;  /** 按机器人缓存的模型覆盖映射表 */
   readonly loadingBots: boolean;                                  /** 是否正在拉取机器人列表 */
-  readonly loadingGroups: boolean;                                /** 是否正在拉取多 AI 群聊列表 */
   /** 探测后端服务健康摘要与在线状态 */
   readonly loadHealth: (input?: { readonly silent?: boolean }) => Promise<void>;
   /** 拉取全部机器人列表并返回当前有效选中 ID */
   readonly loadBots: (input?: { readonly silent?: boolean }) => Promise<string>;
   /** 拉取全部多 AI 群聊配置列表 */
   readonly loadGroups: (input?: { readonly silent?: boolean }) => Promise<readonly apiClient.GroupRoomItem[]>;
-  /** 根据机器人或群聊 ID 解析可读展示名称 */
-  readonly getTargetDisplayName: (input: { readonly targetId: string; readonly fallback?: string }) => string;
   /** 拉取全量脱敏可用模型目录 */
   readonly loadModels: (input?: { readonly silent?: boolean }) => Promise<void>;
   /** 拉取服务端已注册工具目录清单 */
@@ -91,7 +88,7 @@ export function getBotOrGroupName(input: {
 export const useBotStore = zustand.create<BotStoreState>((set, get) => ({
   health: undefined, online: false, bots: [], groups: [], models: [], tools: [],
   selectedBotId: commonUtils.readStorageString({ key: SELECTED_BOT_KEY }).trim(),
-  selectedModelByBot: readSavedModelByBot(), loadingBots: false, loadingGroups: false,
+  selectedModelByBot: readSavedModelByBot(), loadingBots: false,
 
   /** 拉取后端 /api/health 服务健康态与在线插件列表。 */
   async loadHealth(input): Promise<void> {
@@ -131,22 +128,13 @@ export const useBotStore = zustand.create<BotStoreState>((set, get) => ({
 
   /** 独立拉取后端多 AI 群聊配置列表。 */
   async loadGroups(input): Promise<readonly apiClient.GroupRoomItem[]> {
-    set({ loadingGroups: true });
     try {
       const groups = await apiClient.fetchGroups({ silent: input?.silent === true });
-      set({ groups, loadingGroups: false });
+      set({ groups });
       return groups;
     } catch {
-      set({ loadingGroups: false });
       return get().groups;
     }
-  },
-
-  /** 按 ID 解析当前机器人或群聊的人类可读展示名称。 */
-  getTargetDisplayName(input): string {
-    return getBotOrGroupName({
-      bots: get().bots, groups: get().groups, targetId: input.targetId, fallback: input.fallback,
-    });
   },
 
   /** 切换当前选中的对话机器人并记录低频显式动作日志。 */

@@ -200,18 +200,6 @@ export function isExternalFeishuBoundBot(input: {
   return matched !== undefined && Array.isArray(matched.feishuOpenIds) && matched.feishuOpenIds.length > 0;
 }
 
-/** 读取指定上级机器人名下所有直属子会话机器人 ID 列表（严格排除自身）。 */
-export function listDirectChildBotIds(
-  config: ConfigSnapshot | undefined,
-  parentBotId: string,
-): string[] {
-  const cleanParent = parentBotId.trim();
-  if (config === undefined || cleanParent.length === 0) return [];
-  return config.bots
-    .filter((bot) => bot.parentBotId === cleanParent && bot.id !== cleanParent)
-    .map((bot) => bot.id);
-}
-
 /**
  * 按三层架构（通道主 Bot → 好友个人 → 飞书群）计算当前会话向下可读取的子会话 ID 集合：
  * - Master：向下递归读取全部后代（好友与所有子群）及关联共享群；

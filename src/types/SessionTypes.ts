@@ -113,9 +113,6 @@ export interface CreateSessionOptions {
   readonly entryTrace?: EntryTraceSnapshot;      /** 可选入站入口与调用链追踪快照 */
 }
 
-/** 创建新会话或从历史种子恢复会话的兼容入参类型别名。 */
-export type CreateSessionInput = CreateSessionOptions;
-
 /** 写入会话扩展数据入参。 */
 export interface SessionExtraDataInput {
   readonly key: string;       /** 扩展数据键名 */

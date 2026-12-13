@@ -12,7 +12,7 @@ import {
   buildParentTaskOptions, buildTagCloudCounts, extractMarkdownPreview, parseQuickCreateInput,
 } from '../../../plugins/checklist/ChecklistHelpers.ts';
 import { ChecklistSubtaskSection } from '../../../plugins/checklist/ChecklistSubtaskSection.tsx';
-import { buildChecklistAncestorChain, buildChecklistTreeRows } from '../../../plugins/checklist/ChecklistTreeHelper.ts';
+import { buildChecklistTreeRows, getChecklistAncestors } from '../../../plugins/checklist/ChecklistTreeHelper.ts';
 import { MarkdownBody } from '../../../shared/MarkdownBody.tsx';
 import { RichTextEditor } from '../../../shared/RichTextEditor.tsx';
 import { useChecklistStore } from '../../../stores/ChecklistStore.ts';
@@ -80,7 +80,7 @@ function MobileChecklistDetailPage(p: { readonly item: ChecklistItem | undefined
   const parentOpts = useMemo(() => buildParentTaskOptions({ items, currentItemId: itemId }), [items, itemId]);
   const ancestors = useMemo(() => {
     if (!itemId) return [];
-    return buildChecklistAncestorChain({ items, itemId });
+    return getChecklistAncestors({ items, targetId: itemId });
   }, [items, itemId]);
   if (item === undefined) return <MobileFullDrawer open={false} onClose={closeDetail} />;
 

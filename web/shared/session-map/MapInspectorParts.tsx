@@ -11,8 +11,6 @@ import type * as mapTypes from '../../types/DomainTypes.ts';
 import type * as types from '../../types/Types.ts';
 import * as commonUtils from '../../utils/CommonUtils.ts';
 import * as domainUtils from '../../utils/DomainUtils.ts';
-import * as chatTurnCards from '../ChatTurnCards.tsx';
-import * as markdownBody from '../MarkdownBody.tsx';
 import * as thinkingEffortSelect from '../ThinkingEffortSelect.tsx';
 
 //==========================================================
@@ -57,13 +55,6 @@ export interface SessionMetaHeaderProps {
     readonly sessionId: string; /** 目标 20 位会话编号 */
     readonly nextTitle: string; /** 修改后的简短标题文本 */
   }) => Promise<void>;                             /** 可选行内标题重命名保存回调 */
-}
-
-/** 检查面板正文滚动区域组件属性。 */
-export interface InspectorReadViewProps {
-  readonly node: mapTypes.SessionMapNode;         /** 当前选中节点摘要 */
-  readonly detail: types.SessionDetail | undefined; /** 懒加载完整详情 */
-  readonly loadingDetail: boolean;                /** 是否正在懒加载正文 */
 }
 
 //==========================================================
@@ -275,68 +266,5 @@ export function SessionMetaHeader(props: SessionMetaHeaderProps): react.JSX.Elem
       {props.inlineAttributionRow === true && <div className="jb-ws-chat-pane__attr-row">{attrAndParent}</div>}
       {props.inlineAttributionRow !== true && attrAndParent}
     </>
-  );
-}
-
-//==========================================================
-// 只读问答正文与配对工具展示组件（InspectorReadView）
-//==========================================================
-
-/**
- * 渲染机器人会话地图检查面板中的用户指令、助手 Markdown 回复与可展开工具执行列表。
- * @param props 正文展示所需属性。
- * @returns 正文区域 JSX 元素。
- */
-export function InspectorReadView(props: InspectorReadViewProps): react.JSX.Element {
-  // 1. 从懒加载 transcript 提取首条用户指令、末条助手回复及配对工具执行清单，并回退节点预览摘要
-  const { detail, node } = props;
-  const transcript = detail?.transcript ?? [];
-  let promptText = '';
-  let replyText = '';
-  for (const msg of transcript) {
-    if (msg.role === 'user' && promptText.length === 0 && msg.text.trim().length > 0) promptText = msg.text;
-    if (msg.role === 'assistant' && msg.text.trim().length > 0) replyText = msg.text;
-  }
-  if (replyText.length === 0 && detail !== undefined && detail.reply.trim().length > 0) replyText = detail.reply;
-  const toolItems = detail !== undefined ? domainUtils.collectTranscriptPairedTools({ transcript }) : [];
-  if (promptText.length === 0) promptText = node.promptPreview;
-  if (replyText.length === 0) replyText = node.replyPreview;
-
-
-  // 2. 分区渲染用户指令、助手回复与可折叠工具调用列表
-  return (
-    <div className="jb-smap-inspector__body">
-      <section className="jb-smap-inspector__block">
-        <div className="jb-smap-inspector__label">用户指令</div>
-        <div className="jb-smap-inspector__prompt">
-          {promptText.length > 0 && <markdownBody.MarkdownBody markdownText={promptText} />}
-          {promptText.length === 0 && <span className="jb-smap-inspector__muted">（无用户提问文本）</span>}
-        </div>
-      </section>
-
-      <section className="jb-smap-inspector__block">
-        <div className="jb-smap-inspector__label">
-          <span>助手回复</span>
-          {props.loadingDetail && <antd.Spin size="small" />}
-        </div>
-        <div className="jb-smap-inspector__reply">
-          {replyText.length > 0 && <markdownBody.MarkdownBody markdownText={replyText} />}
-          {replyText.length === 0 && (
-            <span className="jb-smap-inspector__muted">
-              {node.state === 'running' ? '模型正在并发推理中…' : '暂无文本回复'}
-            </span>
-          )}
-        </div>
-      </section>
-
-      {toolItems.length > 0 && (
-        <section className="jb-smap-inspector__block">
-          <div className="jb-smap-inspector__label">工具调用（{String(toolItems.length)} · 点击展开入参与结果）</div>
-          <div className="jb-smap-inspector__tools">
-            <chatTurnCards.ToolExecutionList tools={toolItems} compact />
-          </div>
-        </section>
-      )}
-    </div>
   );
 }

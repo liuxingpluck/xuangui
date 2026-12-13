@@ -69,7 +69,7 @@ export function InteractiveGuideModal(): react.JSX.Element {
     ui.completeGuideStep({ stepId: activeStep.id });
     if (activeStep.id === 'theme-and-settings') {
       ui.setGuideOpen({ open: false });
-      ui.setSettingsOpen({ open: true });
+      ui.setActiveNav({ nav: 'settings' });
     }
   };
 
