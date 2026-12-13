@@ -1,0 +1,246 @@
+/**
+ * 积木 AI 知识库工作台、自定义标签筛选栏与层级双链图谱样式。
+ */
+
+/**
+ * 积木 AI 「知识库」与公共「自定义标签筛选卡片栏」样式（纯语义 Sass，零 AI 紫，双主题自适应）：
+ * 1. 公共 .jb-custom-tag-cards* 自定义标签组合筛选栏（供知识库与工作清单复用）；
+ * 2. 左侧 Obsidian 折叠文件夹树（总览入口、缩进竖线、子计数与悬停 + 子内容）；
+ * 3. 居中 84% 宽知识卡片墙（16% 水平留白、动态分类胶囊、3 行摘要卡片网格）；
+ * 4. 居中 84% 宽编辑工作台（返回卡片墙、可点父面包屑、可创分类组合框、直属子内容与折叠演进底栏）。
+ */
+/* ==================== 1. 公共自定义标签筛选卡片栏 ==================== */
+.jb-custom-tag-cards { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 2px 0; }
+.jb-custom-tag-cards__item, .jb-custom-tag-cards__chip { display: inline-flex; align-items: center; border-radius: 10px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-surface); color: var(--jb-text-secondary); font-size: 12px; transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease; }
+.jb-custom-tag-cards__item:hover, .jb-custom-tag-cards__chip:hover { background: var(--jb-bg-surface-hover); border-color: var(--jb-accent-border); color: var(--jb-text-primary); }
+.jb-custom-tag-cards__item[data-active=true], .jb-custom-tag-cards__chip[data-active=true] { background: var(--jb-cyan-soft); border-color: var(--jb-cyan-border); color: var(--jb-cyan); font-weight: 600; box-shadow: 0 2px 10px rgba(56, 189, 248, 0.12); }
+.jb-custom-tag-cards__item[data-preset=true], .jb-custom-tag-cards__chip[data-preset=true] { border-style: dashed; }
+.jb-custom-tag-cards__item { padding: 5px 12px; font: inherit; font-size: 12px; cursor: pointer; }
+.jb-custom-tag-cards__chip-btn { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border: none; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.jb-custom-tag-cards__mode { padding: 0 5px; border-radius: 999px; font-size: 10.5px; font-weight: 700; line-height: 15px; border: 1px solid var(--jb-accent-border); background: var(--jb-accent-soft); color: var(--jb-accent-bright); }
+.jb-custom-tag-cards__mode[data-mode=or] { border-color: var(--jb-warn-border); background: var(--jb-warn-soft); color: var(--jb-warn); }
+.jb-custom-tag-cards__badge { padding: 0 5px; border-radius: 999px; background: var(--jb-bg-elevated); border: 1px solid var(--jb-border); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; }
+.jb-custom-tag-cards__del { display: inline-grid; place-items: center; width: 20px; height: 20px; margin-right: 4px; padding: 0; border: none; border-radius: 6px; background: transparent; color: var(--jb-text-muted); font-size: 13px; line-height: 1; cursor: pointer; }
+.jb-custom-tag-cards__del:hover { background: var(--jb-err-soft); color: var(--jb-err); }
+.jb-custom-tag-cards__add { display: inline-flex; align-items: center; gap: 5px; padding: 5px 11px; border-radius: 10px; border: 1px dashed var(--jb-accent-border); background: transparent; color: var(--jb-accent-bright); font: inherit; font-size: 12px; cursor: pointer; }
+.jb-custom-tag-cards__add:hover { background: var(--jb-accent-soft); }
+[data-theme=light] .jb-custom-tag-cards__add { color: var(--jb-accent); }
+/* ==================== 2. 左侧 Obsidian 折叠树侧栏 ==================== */
+.jb-know-workspace { position: relative; }
+.jb-know-sidebar { min-width: 236px; max-width: 460px; }
+.jb-know-sidebar__inner { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; padding: 12px 13px 10px 11px; gap: 10px; }
+.jb-know-sidebar__top { display: flex; flex-direction: column; gap: 7px; flex: 0 0 auto; }
+.jb-know-sidebar__tag-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.jb-know-sidebar__tag-select { flex: 1 1 auto; min-width: 0; }
+.jb-know-sidebar__root-drop { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 8px; margin-bottom: 4px; border-radius: 8px; border: 1px dashed var(--jb-accent-border); background: var(--jb-accent-soft); color: var(--jb-accent-bright); font-size: 11.5px; font-weight: 600; transition: background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease; }
+.jb-know-sidebar__root-drop[data-drop-target=true] { border-style: solid; border-color: var(--jb-cyan); background: var(--jb-cyan-soft); color: var(--jb-cyan); box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22); }
+.jb-know-sidebar__list { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding-right: 2px; }
+.jb-know-sidebar__empty { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 20px 10px; color: var(--jb-text-muted); font-size: 12px; }
+.jb-know-title-btn { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--jb-text-secondary); font: inherit; font-size: 12.5px; font-weight: 650; cursor: pointer; transition: background 0.13s ease, border-color 0.13s ease, color 0.13s ease; }
+.jb-know-title-btn:hover { background: var(--jb-bg-surface-hover); color: var(--jb-text-primary); }
+.jb-know-title-btn[data-active=true] { background: var(--jb-bg-surface-active); border-color: var(--jb-accent-border); color: var(--jb-accent-bright); box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.15); }
+[data-theme=light] .jb-know-title-btn[data-active=true] { color: var(--jb-accent); }
+.jb-tag-mode-btn { display: inline-flex; align-items: center; justify-content: center; height: 24px; min-width: 28px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-elevated); color: var(--jb-accent-bright); font: inherit; font-size: 11.5px; font-weight: 700; line-height: 1; cursor: pointer; flex: 0 0 auto; transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease; }
+.jb-tag-mode-btn:hover { border-color: var(--jb-cyan-border); background: var(--jb-cyan-soft); color: var(--jb-cyan); }
+.jb-tag-mode-btn[data-mode=or] { border-color: var(--jb-warn-border); background: var(--jb-warn-soft); color: var(--jb-warn); }
+[data-theme=light] .jb-tag-mode-btn[data-mode=and] { color: var(--jb-accent); }
+.jb-know-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px; background: var(--jb-accent); }
+.jb-know-dot--knowledge { background: #38bdf8; box-shadow: 0 0 7px rgba(56, 189, 248, 0.45); }
+.jb-know-dot--constraint { background: #f59e0b; box-shadow: 0 0 7px rgba(245, 158, 11, 0.45); }
+.jb-know-dot--tool { background: #fb923c; box-shadow: 0 0 7px rgba(251, 146, 60, 0.45); }
+.jb-know-dot--topic { background: #2dd4bf; box-shadow: 0 0 7px rgba(45, 212, 191, 0.45); }
+.jb-know-dot--execution { background: #10b981; box-shadow: 0 0 7px rgba(16, 185, 129, 0.45); }
+.jb-know-tree-row { display: flex; align-items: center; gap: 5px; width: 100%; min-height: 30px; padding: 4px 6px; border-radius: 8px; border: 1px solid transparent; color: var(--jb-text-secondary); font-size: 12.5px; cursor: pointer; transition: background 0.12s ease, border-color 0.12s ease; }
+.jb-know-tree-row:hover { background: var(--jb-bg-surface-hover); color: var(--jb-text-primary); }
+.jb-know-tree-row[data-active=true] { background: var(--jb-bg-surface-active); border-color: var(--jb-accent-border); color: var(--jb-text-primary); font-weight: 600; }
+.jb-know-tree-row[data-context-only=true] { opacity: 0.72; }
+.jb-know-tree-row[data-dragging=true] { opacity: 0.45; }
+.jb-know-tree-row[data-drop-target=true] { border-color: var(--jb-cyan); background: var(--jb-cyan-soft); box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22); }
+.jb-know-tree-row__guides { display: inline-flex; align-items: stretch; align-self: stretch; flex: 0 0 auto; }
+.jb-know-tree-row__indent { width: 13px; flex: 0 0 13px; border-left: 1px solid var(--jb-border-strong); margin-left: 5px; }
+.jb-know-tree-row__chevron { display: inline-grid; place-items: center; width: 16px; height: 16px; padding: 0; border: none; border-radius: 4px; background: transparent; color: var(--jb-text-muted); font-size: 10px; cursor: pointer; flex: 0 0 16px; }
+.jb-know-tree-row__chevron:hover { background: var(--jb-bg-elevated); color: var(--jb-cyan); }
+.jb-know-tree-row__leaf-spacer { width: 16px; flex: 0 0 16px; }
+.jb-know-tree-row__title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jb-know-tree-row__count { padding: 0 5px; border-radius: 999px; background: var(--jb-bg-elevated); border: 1px solid var(--jb-border); color: var(--jb-text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; flex: 0 0 auto; }
+.jb-know-tree-row__add { display: inline-grid; place-items: center; width: 20px; height: 20px; padding: 0; border: none; border-radius: 5px; background: transparent; color: var(--jb-text-muted); font-size: 11px; cursor: pointer; opacity: 0; flex: 0 0 20px; transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease; }
+.jb-know-tree-row__add:hover { background: var(--jb-cyan-soft); color: var(--jb-cyan); }
+.jb-know-tree-row:hover .jb-know-tree-row__add, .jb-know-tree-row:focus-within .jb-know-tree-row__add { opacity: 1; }
+/* ==================== 3. 统一固定顶栏与知识卡片墙（居中呼吸留白） ==================== */
+.jb-know-main { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--jb-bg-stage); }
+.jb-know-topbar { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; min-height: 48px; padding: 8px 20px; border-bottom: 1px solid var(--jb-divider); background: var(--jb-bg-panel); }
+.jb-know-topbar__left { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
+.jb-know-topbar__actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.jb-know-topbar__search { width: 240px; }
+.jb-know-board { flex: 1 1 auto; min-width: 0; min-height: 0; overflow-y: auto; background: var(--jb-bg-stage); }
+.jb-know-board__inner { width: 88%; max-width: 1320px; margin: 0 auto; padding: 18px 0 40px; display: flex; flex-direction: column; gap: 16px; }
+.jb-know-board__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+.jb-know-board__empty { margin: 36px auto; max-width: 440px; padding: 28px 24px; border-radius: 14px; border: 1px dashed var(--jb-border-strong); background: var(--jb-bg-surface); display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; color: var(--jb-text-muted); }
+.jb-know-board__empty strong { font-size: 15px; color: var(--jb-text-primary); }
+.jb-know-board__empty p { margin: 0; font-size: 12.5px; line-height: 1.55; }
+.jb-know-board__empty-icon { font-size: 30px; color: var(--jb-cyan); opacity: 0.85; }
+.jb-know-filter-deck { display: flex; flex-direction: column; gap: 9px; padding: 11px 14px; border-radius: 12px; border: 1px solid var(--jb-border); background: var(--jb-bg-surface); }
+.jb-know-filter-deck__row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; }
+.jb-know-filter-deck__cards { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex: 1 1 auto; min-width: 0; }
+.jb-know-filter-deck__label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--jb-text-muted); white-space: nowrap; flex: 0 0 auto; }
+.jb-know-filter-deck__mastery { display: inline-flex; align-items: center; flex: 0 0 auto; margin-left: auto; }
+.jb-know-filter-deck__active { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-top: 8px; border-top: 1px solid var(--jb-divider); }
+.jb-know-filter-deck__active-label { font-size: 11.5px; color: var(--jb-text-muted); white-space: nowrap; }
+.jb-know-filter-deck__clear { margin-left: auto; padding: 2px 8px; border: none; border-radius: 6px; background: transparent; color: var(--jb-text-muted); font: inherit; font-size: 11.5px; cursor: pointer; }
+.jb-know-filter-deck__clear:hover { background: var(--jb-bg-surface-hover); color: var(--jb-text-primary); }
+.jb-know-active-filter-tag { margin-inline-end: 0; }
+.jb-know-card { display: flex; flex-direction: column; gap: 10px; min-height: 158px; padding: 16px 18px; border-radius: 14px; border: 1px solid var(--jb-border); background: var(--jb-bg-card); cursor: pointer; transition: transform 0.13s ease, border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease; }
+.jb-know-card:hover { border-color: var(--jb-cyan-border); background: var(--jb-bg-surface-hover); box-shadow: 0 8px 22px rgba(0, 0, 0, 0.16); transform: translateY(-1px); }
+.jb-know-card__top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; min-width: 0; }
+.jb-know-card__heading { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.jb-know-card__title-row { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.jb-know-card__title-row .jb-know-dot { margin-top: 7px; }
+.jb-know-card__title { margin: 0; flex: 1 1 auto; min-width: 0; font-size: 15px; font-weight: 660; line-height: 1.42; color: var(--jb-text-primary); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.jb-know-card__submeta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; padding-left: 16px; }
+.jb-know-card__parent { font-size: 11.5px; color: var(--jb-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.jb-know-card__add-sub { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-elevated); color: var(--jb-text-secondary); font: inherit; font-size: 11px; white-space: nowrap; cursor: pointer; opacity: 0; transition: opacity 0.13s ease, border-color 0.13s ease, color 0.13s ease; }
+.jb-know-card__add-sub:hover { border-color: var(--jb-cyan-border); background: var(--jb-cyan-soft); color: var(--jb-cyan); }
+.jb-know-card:hover .jb-know-card__add-sub, .jb-know-card:focus-within .jb-know-card__add-sub { opacity: 1; }
+.jb-know-card__excerpt { margin: 0; flex: 1 1 auto; font-size: 12.5px; line-height: 1.6; color: var(--jb-text-secondary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.jb-know-card__excerpt.is-empty { color: var(--jb-text-muted); font-style: italic; }
+.jb-know-card__footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--jb-divider); }
+.jb-know-card__tags { display: flex; align-items: center; flex-wrap: nowrap; gap: 5px; min-width: 0; overflow: hidden; }
+.jb-know-card__tag { max-width: 108px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--jb-border); background: var(--jb-bg-elevated); color: var(--jb-text-secondary); font: inherit; font-size: 11px; line-height: 1.4; cursor: pointer; flex: 0 1 auto; transition: border-color 0.13s ease, color 0.13s ease, background 0.13s ease; }
+.jb-know-card__tag:hover { border-color: var(--jb-accent-border); color: var(--jb-text-primary); }
+.jb-know-card__tag[data-active=true] { border-color: var(--jb-cyan-border); background: var(--jb-cyan-soft); color: var(--jb-cyan); font-weight: 600; }
+.jb-know-card__tag-more { font-size: 11px; color: var(--jb-text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; flex: 0 0 auto; }
+.jb-know-card__meta { display: inline-flex; align-items: center; gap: 7px; flex: 0 0 auto; font-size: 11px; color: var(--jb-text-muted); }
+.jb-know-card__children-pill { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--jb-cyan-border); background: var(--jb-cyan-soft); color: var(--jb-cyan); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 600; }
+.jb-know-card__bot { color: var(--jb-text-muted); max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jb-know-card__time { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: nowrap; }
+[data-theme=light] .jb-know-card:hover { box-shadow: 0 8px 20px rgba(22, 43, 30, 0.09); }
+/* ==================== 4. 居中 84% 宽编辑工作台 + 子内容 + 演进底栏 ==================== */
+.jb-know-editor { flex: 1 1 auto; min-width: 0; min-height: 0; overflow-y: auto; background: var(--jb-bg-stage); }
+.jb-know-editor__inner { width: 84%; max-width: 1960px; margin: 0 auto; padding: 18px 0 36px; display: flex; flex-direction: column; gap: 14px; }
+.jb-know-editor__head { display: flex; flex-direction: column; gap: 9px; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--jb-border); background: var(--jb-bg-surface); }
+.jb-know-editor__nav-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.jb-know-editor__breadcrumb { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 2px 8px; border-radius: 8px; border: 1px solid var(--jb-border); background: var(--jb-bg-elevated); font-size: 12px; }
+.jb-know-editor__crumb-sep { color: var(--jb-text-muted); }
+.jb-know-editor__crumb-btn { max-width: 180px; padding: 1px 5px; border: none; border-radius: 4px; background: transparent; color: var(--jb-accent-bright); font: inherit; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.jb-know-editor__crumb-btn:hover { background: var(--jb-accent-soft); }
+.jb-know-editor__promote-btn { padding-inline: 4px; height: auto; font-size: 11.5px; }
+.jb-know-editor__bot-pill { padding: 1px 8px; border-radius: 999px; border: 1px solid var(--jb-border); background: var(--jb-bg-elevated); color: var(--jb-text-muted); font-size: 11px; white-space: nowrap; }
+.jb-know-editor__source-pill { margin-left: auto; max-width: 280px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--jb-border); background: var(--jb-bg-elevated); color: var(--jb-text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jb-know-editor__head-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.jb-know-editor__title-input { flex: 1 1 240px; min-width: 180px; font-size: 17px; font-weight: 700; padding: 4px 10px; }
+.jb-know-editor__meta-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.jb-know-editor__tags-wrap { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; flex: 1 1 280px; min-width: 0; }
+.jb-know-editor__meta-icon { color: var(--jb-cyan); font-size: 13px; flex: 0 0 auto; }
+.jb-know-editor__tag-input { width: 126px; }
+.jb-know-editor__parent-wrap { display: flex; align-items: center; gap: 6px; flex: 0 1 260px; min-width: 190px; }
+.jb-know-editor__meta-label { font-size: 12px; color: var(--jb-text-muted); white-space: nowrap; flex: 0 0 auto; }
+.jb-know-editor__parent-select { flex: 1 1 auto; min-width: 130px; }
+.jb-know-editor__links-wrap { display: flex; align-items: center; gap: 6px; flex: 1 1 240px; min-width: 200px; max-width: 480px; }
+.jb-know-editor__link-select { flex: 1 1 auto; min-width: 0; }
+.jb-know-editor__body { display: flex; flex-direction: column; }
+.jb-know-editor__body .jb-rt-editor__surface { max-height: none; padding: 14px 16px; }
+.jb-know-editor__footer { border-radius: 12px; border: 1px solid var(--jb-border); background: var(--jb-bg-surface); overflow: hidden; }
+.jb-know-editor__footer-toggle { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 9px 16px; border: none; background: transparent; color: var(--jb-text-secondary); font: inherit; font-size: 12px; cursor: pointer; }
+.jb-know-editor__footer-toggle:hover { background: var(--jb-bg-surface-hover); color: var(--jb-text-primary); }
+.jb-know-editor__footer-title { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.jb-know-editor__footer-tip { font-size: 11.5px; color: var(--jb-text-muted); }
+.jb-know-editor__footer-panel { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; max-height: 240px; overflow-y: auto; padding: 8px 16px 14px; border-top: 1px solid var(--jb-divider); }
+.jb-know-editor__footer-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.jb-know-editor__footer-subhead { font-size: 11.5px; font-weight: 650; color: var(--jb-text-muted); }
+.jb-know-editor__footer-empty { font-size: 12px; color: var(--jb-text-muted); }
+.jb-know-editor__sessions { display: flex; flex-direction: column; gap: 5px; }
+[data-theme=light] .jb-know-editor__crumb-btn { color: var(--jb-accent); }
+.jb-know-subitems { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-radius: 12px; border: 1px solid var(--jb-border); background: var(--jb-bg-surface); }
+.jb-know-subitems__head { display: flex; align-items: center; justify-content: space-between; }
+.jb-know-subitems__title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 650; color: var(--jb-text-primary); }
+.jb-know-subitems__add-row { display: flex; align-items: center; gap: 8px; }
+.jb-know-subitems__empty { font-size: 12px; color: var(--jb-text-muted); }
+.jb-know-subitems__list { display: flex; flex-direction: column; gap: 5px; }
+.jb-know-subitem-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--jb-border); background: var(--jb-bg-elevated); }
+.jb-know-subitem-row:hover { border-color: var(--jb-cyan-border); background: var(--jb-bg-surface-hover); }
+.jb-know-subitem-row__main { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 7px; padding: 0; border: none; background: transparent; color: var(--jb-text-primary); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+.jb-know-subitem-row__title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+.jb-know-subitem-row__tag { padding: 0 5px; border-radius: 999px; border: 1px solid var(--jb-border); font-size: 10.5px; color: var(--jb-text-muted); }
+.jb-know-subitem-row__nested { padding: 0 6px; border-radius: 999px; background: var(--jb-cyan-soft); color: var(--jb-cyan); font-size: 10.5px; font-weight: 600; }
+.jb-know-subitem-row__del { display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: none; border-radius: 5px; background: transparent; color: var(--jb-text-muted); cursor: pointer; }
+.jb-know-subitem-row__del:hover { background: var(--jb-err-soft); color: var(--jb-err); }
+.jb-know-save-pill { padding: 1px 8px; border-radius: 999px; border: 1px solid var(--jb-ok-border); background: var(--jb-ok-soft); color: var(--jb-ok); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.jb-know-save-pill.is-dirty { border-color: var(--jb-warn-border); background: var(--jb-warn-soft); color: var(--jb-warn); }
+.jb-know-save-pill.is-saving { border-color: var(--jb-cyan-border); background: var(--jb-cyan-soft); color: var(--jb-cyan); }
+.jb-know-session-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 9px; border-radius: 8px; border: 1px solid var(--jb-border); background: var(--jb-bg-elevated); color: var(--jb-text-primary); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.jb-know-session-row:hover { border-color: var(--jb-cyan-border); }
+.jb-know-session-row__title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
+.jb-know-session-row__id { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--jb-cyan); }
+.jb-know-session-row__note { width: 100%; font-size: 11.5px; color: var(--jb-text-muted); }
+@media (max-width: 820px) {
+  .jb-know-topbar { padding: 8px 12px; }
+  .jb-know-topbar__search { width: 100%; }
+  .jb-know-board__inner, .jb-know-editor__inner { width: calc(100% - 24px); padding: 12px 0 24px; }
+  .jb-know-board__grid { grid-template-columns: 1fr; }
+  .jb-know-filter-deck__mastery { margin-left: 0; }
+  .jb-know-editor__footer-panel { grid-template-columns: 1fr; }
+}
+
+/**
+ * 积木 AI 多形态知识画布（左→右思维树 / 金字塔 / 星网双链）、掌握度徽章与双视图切换样式（纯语义 Sass）：
+ * 1. 掌握度徽章（✓ 已掌握·过一眼即可 / ★ 重点精读）与一键掌握度筛选胶囊；
+ * 2. 知识库「卡片墙 | 知识画布」双视图切换器、画布顶栏三态图形切换与右侧可调宽编辑抽屉；
+ * 3. 左→右思维树卡片（248px）、金字塔梯形层级导引带与平滑三次贝塞尔连线，完整适配 dark-tech / light 双主题。
+ */
+/* ==================== 1. 掌握度徽章与筛选胶囊 ==================== */
+.jb-know-mastery-badge { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 620; line-height: 17px; white-space: nowrap; }
+.jb-know-mastery-badge--mastered { border: 1px solid var(--jb-ok-border); background: var(--jb-ok-soft); color: var(--jb-ok); }
+.jb-know-mastery-badge--focus { border: 1px solid rgba(251, 191, 36, 0.58); background: rgba(245, 158, 11, 0.18); color: #fbbf24; box-shadow: 0 0 10px rgba(245, 158, 11, 0.18); }
+.jb-know-mastery-badge[data-compact=true] { padding: 0 6px; font-size: 10px; line-height: 15px; }
+[data-theme=light] .jb-know-mastery-badge--mastered { color: #047857; background: rgba(16, 185, 129, 0.12); }
+[data-theme=light] .jb-know-mastery-badge--focus { color: #b45309; border-color: rgba(217, 119, 6, 0.45); background: rgba(245, 158, 11, 0.14); box-shadow: none; }
+.jb-know-mastery-filter { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.jb-know-mastery-pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-elevated); color: var(--jb-text-secondary); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; transition: background 0.13s ease, border-color 0.13s ease, color 0.13s ease; }
+.jb-know-mastery-pill:hover { border-color: var(--jb-accent-border); color: var(--jb-text-primary); }
+.jb-know-mastery-pill[data-active=true][data-kind=all] { border-color: var(--jb-cyan-border); background: var(--jb-cyan-soft); color: var(--jb-cyan); font-weight: 600; }
+.jb-know-mastery-pill[data-active=true][data-kind=focus] { border-color: rgba(251, 191, 36, 0.62); background: rgba(245, 158, 11, 0.18); color: #fbbf24; font-weight: 620; }
+.jb-know-mastery-pill[data-active=true][data-kind=mastered] { border-color: var(--jb-ok-border); background: var(--jb-ok-soft); color: var(--jb-ok); font-weight: 600; }
+.jb-know-mastery-pill__count { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; opacity: 0.8; }
+.jb-know-mastery-filter[data-compact=true] .jb-know-mastery-pill { padding: 2px 8px; font-size: 11.5px; }
+[data-theme=light] .jb-know-mastery-pill[data-active=true][data-kind=focus] { color: #b45309; }
+/* ==================== 2. 卡片墙视图切换与卡片掌握度降噪/高亮 ==================== */
+.jb-know-view-switch, .jb-kb-layout-switch { display: inline-flex; align-items: center; padding: 2px; border-radius: 9px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-elevated); gap: 2px; }
+.jb-know-view-switch__btn, .jb-kb-layout-switch__btn { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: none; border-radius: 7px; background: transparent; color: var(--jb-text-muted); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; transition: background 0.13s ease, color 0.13s ease; }
+.jb-know-view-switch__btn:hover, .jb-kb-layout-switch__btn:hover { color: var(--jb-text-primary); }
+.jb-know-view-switch__btn[data-active=true], .jb-kb-layout-switch__btn[data-active=true] { background: var(--jb-bg-surface-active); color: var(--jb-accent-bright); font-weight: 600; }
+[data-theme=light] .jb-know-view-switch__btn[data-active=true], [data-theme=light] .jb-kb-layout-switch__btn[data-active=true] { color: var(--jb-accent); }
+.jb-know-card[data-mastery=mastered], .jb-know-subitem-row[data-mastery=mastered] { opacity: 0.78; }
+.jb-know-card[data-mastery=mastered]:hover, .jb-know-subitem-row[data-mastery=mastered]:hover { opacity: 1; }
+.jb-know-card[data-mastery=focus] { border-color: rgba(251, 191, 36, 0.44); box-shadow: inset 3px 0 0 rgba(251, 191, 36, 0.85); }
+.jb-know-subitem-row[data-mastery=focus] { border-color: rgba(251, 191, 36, 0.42); }
+/* ==================== 3. 知识画布全幅舞台与右侧详情编辑抽屉 ==================== */
+.jb-know-canvas-stage { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--jb-bg-stage); }
+.jb-know-canvas-stage__body { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; overflow: hidden; }
+.jb-know-canvas-stage .jb-kb-hud__tag-select, .jb-know-canvas-stage .jb-kb-hud__search, .jb-know-canvas-stage .jb-kb-hud__controls .ant-btn { display: none; }
+.jb-know-canvas-drawer { position: relative; flex: 0 0 auto; height: 100%; min-width: 360px; max-width: min(860px, 65%); display: flex; flex-direction: column; overflow: hidden; border-left: 1px solid var(--jb-border-strong); background: var(--jb-bg-stage); box-shadow: -6px 0 24px rgba(0, 0, 0, 0.24); z-index: 14; }
+.jb-know-canvas-drawer.is-resizing { transition: none; }
+.jb-know-editor--drawer .jb-know-editor__inner { width: 100%; max-width: none; padding: 14px 16px 28px; }
+.jb-kb-hud__primary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+/* ==================== 4. 层级思维树 & 金字塔梯形带 & 248px 思维导图卡片 ==================== */
+.jb-kb-hcard { position: absolute; transform: translate(-50%, -50%); display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-card); color: var(--jb-text-primary); font: inherit; text-align: left; white-space: normal; cursor: pointer; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22); transition: border-color 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease, background 0.14s ease; }
+.jb-kb-hcard:hover { border-color: var(--jb-cyan-border); background: var(--jb-bg-surface-hover); box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28); }
+.jb-kb-hcard.is-selected { border-color: var(--jb-cyan); box-shadow: 0 0 0 2px var(--jb-cyan-soft), 0 10px 26px rgba(56, 189, 248, 0.28); z-index: 6; }
+.jb-kb-hcard[data-mastery=mastered] { opacity: 0.8; border-color: rgba(52, 211, 153, 0.34); }
+.jb-kb-hcard[data-mastery=mastered]:hover, .jb-kb-hcard[data-mastery=mastered].is-selected { opacity: 1; }
+.jb-kb-hcard[data-mastery=focus] { border-color: rgba(251, 191, 36, 0.56); box-shadow: inset 3px 0 0 rgba(251, 191, 36, 0.88), 0 6px 18px rgba(245, 158, 11, 0.14); }
+.jb-kb-hcard__head { display: flex; align-items: center; justify-content: space-between; gap: 5px; min-width: 0; }
+.jb-kb-hcard__cat { display: inline-flex; align-items: center; gap: 4px; min-width: 0; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--jb-border); background: var(--jb-bg-elevated); font-size: 10.5px; color: var(--jb-text-secondary); }
+.jb-kb-hcard__level { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 700; color: var(--jb-cyan); flex: 0 0 auto; }
+.jb-kb-hcard__badges { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.jb-kb-hcard__title { font-size: 13px; font-weight: 660; line-height: 1.35; color: var(--jb-text-primary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.jb-kb-hcard__excerpt { flex: 1 1 auto; font-size: 11.5px; line-height: 1.45; color: var(--jb-text-secondary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.jb-kb-hcard__excerpt.is-empty { color: var(--jb-text-muted); font-style: italic; }
+.jb-kb-hcard__foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: auto; min-width: 0; }
+.jb-kb-hcard__children { display: inline-flex; align-items: center; gap: 3px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--jb-cyan-border); background: var(--jb-cyan-soft); color: var(--jb-cyan); font-size: 10px; font-weight: 600; white-space: nowrap; flex: 0 0 auto; }
+.jb-kb-hcard__tags { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; min-width: 0; overflow: hidden; }
+.jb-kb-hcard__tag { max-width: 72px; padding: 0 5px; border-radius: 999px; border: 1px solid var(--jb-border); background: var(--jb-bg-elevated); color: var(--jb-text-muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jb-kb-hcard__tag-more { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; color: var(--jb-text-muted); }
+/* ==================== 5. 星网圆点掌握度点缀 ==================== */
+@media (max-width: 900px) {
+  .jb-know-canvas-drawer { position: absolute; inset: 0 0 0 auto; width: 100% !important; max-width: 100%; }
+}

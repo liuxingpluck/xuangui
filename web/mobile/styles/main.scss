@@ -1,0 +1,11 @@
+/**
+ * 积木 AI 移动端全局 Sass 主样式入口：复用设计令牌与共享模块，汇总移动端壳层与各业务视图样式。
+ */
+@use '../../styles/tokens.scss';
+@use './base.scss';
+@use '../../styles/content.scss';
+@use '../../styles/chatCanvas.scss';
+@use '../../styles/workspaces.scss';
+@use '../../styles/traceTemplates.scss';
+@use '../../styles/checklist.scss';
+@use './views.scss';

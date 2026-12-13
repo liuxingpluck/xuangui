@@ -1,0 +1,296 @@
+# ==============================================================================
+# JimuBots（积木Bot）主配置文件模板
+# 复制本文件为实例数据目录下的 `config.yaml` 后按需修改。
+#
+# 核心约定：
+#   1. 数据根目录说明：`config.yaml` 所在目录本身即为当前实例的数据根目录
+#      （由启动器或 `--data-dir` 参数指定，无需在配置文件内重复填写 `data_dir_name`）。
+#   2. 端口隔离：JimuBots 默认使用独立端口段 30185~30189，避免与其它本地服务冲突。
+#   3. 监听安全：默认仅绑定本机回环 127.0.0.1（防 Windows 防火墙弹窗）；
+#      仅在明确需要局域网访问且已设置强随机 `server.token` 时，才可改为 0.0.0.0。
+#   4. 零密钥模板：本模板严禁预填任何真实 API Key、飞书密钥、内网 IP 或个人 OpenID，
+#      所有敏感字段均保持留空或使用 RFC 2606 示例占位符（example.com）。
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. 主 HTTP 服务与鉴权令牌配置（server）
+# ------------------------------------------------------------------------------
+server:
+  # 主服务 HTTP/SSE 监听端口（JimuBots 默认 30186）
+  port: 30186
+  # 监听地址：本机开发与桌面模式建议固定 127.0.0.1；需局域网访问时改为 0.0.0.0
+  host: 127.0.0.1
+  # 管理员静态访问令牌（boss_admin 权限）：
+  # 留空时仅允许本机回环初始化；开启局域网或远程访问前必须配置高强度随机令牌
+  token: ""
+  # 外部协同节点专用令牌（worker_relay 权限，严禁与 server.token 相同）：
+  # 仅限拉取/回执 relay 消息与上报任务进度，SEC-01 禁止自审批或修改全局配置
+  worker_token: ""
+
+# ------------------------------------------------------------------------------
+# 2. 独立端口段规划总览（ports）
+# ------------------------------------------------------------------------------
+ports:
+  # 桌面托盘壳（Shell）控制端口
+  shell: 30185
+  # JimuBots 主后端与同源工作台端口（与 server.port 保持一致）
+  server: 30186
+  # 轻量向量记忆侧车服务端口（可选）
+  memory: 30187
+  # VGR 语义检索侧车服务端口（可选，缺失时优雅降级至 SQLite FTS5）
+  vgr: 30188
+  # 桌面壳试运行隔离端口（防热更验证冲突）
+  shell_trial: 30189
+
+# ------------------------------------------------------------------------------
+# 3. 数据库持久化配置（db）
+# ------------------------------------------------------------------------------
+db:
+  # 数据库方言：支持 sqlite（默认，零外部依赖）或 mysql
+  dialect: sqlite
+  # SQLite 数据库相对路径（相对 config.yaml 所在数据根目录，禁止使用 .. 或绝对路径）
+  file: data/jimubots.db
+
+# ------------------------------------------------------------------------------
+# 4. 多账号认证配置说明（auth）
+# ------------------------------------------------------------------------------
+# auth 插件自动初始化 `users` 与 `auth_sessions` 表（支持 scrypt 密码哈希、
+# 滑动窗口防暴力破解限流与按工作区/任务根 ID 隔离权限），无需在 YAML 填写明文口令；
+# 首次打开工作台时通过页面引导创建管理员账号即可。
+auth:
+  # 默认新会话令牌有效期（天，可选，缺省 30 天）
+  session_ttl_days: 30
+
+# ------------------------------------------------------------------------------
+# 5. 受控授权工作区映射（workspaces）
+# ------------------------------------------------------------------------------
+# 键为工作区逻辑名称，值为相对数据根目录路径（或显式授权路径）；
+# 运行时工具（read_file / write_file / exec 等）严格限制在已登记工作区沙箱内（SEC-03）。
+workspaces:
+  # 默认工作区（位于 <dataDir>/workspace）
+  default: workspace
+  # 如需挂载额外项目目录，可按如下格式追加：
+  # my_project: workspaces/my_project
+
+# ------------------------------------------------------------------------------
+# 6. 上游大模型供应商配置（providers）
+# ------------------------------------------------------------------------------
+# 通过 model-pi 统一适配 9 种 pi-ai 流协议；建议所有真实密钥仅在本地 config.yaml 填写。
+# 修改 base_url 时须同步确认 api_key，防密钥被劫持重定向（SEC-02）。
+providers: {}
+# 示例（取消注释并填入真实地址与密钥后启用）：
+# providers:
+#   openai_compat:
+#     # 协议类型：openai-completions / openai-responses / anthropic-messages /
+#     #          google-generative-ai / openai-codex-responses 等
+#     api: openai-completions
+#     # 上游 API 根地址（仅作示例，请替换为你的网关地址）
+#     base_url: "https://api.example.com/v1"
+#     # 上游访问密钥（严禁提交至代码仓库）
+#     api_key: ""
+#     # 出站代理策略：inherit（跟随系统代理）/ direct（直连）/ http://127.0.0.1:7890
+#     proxy: inherit
+#     # 该供应商下可用的模型 ID 清单
+#     models:
+#       - "demo-chat-model"
+#       - "demo-fast-model"
+
+# ------------------------------------------------------------------------------
+# 7. 动态机器人名单与人格提示词配置（bots）
+# ------------------------------------------------------------------------------
+# 推荐实践：不要在 YAML 内堆砌大段提示词！
+#   - 默认约定：当既未填写 `system_prompt` 也未填写 `system_prompt_file` 时，
+#     自动绑定 `<dataDir>/genes/bots/<botId>/SOUL.md` 或 `<dataDir>/bots/<botId>/SOUL.md`；
+#   - 显式文件：通过 `system_prompt_file` 指定相对 `<dataDir>` 的 `.md` 文件路径
+#     （严格拦截 `..`、绝对路径、盘符与符号链接逃逸，且与同路径 `SOUL.md` 自动去重）；
+#   - 兼容简写：`system_prompt` 若填写以 `.md` 结尾或 `./` / `bots/` 开头路径，亦自动按受控文件读取；
+#   - 基础身份：`harness_base_prompt` 默认 true，自动前置纯净 DeepSeek Harness 基础身份提示词
+#     （不含多余工具清单），确保经 API 桥接的上游服务稳定识别。
+bots:
+  - id: assistant
+    # 机器人前端与渠道展示名称
+    name: "积木助手"
+    # 默认模型标识（格式：<providerId>/<modelId>；未配置供应商前可使用 mock/echo 或配置后替换）
+    model: "mock/echo"
+    # 推荐通过独立 Markdown 文件维护机器人人格，未创建该文件时优雅降级不阻断启动
+    system_prompt_file: "bots/assistant/SOUL.md"
+    # 默认绑定的授权工作区名（须在 workspaces 中登记）
+    workspace: default
+    # 是否前置 DeepSeek Harness 基础身份提示词（默认 true，可按需设为 false 关闭）
+    harness_base_prompt: true
+    # 可选备用模型链（主模型触发 429/5xx 限流冷却时按序自动回退）：
+    # fallback_models:
+    #   - "openai_compat/demo-fast-model"
+    # 可选单轮送入模型的最大活跃历史消息条数（默认 100，完整轨迹仍保留在数据库与 sessions-md）：
+    # recent_messages_limit: 100
+
+# ------------------------------------------------------------------------------
+# 8. 内置插件挂载清单（plugins）
+# ------------------------------------------------------------------------------
+# 以下为 JimuBots 精确 12 项正式内置生产插件（按层级 L0~L4 排列，auth 须紧随 db）；
+# 可选扩展插件（如 peer-node、jimu-kb-docs 等）可在需要时按需追加。
+plugins:
+  # L0 数据库持久化基座
+  - name: db            # 数据库核心（drizzle-orm + bun:sqlite / mysql 双驱动与 schema_version 守卫）
+  # L1 认证、安全闸门与托管程序
+  - name: auth          # 多账号登录认证、角色权限与工作区/任务会话隔离（users + auth_sessions）
+  - name: security-gate # 安全审批统一闸门插件（合并低思考风险预审 decision + SEC-01 人工审批 approval）
+  - name: programs      # 外部程序托管与探活插件（自动拉起、周期探活与主进程退出连带清理）
+  # L2 运行时工具、轨迹、记忆与统一内容任务清单
+  - name: runtime-tools # 运行时安全工具统一插件（workspaces 沙箱 + file-tools SEC-03 + exec SEC-04）
+  - name: trace         # 按需事件轨迹与 SHA-256 快照去重观测插件（默认 on_demand，#调试 或单会话开启时录制）
+  - name: memory        # 轻量记忆底座（SQLite FTS5 + Tag 标签检索 + VGR 语义检索优雅降级）
+  - name: ctlist        # 统一内容与任务控制面插件（独立清单 checklist + 统一任务 tasks）
+  # L3 智能体核心引擎
+  - name: agent-core    # 智能体核心统一插件（bots 会话分叉 + genes 磁盘基因 + model-pi + context-fit 缓存裁剪）
+  # L4 协同、渠道与接口层
+  - name: collab        # 多机协同与评审统一插件（relay 外部助手协同路由 + personas 评审 + fastDecision）
+  - name: feishu        # 飞书单入口渠道（默认 channels.feishu.enabled=false，绝不抢占既有长连接）
+  - name: web-api       # Fastify 5 纯后端 REST + 异步 202 + SSE seq 实时流与同源工作台静态托管
+  # 默认启用安全休眠的远端友机互联扩展插件（未配置 peer_node 前零外连，支持界面直接粘贴邀请链接零命令行接入）：
+  - name: peer-node     # Hub-and-Spoke 远端友机反向 WebSocket 互联与受限远程工具执行
+
+# ------------------------------------------------------------------------------
+# 9. 外部托管程序与只读探活清单（programs）
+# ------------------------------------------------------------------------------
+# 由 programs 插件在主服务就绪后自动拉起或探活，退出时自动清理托管子进程，绝不留孤儿进程。
+# 注：新版工作台已同源收编至主进程 `/workbench/`，无需单独拉起前端端口进程。
+programs: []
+# 示例（按需追加 managed 自托管或 external_probe 只读探活项）：
+# programs:
+#   - name: local_tool
+#     title: "本地辅助工具"
+#     mode: external_probe
+#     enabled: true
+#     url: "http://127.0.0.1:8080"
+#     window_mode: external
+#     probe:
+#       type: http
+#       url: "http://127.0.0.1:8080/health"
+#       interval_ms: 10000
+#       timeout_ms: 2000
+
+# ------------------------------------------------------------------------------
+# 10. 外部聊天渠道配置（channels）
+# ------------------------------------------------------------------------------
+channels:
+  # 飞书长连接机器人配置（默认关闭，开启前请填入你自己的应用凭证与允许列表）
+  feishu:
+    # 总开关：false 时完全不建立飞书 WebSocket 长连接
+    enabled: false
+    # 单应用模式飞书 App ID（生产密钥仅写入本地 config.yaml）
+    app_id: ""
+    # 单应用模式飞书 App Secret
+    app_secret: ""
+    # 绑定的前台机器人 ID（对应 bots[].id，缺省取首位机器人）
+    # bot_id: "assistant"
+    # 允许交互的飞书用户 OpenID 白名单（留空则按安全策略受限）
+    # allowed_open_ids: []
+    # 老板/管理员 OpenID 列表（命中后可执行审批与直通管理指令）
+    # owner_open_ids: []
+    # 多应用并发模式（如需同时挂载多个飞书应用，可使用 apps 数组）：
+    # apps:
+    #   - app_id: ""
+    #     app_secret: ""
+    #     bot_id: "assistant"
+
+# ------------------------------------------------------------------------------
+# 11. 安全底线与风控策略（security）
+# ------------------------------------------------------------------------------
+# 对应 rules/SECURITY_INVARIANTS.md：SEC-01 ~ SEC-05 为刚性安全底线，严禁在生产环境弱化。
+security:
+  # SEC-01：高危审批动作必须经身份核验（仅 boss_admin 可审批，worker_relay 严禁自审批）
+  require_verified_for_approval: true
+  # SEC-01：修改系统配置必须经管理员核验
+  require_verified_for_config_write: true
+  # SEC-05：允许下载/接收远程媒体与附件的单文件体积硬上限（单位 MB，默认 32MB）
+  max_remote_media_mb: 32
+
+# ------------------------------------------------------------------------------
+# 12. 外部协同助手与直通路由配置（relay）
+# ------------------------------------------------------------------------------
+# 支持外部 AI 节点（worker）注册、心跳续租、收件箱轮询与点对点跨机协同；
+# 同时支持飞书五级路由以及 Web/桌面端 `@@助手名` 与 `exclusive_bots` 免前缀直通。
+relay:
+  # 可选共享 worker_relay 令牌（省略时复用 server.worker_token）
+  worker_token: ""
+  # 远端节点默认心跳租约有效期（毫秒，超时自动标记 stale）
+  default_lease_ttl_ms: 60000
+  # 飞书直通转发时是否发送占位提示消息（false 关闭，true 或自定义文案启用）
+  feishu_placeholder: false
+  # 第 1 级独占机器人直通规则：
+  # 配置后，无论是飞书消息还是 Web/桌面端聊天，发给该 bot 的消息均免 `@@` 前缀直接转发给对应外部助手
+  # （Web/桌面端仍支持用 `@@其它助手` 显式临时改派给别的外部助手）
+  exclusive_bots: []
+  # 示例：
+  # exclusive_bots:
+  #   - bot: "assistant_worker_bot"
+  #     helper: "DemoWorker"
+  # 外部助手元数据与触发前缀清单（供飞书前缀路由与 Web `@@` 点名补全使用）
+  helpers: []
+  # 示例：
+  # helpers:
+  #   - name: "DemoWorker"
+  #     title: "示例外部助手"
+  #     kind: "worker"
+  #     description: "外部协同执行节点"
+  #     prefixes:
+  #       - "dw "
+  #       - "示例助手 "
+  # 仅老板私聊指定机器人免前缀直通规则（可选）
+  owner_p2p_direct: []
+  # 仅老板在指定群聊发给指定机器人免前缀直通规则（可选）
+  owner_group_direct: []
+
+# ------------------------------------------------------------------------------
+# 13. 远端友机 Hub-and-Spoke 互联配置（peer_node）
+# ------------------------------------------------------------------------------
+# 当启用可选扩展插件 `peer-node` 时生效：
+#   - Hub 模式：通过管理接口签发一次性邀请链接，让远端友机安全接入；
+#   - Spoke 模式：配置 hub_url、node_id 与 peer_token 反向连入主控 Hub；
+#   - 本地保护：`peer_node_local_policy` 永远由友机本地独占，导入配置绝不覆盖。
+# peer_node:
+#   mode: spoke
+#   hub_url: "https://hub.example.com"
+#   node_id: "friend-demo-node"
+#   peer_token: ""
+peer_node_local_policy:
+  # 默认仅开放授权工作区内的文件读写与记忆/知识库检索；命令执行默认关闭（须双侧显式开启）
+  allow_tools:
+    - list_dir
+    - read_file
+    - write_file
+    - edit_file
+    - memory_search
+    - kb_search
+  # 仅在完全信任对端主控 Hub 且需允许远端执行本机 CLI 时，改为 true 并在上方 allow_tools 追加 run_command / memory_save
+  allow_run_command: false
+
+# ------------------------------------------------------------------------------
+# 14. 工作台界面默认偏好配置（ui）
+# ------------------------------------------------------------------------------
+# 供同源 Web 工作台与桌面壳读取的界面展示偏好（不含任何敏感数据）。
+ui:
+  # 工作台默认标题（留空则使用内置默认标题 JimuBots）
+  title: "JimuBots"
+  # 界面语言（默认 zh-CN）
+  locale: "zh-CN"
+  # 默认主题模式（light / dark / system）
+  theme: "system"
+
+# 可选的独立摘要模型。未指定时保留原始历史，启用可能产生额外模型用量。
+# context:
+#   summary_model: provider/model
+#   compact_max_messages: 48
+#   compact_max_chars: 96000
+#   compact_keep_recent: 20
+
+# 外部服务拥有任务状态和审核发布流程。取消注释并填写已审校的版本才启用。
+# external_flows:
+#   - id: check_docs
+#     revision: v1
+#     description: 核对文档
+#     enabled: true
+#     workspace: default
+#     bot: demo-bot
+#     endpoint: http://127.0.0.1:31001/run

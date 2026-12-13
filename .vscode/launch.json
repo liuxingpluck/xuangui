@@ -1,0 +1,25 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "玄圭 AI · 离线跟踪普通消息",
+      "type": "bun",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/Run_Message.ts",
+      "args": [],
+      "stopOnEntry": true,
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "玄圭 AI · 离线跟踪父子会话",
+      "type": "bun",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/Run_Message.ts",
+      "args": [
+        "--child"
+      ],
+      "stopOnEntry": true,
+      "cwd": "${workspaceFolder}"
+    }
+  ]
+}

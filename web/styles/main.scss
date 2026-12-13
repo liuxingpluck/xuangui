@@ -1,0 +1,18 @@
+/**
+ * 积木 AI 桌面端全局 Sass 样式主入口：汇总令牌、基础壳层、通用内容、对话、画布、舞台、轨迹、知识库、清单、工作区与设置样式。
+ */
+@use './tokens.scss';
+@use './base.scss';
+@use './content.scss';
+@use './chat.scss';
+@use './chatCanvas.scss';
+@use './stage.scss';
+@use './trace.scss';
+@use './traceTemplates.scss';
+@use './knowledge.scss';
+@use './modelTree.scss';
+@use './checklist.scss';
+@use './checklistDetail.scss';
+@use './workspaces.scss';
+@use './workspaceTree.scss';
+@use './settings.scss';

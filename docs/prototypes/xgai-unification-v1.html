@@ -1,0 +1,865 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>玄圭AI S8 原位改造确认原型 v2</title>
+<style>
+  :root {
+    --bg: #121715;
+    --bg-rail: #0f1412;
+    --bg-list: #151b18;
+    --bg-panel: #181f1c;
+    --bg-card: #1f2824;
+    --bg-bubble-ai: #1e2622;
+    --bg-bubble-me: #3c342b;
+    --bg-hover: #25302b;
+    --border: #26322d;
+    --border-strong: #364740;
+    --text: #dfe8e3;
+    --text-2: #98aba1;
+    --text-3: #667a70;
+    --accent: #3ea379;
+    --accent-soft: rgba(62, 163, 121, 0.16);
+    --gold: #d9a045;
+    --gold-soft: rgba(217, 160, 69, 0.16);
+    --blue: #5aa2d4;
+    --blue-soft: rgba(90, 162, 212, 0.16);
+    --red: #dc685d;
+    --red-soft: rgba(220, 104, 93, 0.16);
+  }
+  [data-theme="sage"] {
+    --bg: #eaf1eb;
+    --bg-rail: #e0eae1;
+    --bg-list: #eef4ef;
+    --bg-panel: #f4f8f5;
+    --bg-card: #fafcfa;
+    --bg-bubble-ai: #f7faf7;
+    --bg-bubble-me: #dcece1;
+    --bg-hover: #e2ece4;
+    --border: #cddccf;
+    --border-strong: #b2c8b6;
+    --text: #1c2b21;
+    --text-2: #4b6253;
+    --text-3: #789080;
+    --accent: #266b4e;
+    --accent-soft: #d7ebe0;
+    --gold: #b47819;
+    --gold-soft: #f5e8cf;
+    --blue: #296188;
+    --blue-soft: #dbe9f4;
+    --red: #b5453a;
+    --red-soft: #f4dedc;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    font-size: 13.5px;
+    line-height: 1.5;
+  }
+
+  /* Window Titlebar */
+  .titlebar {
+    height: 30px;
+    background: var(--bg-rail);
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; padding: 0 12px; gap: 8px;
+    font-size: 12px; color: var(--text-2); flex-shrink: 0;
+  }
+  .titlebar-badge {
+    margin-left: auto; font-size: 11px; padding: 1px 8px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent);
+  }
+
+  /* Main Shell */
+  .shell { flex: 1; display: flex; min-height: 0; }
+
+  /* Left Icon Rail (100% faithful to live 玄圭AI S8) */
+  .rail {
+    width: 60px;
+    background: var(--bg-rail);
+    border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; align-items: center;
+    padding: 10px 0 8px; gap: 4px; flex-shrink: 0;
+  }
+  .brand-logo {
+    width: 36px; height: 36px; border-radius: 10px;
+    background: linear-gradient(145deg, #1b2c25, #101b17);
+    border: 1px solid rgba(217,160,69,0.35);
+    display: flex; align-items: center; justify-content: center;
+    margin-bottom: 8px;
+  }
+  .rail-item {
+    width: 48px; height: 46px; border-radius: 10px;
+    border: none; background: transparent; color: var(--text-2);
+    cursor: pointer; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 2px;
+    font-size: 10.5px; transition: all 0.14s; position: relative;
+  }
+  .rail-item:hover { background: var(--bg-hover); color: var(--text); }
+  .rail-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .rail-item svg { width: 18px; height: 18px; }
+  .new-dot {
+    position: absolute; top: 5px; right: 6px;
+    font-size: 9px; padding: 0 4px; border-radius: 4px;
+    background: var(--gold); color: #111; font-weight: 700;
+  }
+  .rail-spacer { flex: 1; }
+
+  /* Panes */
+  .pane-wrap { flex: 1; display: none; min-width: 0; min-height: 0; }
+  .pane-wrap.active { display: flex; }
+
+  /* ============ 1. 机器人 (Exact Live Layout: Left Bot List + Right Chat/Canvas) ============ */
+  .bot-list {
+    width: 248px; background: var(--bg-list);
+    border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; flex-shrink: 0;
+  }
+  .bot-search {
+    padding: 10px; display: flex; align-items: center; gap: 6px;
+    border-bottom: 1px solid var(--border);
+  }
+  .bot-search input {
+    flex: 1; background: var(--bg-card); border: 1px solid var(--border);
+    border-radius: 7px; padding: 5px 9px; color: var(--text); font-size: 12px; outline: none;
+  }
+  .icon-btn {
+    width: 26px; height: 26px; border-radius: 6px; border: 1px solid var(--border);
+    background: transparent; color: var(--text-2); cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .icon-btn:hover { background: var(--bg-hover); color: var(--text); }
+  .bot-items { flex: 1; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+  .bot-row {
+    display: flex; align-items: center; gap: 10px; padding: 9px 10px;
+    border-radius: 9px; cursor: pointer; transition: background 0.12s;
+  }
+  .bot-row:hover { background: var(--bg-hover); }
+  .bot-row.active { background: var(--bg-hover); border: 1px solid var(--border-strong); }
+  .bot-avatar {
+    width: 34px; height: 34px; border-radius: 9px;
+    background: var(--bg-card); border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 15px; flex-shrink: 0;
+  }
+  .bot-info { flex: 1; min-width: 0; }
+  .bot-name { font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; }
+  .bot-time { font-size: 11px; color: var(--text-3); font-weight: 400; }
+  .bot-preview { font-size: 11.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Right Chat/Canvas Stage */
+  .stage { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--bg-panel); position: relative; }
+  .stage-header {
+    height: 46px; padding: 0 16px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 10px; flex-shrink: 0;
+  }
+  .tool-chip {
+    font-size: 11.5px; padding: 2px 8px; border-radius: 6px;
+    background: var(--bg-card); border: 1px solid var(--border); color: var(--text-2);
+  }
+  .center-tabs {
+    margin: 0 auto; display: inline-flex; background: var(--bg-card);
+    border: 1px solid var(--border); border-radius: 8px; padding: 2px; gap: 2px;
+  }
+  .center-tab {
+    padding: 4px 14px; border-radius: 6px; border: none; background: transparent;
+    color: var(--text-2); font-size: 12.5px; cursor: pointer; font-weight: 500;
+    transition: all 0.14s;
+  }
+  .center-tab.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .header-right { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+  .status-pill {
+    padding: 3px 9px; border-radius: 6px; font-size: 11.5px;
+    background: var(--accent-soft); color: var(--accent); border: 1px solid var(--border);
+  }
+
+  /* Sub-stage: Chat Mode */
+  .sub-stage { flex: 1; display: none; min-height: 0; position: relative; overflow: hidden; }
+  .sub-stage.active { display: flex; }
+
+  .chat-scroll {
+    flex: 1; overflow-y: auto; padding: 18px 24px 16px 24px;
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .focus-float {
+    position: absolute; top: 14px; left: 16px; width: 224px;
+    background: var(--bg-card); border: 1px solid var(--border-strong);
+    border-radius: 10px; padding: 10px 12px; z-index: 5;
+    box-shadow: 0 8px 22px rgba(0,0,0,0.28);
+  }
+  .focus-float-head {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 12.5px; font-weight: 600; margin-bottom: 6px;
+  }
+  .focus-float-desc { font-size: 11px; color: var(--text-2); margin-bottom: 8px; line-height: 1.45; }
+  .focus-check { font-size: 11.5px; color: var(--text); display: flex; gap: 6px; margin-bottom: 5px; align-items: flex-start; }
+  .focus-jump {
+    margin-top: 6px; width: 100%; padding: 4px 8px; border-radius: 6px;
+    border: 1px solid var(--border); background: var(--accent-soft); color: var(--accent);
+    font-size: 11.5px; cursor: pointer; font-weight: 500;
+  }
+
+  .msg-row { display: flex; flex-direction: column; max-width: 78%; margin-left: 236px; }
+  .msg-row.me { align-self: flex-end; margin-left: 0; }
+  .bubble {
+    padding: 11px 14px; border-radius: 11px; border: 1px solid var(--border);
+    background: var(--bg-bubble-ai); font-size: 13px; line-height: 1.6;
+  }
+  .msg-row.me .bubble { background: var(--bg-bubble-me); border-color: transparent; }
+  .msg-meta { font-size: 11px; color: var(--text-3); margin-top: 4px; display: flex; gap: 10px; }
+
+  /* Bottom Input Bar (Exact live input bar with existing right mic button!) */
+  .composer-wrap {
+    padding: 8px 20px 14px; border-top: 1px solid var(--border);
+    background: var(--bg-panel); display: flex; flex-direction: column; gap: 8px;
+  }
+  .duplex-strip {
+    display: none; background: var(--bg-card); border: 1px solid var(--accent);
+    border-radius: 10px; padding: 9px 12px; font-size: 12px;
+    flex-direction: column; gap: 6px;
+  }
+  .duplex-strip.show { display: flex; }
+  .duplex-tags { display: flex; gap: 8px; flex-wrap: wrap; }
+  .duplex-tag {
+    padding: 3px 8px; border-radius: 6px; background: var(--accent-soft); color: var(--accent);
+    font-size: 11.5px; display: inline-flex; align-items: center; gap: 5px;
+  }
+  .composer {
+    display: flex; align-items: center; gap: 8px;
+    background: var(--bg-card); border: 1px solid var(--border-strong);
+    border-radius: 12px; padding: 7px 10px;
+  }
+  .composer input {
+    flex: 1; border: none; outline: none; background: transparent;
+    color: var(--text); font-size: 13px;
+  }
+  .mic-btn {
+    width: 30px; height: 30px; border-radius: 8px; border: none;
+    background: transparent; color: var(--text-2); cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    transition: all 0.15s;
+  }
+  .mic-btn:hover { background: var(--bg-hover); color: var(--text); }
+  .mic-btn.live { background: var(--accent); color: #fff; animation: pulse 1.4s infinite; }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(62,163,121,0.5); }
+    70% { box-shadow: 0 0 0 10px rgba(62,163,121,0); }
+    100% { box-shadow: 0 0 0 0 rgba(62,163,121,0); }
+  }
+
+  /* Sub-stage: Focus Causal Canvas (Lives INSIDE existing ◇ 画布 tab!) */
+  .canvas-area {
+    flex: 1; overflow: auto; padding: 20px 24px;
+    background-image: radial-gradient(var(--border) 1px, transparent 1px);
+    background-size: 20px 20px;
+  }
+  .causal-grid {
+    display: grid; grid-template-columns: 240px 260px 270px; gap: 36px;
+    min-width: 840px; align-items: start;
+  }
+  .col-hd { font-size: 11.5px; font-weight: 600; color: var(--text-3); margin-bottom: 10px; }
+  .col-stack { display: flex; flex-direction: column; gap: 10px; }
+  .c-card {
+    background: var(--bg-card); border: 1.5px solid var(--border);
+    border-radius: 10px; padding: 10px 12px; cursor: pointer;
+    transition: all 0.14s;
+  }
+  .c-card:hover { border-color: var(--accent); }
+  .c-card.selected { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .c-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; font-size: 11px; }
+  .chip { padding: 1px 6px; border-radius: 4px; font-weight: 600; font-size: 10.5px; }
+  .chip-u { background: var(--bg-hover); color: var(--text-2); }
+  .chip-t { background: var(--accent-soft); color: var(--accent); }
+  .chip-ax { background: var(--blue-soft); color: var(--blue); }
+  .chip-ok { background: var(--accent-soft); color: var(--accent); }
+  .chip-hy { background: var(--bg-hover); color: var(--text-2); }
+  .chip-no { background: var(--red-soft); color: var(--red); }
+  .c-title { font-weight: 600; font-size: 12.5px; margin-bottom: 3px; }
+  .c-sub { font-size: 11.5px; color: var(--text-2); }
+
+  .doc-drawer {
+    width: 300px; background: var(--bg-list); border-left: 1px solid var(--border);
+    padding: 14px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; flex-shrink: 0;
+  }
+  .kv-box {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 10px; font-size: 11.5px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .kv-row { display: flex; justify-content: space-between; color: var(--text-2); }
+  .doc-text {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px; font-size: 12px; white-space: pre-wrap; line-height: 1.6;
+  }
+
+  /* ============ 2. 清单 (Unified Docs View - Where Real Todos Live!) ============ */
+  .list-pane {
+    flex: 1; padding: 20px 28px; overflow-y: auto; background: var(--bg-panel);
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .todo-group {
+    background: var(--bg-card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .todo-row {
+    display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+    border-radius: 8px; background: var(--bg-panel); border: 1px solid var(--border);
+  }
+  .todo-row .meta { margin-left: auto; font-size: 11px; color: var(--text-3); display: flex; gap: 8px; }
+
+  /* ============ 3. 流程 (YAML Workflow + state.json Canvas) ============ */
+  .wf-main { flex: 1; padding: 18px 22px; overflow: auto; background-image: radial-gradient(var(--border) 1px, transparent 1px); background-size: 20px 20px; display: flex; flex-direction: column; gap: 14px; }
+  .wf-bar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    background: var(--bg-card); padding: 9px 12px; border-radius: 10px; border: 1px solid var(--border);
+  }
+  .btn {
+    padding: 5px 11px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--bg-panel); color: var(--text); font-size: 12px; cursor: pointer;
+  }
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+  .btn-p { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .btn-p:hover { color: #fff; filter: brightness(1.08); }
+  .btn-r { background: var(--red-soft); color: var(--red); border-color: transparent; }
+  .btn-g { background: var(--gold-soft); color: var(--gold); border-color: transparent; }
+
+  .wf-nodes { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px 0 24px; }
+  .wf-card {
+    width: 430px; max-width: 100%; background: var(--bg-card); border: 1.5px solid var(--border);
+    border-radius: 10px; padding: 10px 13px; transition: all 0.18s;
+  }
+  .wf-card.k-code { border-left: 4px solid var(--accent); }
+  .wf-card.k-branch { border-left: 4px solid var(--blue); }
+  .wf-card.k-ai { border-left: 4px solid var(--gold); }
+  .wf-card.s-done { background: var(--accent-soft); border-color: var(--accent); }
+  .wf-card.s-run { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .wf-card.s-frozen { background: var(--red-soft); border-color: var(--red); box-shadow: 0 0 0 3px var(--red-soft); }
+
+  .wf-right {
+    width: 400px; background: var(--bg-list); border-left: 1px solid var(--border);
+    display: flex; flex-direction: column; flex-shrink: 0;
+  }
+  .code-pane { flex: 1; display: flex; flex-direction: column; min-height: 0; border-bottom: 1px solid var(--border); }
+  .code-hd { padding: 8px 12px; font-size: 11.5px; font-weight: 600; color: var(--text-2); background: var(--bg-card); display: flex; justify-content: space-between; }
+  .code-pre { flex: 1; overflow: auto; padding: 10px 12px; font-family: "Cascadia Code", Consolas, monospace; font-size: 11.5px; line-height: 1.55; }
+  .cl { padding: 1px 5px; border-radius: 3px; white-space: pre; }
+  .cl.hl { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .cl.err { background: var(--red-soft); color: var(--red); font-weight: 600; }
+</style>
+</head>
+<body>
+
+<!-- Exact Window Titlebar -->
+<div class="titlebar">
+  <span>玄圭AI S8 v0.9.0-preview</span>
+  <span class="titlebar-badge">v2 原位改造确认稿 · 保留现有全部导航与聊天布局</span>
+</div>
+
+<div class="shell">
+  <!-- Exact Left Icon Rail (Unchanged + 1 new "流程" icon) -->
+  <nav class="rail">
+    <div class="brand-logo" title="玄圭AI">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+        <circle cx="12" cy="13" r="6" stroke="#3ea379" stroke-width="1.8" fill="rgba(62,163,121,0.18)"/>
+        <path d="M9 13c0-1.8 1.5-3.2 3-3.2s3 1.4 3 3.2" stroke="#d9a045" stroke-width="1.5" stroke-linecap="round"/>
+        <path d="M12 2.5l1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1 1-2.5z" fill="#d9a045"/>
+      </svg>
+    </div>
+
+    <button class="rail-item active" id="r-bots" onclick="switchRail('bots')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="6" width="16" height="12" rx="3"/><circle cx="9" cy="12" r="1.3"/><circle cx="15" cy="12" r="1.3"/></svg>
+      <span>机器人</span>
+    </button>
+    <button class="rail-item" onclick="alert('工作区保持原样不动')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+      <span>工作区</span>
+    </button>
+    <button class="rail-item" id="r-checklist" onclick="switchRail('checklist')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+      <span>清单</span>
+    </button>
+    <button class="rail-item" onclick="alert('知识库保持原样入口，底层统一读写 docs 表（全集超集）')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+      <span>知识库</span>
+    </button>
+    <button class="rail-item" onclick="alert('模型树保持原样入口，底层与知识库/清单共享 docs + doc_links 因果边')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="19" r="2.2"/><path d="M12 7.2V12M12 12L6 16.8M12 12L18 16.8"/></svg>
+      <span>模型树</span>
+    </button>
+    <button class="rail-item" id="r-workflow" onclick="switchRail('workflow')">
+      <span class="new-dot">新</span>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="7" height="5" rx="1.2"/><rect x="14" y="15" width="7" height="5" rx="1.2"/><rect x="14" y="4" width="7" height="5" rx="1.2"/><path d="M10 6.5h4M17.5 9v6"/></svg>
+      <span>流程</span>
+    </button>
+
+    <div class="rail-spacer"></div>
+
+    <button class="rail-item" onclick="toggleDuplexMic()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+      <span>口喷</span>
+    </button>
+    <button class="rail-item" onclick="toggleTheme()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41"/></svg>
+      <span id="theme-txt">护眼绿</span>
+    </button>
+    <button class="rail-item" onclick="alert('设置保持原样不动')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4"/></svg>
+      <span>设置</span>
+    </button>
+  </nav>
+
+  <!-- ============ PANE 1: 机器人（原位聊天 + 原位 ◇ 画布升级） ============ -->
+  <div class="pane-wrap active" id="pane-bots">
+    <!-- Left Bot/Channel List (100% unchanged WeChat style) -->
+    <aside class="bot-list">
+      <div class="bot-search">
+        <input placeholder="搜索" />
+        <button class="icon-btn">+</button>
+        <button class="icon-btn">↻</button>
+      </div>
+      <div class="bot-items">
+        <div class="bot-row active">
+          <div class="bot-avatar">⚡</div>
+          <div class="bot-info">
+            <div class="bot-name"><span>★ 萧何</span><span class="bot-time">21:41</span></div>
+            <div class="bot-preview">已升级：◇画布直通因果模型树 + 流程引擎</div>
+          </div>
+        </div>
+        <div class="bot-row">
+          <div class="bot-avatar">🤖</div>
+          <div class="bot-info">
+            <div class="bot-name"><span>周小灵</span><span class="bot-time">12-10</span></div>
+            <div class="bot-preview">ACP_OK</div>
+          </div>
+        </div>
+        <div class="bot-row" style="padding-left:20px;">
+          <div class="bot-avatar" style="width:28px;height:28px;font-size:13px;">🦊</div>
+          <div class="bot-info">
+            <div class="bot-name"><span>黎子</span><span class="bot-time">12-11</span></div>
+            <div class="bot-preview">【调研线】好嘞！纯净版 2026...</div>
+          </div>
+        </div>
+        <div class="bot-row" style="padding-left:20px;">
+          <div class="bot-avatar" style="width:28px;height:28px;font-size:13px;">📘</div>
+          <div class="bot-info">
+            <div class="bot-name"><span>周周</span><span class="bot-time">12-09</span></div>
+            <div class="bot-preview">可以，不过给个最省心的避坑建议...</div>
+          </div>
+        </div>
+        <div class="bot-row">
+          <div class="bot-avatar">🛡️</div>
+          <div class="bot-info">
+            <div class="bot-name"><span>韩信</span><span class="bot-time">12-10</span></div>
+            <div class="bot-preview">8866</div>
+          </div>
+        </div>
+        <div class="bot-row">
+          <div class="bot-avatar">🧩</div>
+          <div class="bot-info">
+            <div class="bot-name"><span>助手</span><span class="bot-time">12-08</span></div>
+            <div class="bot-preview">这是一次后台静默巡检...</div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Right Area: Exact Header (对话 | 画布) + Content + Exact Bottom Input -->
+    <main class="stage">
+      <header class="stage-header">
+        <strong>⚡ 萧何</strong>
+        <span class="tool-chip">工具 44</span>
+
+        <!-- EXISTING Toggle in Live UI! -->
+        <div class="center-tabs">
+          <button class="center-tab active" id="tab-chat" onclick="switchSub('chat')">💬 对话</button>
+          <button class="center-tab" id="tab-canvas" onclick="switchSub('canvas')">◇ 画布（聚焦因果图）</button>
+        </div>
+
+        <div class="header-right">
+          <span class="status-pill">审核确认</span>
+          <span class="status-pill" style="background:transparent;">已就绪</span>
+        </div>
+      </header>
+
+      <!-- Sub-View A: 现有对话流（原封不动 + 右下角语音按钮原地升级双工） -->
+      <div class="sub-stage active" id="sub-chat">
+        <!-- Existing floating Focus card on top-left -->
+        <div class="focus-float">
+          <div class="focus-float-head">
+            <span>:: 生财有术航海实战</span>
+            <span style="color:var(--text-3);font-weight:400;">0/3</span>
+          </div>
+          <div class="focus-float-desc">聚焦推进生财有术双航海（10473 FDE 企业AI服务 + 10472 抖音AI视频）：已串接知识库核心沉淀。</div>
+          <div class="focus-check"><span>○</span><span>明确本轮航海主攻方向与首单切入点</span></div>
+          <div class="focus-check"><span>○</span><span>梳理已有双航海知识库核心打法</span></div>
+          <div class="focus-check"><span>○</span><span>拆解首周最小可执行行动清单</span></div>
+          <button class="focus-jump" onclick="switchSub('canvas')">在 ◇ 画布 中展开因果模型树 →</button>
+        </div>
+
+        <div class="chat-scroll">
+          <div class="msg-row">
+            <div class="bubble">
+              微信式沟通渠道保持原样不动。需要看聚焦任务的因果脉络、原话溯源和模型挂接时，直接点顶部现有的 <strong>「◇ 画布」</strong> 切换；需要边说边拆多任务时，直接点右下角现有的 <strong>🎙️ 语音按钮</strong> 即可。
+            </div>
+            <div class="msg-meta"><span>21:41</span><span>会话 #01933000 · 轨迹</span></div>
+          </div>
+
+          <div class="msg-row me">
+            <div class="bubble">对，机器人这块就是沟通渠道，不用乱改，右下角语音按钮和顶部画布都在那儿呢。</div>
+          </div>
+
+          <div class="msg-row">
+            <div class="bubble">
+              收到！点一下右下角 <strong>🎙️</strong> 试试「原位双工语音切分」，或者点顶部 <strong>「◇ 画布」</strong> 看当前焦点的因果模型树；左侧栏新增的 <strong>「流程」</strong> 专门放 YAML 可执行 SOP 与 <code>state.json</code> 实时状态。
+            </div>
+            <div class="msg-meta"><span>21:42</span><span>已关联 unified docs</span></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sub-View B: 现有 ◇ 画布 原位升级为「聚焦因果画布」 -->
+      <div class="sub-stage" id="sub-canvas">
+        <div class="canvas-area">
+          <div style="font-size:12px;color:var(--text-2);margin-bottom:14px;display:flex;align-items:center;gap:12px;">
+            <strong>当前焦点：生财有术航海实战</strong>
+            <span style="color:var(--text-3);">| 底层统一 <code>docs + doc_links</code> · 点击任意节点右侧看详情</span>
+          </div>
+          <div class="causal-grid">
+            <!-- Col 1: Utterances -->
+            <div>
+              <div class="col-hd">① 聊天 / 语音原话（derived_from）</div>
+              <div class="col-stack">
+                <div class="c-card" onclick="pickDoc('a1', this)">
+                  <div class="c-top"><span class="chip chip-u">a1</span><span>语音原话</span></div>
+                  <div class="c-title">「把袁欣沙龙三篇和现场录音合起来提炼」</div>
+                  <div class="c-sub">自动保留原声与会话时间戳</div>
+                </div>
+                <div class="c-card" onclick="pickDoc('a2', this)">
+                  <div class="c-top"><span class="chip chip-u">a2</span><span>语音原话</span></div>
+                  <div class="c-title">「先明确双航海里主攻哪条线、首单怎么切」</div>
+                  <div class="c-sub">触发拆解聚焦任务 A</div>
+                </div>
+                <div class="c-card" onclick="pickDoc('b1', this)">
+                  <div class="c-top"><span class="chip chip-u">b1</span><span>语音原话</span></div>
+                  <div class="c-title">「后续在系统里做盖洛普连续追问画像」</div>
+                  <div class="c-sub">触发拆解任务 B（归入清单）</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Col 2: Focus Tasks -->
+            <div>
+              <div class="col-hd">② 聚焦任务与子会话（同步至清单）</div>
+              <div class="col-stack">
+                <div class="c-card selected" onclick="pickDoc('tA', this)">
+                  <div class="c-top"><span class="chip chip-t">任务 A</span><span style="color:var(--accent);">● 子会话运行中</span></div>
+                  <div class="c-title">明确 FDE 首单切入点与交付边界</div>
+                  <div class="c-sub">来源：a1 + a2 · 支撑模型：M1, M2</div>
+                </div>
+                <div class="c-card" onclick="pickDoc('tB', this)">
+                  <div class="c-top"><span class="chip chip-t">任务 B</span><span style="color:var(--gold);">○ 待排期</span></div>
+                  <div class="c-title">搭建盖洛普隐性判断采集流程</div>
+                  <div class="c-sub">来源：b1 · 支撑模型：M3</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Col 3: Models -->
+            <div>
+              <div class="col-hd">③ 知识库体系模型（M1 / M2 / M3）</div>
+              <div class="col-stack">
+                <div class="c-card" onclick="pickDoc('m1', this)">
+                  <div class="c-top"><span class="chip chip-ax">M1 · 公理</span><span>Axiom</span></div>
+                  <div class="c-title">上下文精度决定 AI 交付上限</div>
+                  <div class="c-sub">归道起点：隐性判断前置 > 花哨外壳</div>
+                </div>
+                <div class="c-card" onclick="pickDoc('m2', this)">
+                  <div class="c-top"><span class="chip chip-ok">M2 · 证真</span><span>Verified</span></div>
+                  <div class="c-title">知识型超级个体高客单轻交付模型</div>
+                  <div class="c-sub">沙龙实证：21 客 70 万，70% 利润率</div>
+                </div>
+                <div class="c-card" onclick="pickDoc('m3', this)">
+                  <div class="c-top"><span class="chip chip-hy">M3 · 假设</span><span>Hypothesis</span></div>
+                  <div class="c-title">盖洛普破冰 + 88 项全景图减法</div>
+                  <div class="c-sub">待架构归一完成后实测验证</div>
+                </div>
+                <div class="c-card" onclick="pickDoc('m4', this)">
+                  <div class="c-top"><span class="chip chip-no">M4 · 证伪</span><span>Refuted</span></div>
+                  <div class="c-title">反模式：接纯自媒体获客幻想客户</div>
+                  <div class="c-sub">已证伪：转化周期长且容易扯皮</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="doc-drawer">
+          <strong id="d-title">任务 A · 明确 FDE 首单切入点</strong>
+          <div class="kv-box" id="d-meta">
+            <div class="kv-row"><span>底座表</span><code>docs (无硬属性)</code></div>
+            <div class="kv-row"><span>原话溯源</span><code>a1, a2 (derived_from)</code></div>
+            <div class="kv-row"><span>挂接模型</span><code>M1, M2 (instantiates)</code></div>
+          </div>
+          <div class="doc-text" id="d-body">目标：结合 1213 上海沙龙袁欣实操与 10473 航海手册，确定第一批高净值知识型客户的切入品与交付边界。
+
+注：该文档同时自动出现在左侧「清单」与「知识库」中，一份数据零复制。</div>
+        </aside>
+      </div>
+
+      <!-- Exact Bottom Composer (Always available in BOTH 对话 and 画布!) -->
+      <div class="composer-wrap">
+        <div class="duplex-strip" id="duplex-strip">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span style="color:var(--accent);font-weight:600;">🎙️ 原位双工语音已开启 · 边说边自动切分（不打断当前界面）</span>
+            <button class="btn" onclick="toggleDuplexMic()">结束收听</button>
+          </div>
+          <div style="color:var(--text-2);">实时转写：「先把刚才沙龙的重点落到首单切入点里，另外提醒我明后天处理一下魔法的 INS 账号，放进清单就行…」</div>
+          <div class="duplex-tags">
+            <span class="duplex-tag">⚡ 已派生子会话 #1：更新「首单切入点」文档（原话 a1）</span>
+            <span class="duplex-tag">✅ 已写入「清单」：明后天处理魔法 INS 账号（原话 c1）</span>
+          </div>
+        </div>
+
+        <div class="composer">
+          <span style="color:var(--text-3);cursor:pointer;">📎</span>
+          <input placeholder="有什么想交给 萧何？输入 @ 可点名…" />
+          <button class="mic-btn" id="mic-btn" onclick="toggleDuplexMic()" title="点击体验原位双工语音切分">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+          </button>
+          <button class="mic-btn" title="发送">↑</button>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- ============ PANE 2: 清单（个人业务事项都在这里，不污染顶部栏！） ============ -->
+  <div class="pane-wrap" id="pane-checklist">
+    <div class="list-pane">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div>
+          <h3 style="font-size:15px;">工作清单（统一 docs 底座视图）</h3>
+          <p style="font-size:12px;color:var(--text-3);">所有个人待办、语音拆出的任务、聚焦拆解项都自然汇入这里，与知识库/模型树共享同一份数据。</p>
+        </div>
+      </div>
+
+      <div class="todo-group">
+        <strong style="font-size:13px;color:var(--accent);">● 进行中 / P0</strong>
+        <div class="todo-row">
+          <span>☐</span>
+          <span><strong>玄圭AI 架构大统一</strong>（P0 三表合一 + P1 YAML 流程引擎）</span>
+          <span class="meta"><span>关联：知识库</span><span>来源：对话</span></span>
+        </div>
+        <div class="todo-row">
+          <span>☐</span>
+          <span><strong>处理「魔法」老师 INS 账号事项</strong>（语舱 AI 管理，明后天）</span>
+          <span class="meta"><span>关联流程：aobb-ins-reply.yaml</span><span>来源：语音 c1</span></span>
+        </div>
+        <div class="todo-row">
+          <span>☐</span>
+          <span><strong>物流相关会议提醒</strong></span>
+          <span class="meta"><span>个人提醒</span><span>来源：语音</span></span>
+        </div>
+      </div>
+
+      <div class="todo-group">
+        <strong style="font-size:13px;color:var(--text-2);">○ 后续排期</strong>
+        <div class="todo-row"><span>☐</span><span>晚点与兰陵王继续沟通模型树学习</span><span class="meta"><span>模型树</span></span></div>
+        <div class="todo-row"><span>☐</span><span>归一后在系统内搭建盖洛普连续追问与个人画像</span><span class="meta"><span>M3 假设</span></span></div>
+        <div class="todo-row"><span>☐</span><span>AI 图形化/动效教育（物理/语文历史/英语）</span><span class="meta"><span>远期</span></span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ PANE 3: 流程（YAML 细粒度可执行 SOP + state.json 实时画布） ============ -->
+  <div class="pane-wrap" id="pane-workflow">
+    <div class="wf-main">
+      <div class="wf-bar">
+        <select class="btn" onchange="switchWf(this.value)">
+          <option value="ins">aobb-ins-reply.yaml（AOBB 查状态复用 INS 标签）</option>
+          <option value="frpc">frpc-nginx-expose.yaml（frpc + Nginx 公网转发）</option>
+        </select>
+        <button class="btn btn-p" onclick="stepWf()">▶ 单步执行</button>
+        <button class="btn btn-r" onclick="freezeWf()">⚡ 模拟验证码冻结</button>
+        <button class="btn btn-g" onclick="resumeWf()">🔧 人工处理后原地续跑</button>
+        <button class="btn" onclick="resetWf()">↺ 重置</button>
+        <span style="margin-left:auto;font-size:12px;color:var(--text-2);" id="wf-stat">就绪</span>
+      </div>
+
+      <div style="display:flex;gap:14px;font-size:11.5px;color:var(--text-2);">
+        <span><strong style="color:var(--accent);">▊ 绿边</strong> = 引擎代码硬执行（不给 AI 抽风机会）</span>
+        <span><strong style="color:var(--blue);">▊ 蓝边</strong> = <code>if</code> 分支（直读 <code>state.json</code>）</span>
+        <span><strong style="color:var(--gold);">▊ 金边</strong> = AI 思考节点</span>
+      </div>
+
+      <div class="wf-nodes" id="wf-nodes"></div>
+    </div>
+
+    <aside class="wf-right">
+      <div class="code-pane">
+        <div class="code-hd"><span id="wf-file">workflows/aobb-ins-reply.yaml</span><span>YAML 固化流程</span></div>
+        <div class="code-pre" id="wf-yaml"></div>
+      </div>
+      <div class="code-pane" style="border-bottom:none;">
+        <div class="code-hd"><span>state.json（纯结构化运行态，免文档解析）</span><span id="st-flag" style="color:var(--accent);">实时同步</span></div>
+        <div class="code-pre" id="wf-state"></div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script>
+  function toggleTheme() {
+    const h = document.documentElement;
+    const isSage = h.getAttribute('data-theme') === 'sage';
+    h.setAttribute('data-theme', isSage ? 'dark' : 'sage');
+    document.getElementById('theme-txt').textContent = isSage ? '护眼绿' : '深色';
+  }
+
+  function switchRail(id) {
+    ['bots', 'checklist', 'workflow'].forEach(k => {
+      document.getElementById('pane-' + k).classList.toggle('active', k === id);
+      const b = document.getElementById('r-' + k);
+      if (b) b.classList.toggle('active', k === id);
+    });
+  }
+
+  function switchSub(sub) {
+    document.getElementById('sub-chat').classList.toggle('active', sub === 'chat');
+    document.getElementById('sub-canvas').classList.toggle('active', sub === 'canvas');
+    document.getElementById('tab-chat').classList.toggle('active', sub === 'chat');
+    document.getElementById('tab-canvas').classList.toggle('active', sub === 'canvas');
+  }
+
+  function toggleDuplexMic() {
+    switchRail('bots');
+    const strip = document.getElementById('duplex-strip');
+    const btn = document.getElementById('mic-btn');
+    const show = !strip.classList.contains('show');
+    strip.classList.toggle('show', show);
+    btn.classList.toggle('live', show);
+  }
+
+  const D = {
+    a1: { t: '原话切片 a1', m: [['表','docs'],['出边','→ 任务 A (derived_from)']], b: '「把袁欣沙龙三篇精华帖和现场录音合起来提炼。」' },
+    a2: { t: '原话切片 a2', m: [['表','docs'],['出边','→ 任务 A (derived_from)']], b: '「先明确双航海里主攻哪条线、首单怎么切。」' },
+    b1: { t: '原话切片 b1', m: [['表','docs'],['出边','→ 任务 B (derived_from)']], b: '「软件归一之后，在系统里做盖洛普连续追问画像。」' },
+    tA: { t: '任务 A · 明确 FDE 首单切入点', m: [['表','docs'],['入边','a1, a2'],['模型','M1, M2']], b: '目标：结合 1213 沙龙实操与 10473 航海手册，确定第一批知识型超级个体客户的切入品与交付边界。' },
+    tB: { t: '任务 B · 盖洛普隐性判断采集', m: [['表','docs'],['入边','b1'],['模型','M3']], b: '归一后以工作流形式执行盖洛普 + 88 项全景图连续追问。' },
+    m1: { t: 'M1 · 上下文精度决定交付上限', m: [['状态','蓝 · 公理 Axiom']], b: '隐性判断前置与高信噪比检索是 AI 交付质量的第一性原理。' },
+    m2: { t: 'M2 · 知识型超级个体轻交付模型', m: [['状态','绿 · 证真 Verified']], b: '只接后端转化成熟、卡在老板时间的客户，2 人团队可跑 70% 利润率。' },
+    m3: { t: 'M3 · 盖洛普破冰 + 88 项减法', m: [['状态','灰 · 假设 Hypothesis']], b: '通过自我探索绕开初期隐私防备，建立对 AI 思考深度的信任。' },
+    m4: { t: 'M4 · 反模式：纯自媒体获客客户', m: [['状态','红 · 证伪 Refuted']], b: '已证伪：获客链路长、变量多，极易陷入扯皮。' }
+  };
+  function pickDoc(k, el) {
+    document.querySelectorAll('.c-card').forEach(c => c.classList.remove('selected'));
+    el.classList.add('selected');
+    const d = D[k];
+    document.getElementById('d-title').textContent = d.t;
+    document.getElementById('d-meta').innerHTML = d.m.map(([a,b])=>`<div class="kv-row"><span>${a}</span><code>${b}</code></div>`).join('');
+    document.getElementById('d-body').textContent = d.b;
+  }
+
+  const WFS = {
+    ins: {
+      file: 'workflows/aobb-ins-reply.yaml',
+      nodes: [
+        { id: 'check_browser', k: 'code', tag: '引擎硬执行', t: '1. 检查 AOBB 浏览器是否存活', s: '读 state.json → 检查实例 pmxgncjx7jmd5', ln: 3 },
+        { id: 'list_tabs', k: 'code', tag: '引擎硬执行', t: '2. 列出并登记全部已开标签页', s: '调 CDP /json/list 刷新 state.openTabs（绝不盲关）', ln: 5 },
+        { id: 'if_reuse', k: 'branch', tag: 'if 条件分支', t: '3. 判断 INS 标签页能否直接复用', s: 'if 存在 instagram.com → 直接切回 tab_ins_09；else 新开', ln: 7 },
+        { id: 'ai_reply', k: 'ai', tag: 'AI 思考节点', t: '4. 读未读私信并生成拟人回复', s: '仅此步调用大模型，其余步骤 AI 零机会抽风', ln: 11 },
+        { id: 'send_save', k: 'code', tag: '引擎硬执行', t: '5. 发送并更新 state.json + 写回 docs', s: '落盘运行态，摘要写入知识库/清单', ln: 14 }
+      ],
+      yaml: [
+        'id: aobb-ins-reply',
+        'state_file: state/aobb-ins.state.json',
+        'steps:',
+        '  - id: check_browser        # [CODE]',
+        '    run: aobb.check_instance(state.instanceId)',
+        '  - id: list_tabs            # [CODE]',
+        '    run: cdp.list_tabs -> state.openTabs',
+        '  - id: if_reuse             # [IF] 依赖 state.json',
+        '    when: "state.openTabs.find(instagram.com)"',
+        '    then: aobb.focus_tab(tab_ins_09)  # 复用绝不乱关',
+        '    else: aobb.open_tab("https://instagram.com/direct")',
+        '  - id: ai_reply             # [AI]',
+        '    agent: yucang_ins_persona',
+        '    on_captcha: { retry: 1, else: freeze_notify }',
+        '  - id: send_save            # [CODE]',
+        '    run: aobb.send -> write_doc_summary'
+      ],
+      states: [
+        { step: 'idle', instanceId: 'pmxgncjx7jmd5', browserAlive: null, openTabs: [], reusedTabId: null, frozenAt: null },
+        { step: 'check_browser', instanceId: 'pmxgncjx7jmd5', browserAlive: true, openTabs: [], reusedTabId: null, frozenAt: null },
+        { step: 'list_tabs', instanceId: 'pmxgncjx7jmd5', browserAlive: true, openTabs: [{ id: 'tab_ins_09', url: 'instagram.com/direct' }], reusedTabId: null, frozenAt: null },
+        { step: 'if_reuse', instanceId: 'pmxgncjx7jmd5', browserAlive: true, reusedTabId: 'tab_ins_09 (已复用!)', frozenAt: null },
+        { step: 'ai_reply', instanceId: 'pmxgncjx7jmd5', reusedTabId: 'tab_ins_09', draftReady: true, frozenAt: null },
+        { step: 'completed', instanceId: 'pmxgncjx7jmd5', reusedTabId: 'tab_ins_09', docWritten: 'doc_ins_1213', frozenAt: null }
+      ]
+    },
+    frpc: {
+      file: 'workflows/frpc-nginx-expose.yaml',
+      nodes: [
+        { id: 'check_lan', k: 'code', tag: '引擎硬执行', t: '1. 校验 LAN IP（禁止 127.0.0.1）', s: 'SEC-01 鉴权红线校验', ln: 3 },
+        { id: 'if_tunnel', k: 'branch', tag: 'if 条件分支', t: '2. 检查 frpc.toml 是否已有路径映射', s: 'if state.tunnels[path] 存在 → 复用；else 新建', ln: 5 },
+        { id: 'nginx_reload', k: 'code', tag: '引擎硬执行', t: '3. 备份并更新 ECS Nginx /V100/', s: 'nginx -t 通过才 reload，失败回滚', ln: 9 },
+        { id: 'verify', k: 'code', tag: '引擎硬执行', t: '4. 双探针验收（无密 401 + 带密 200）', s: '确认 PC 与 /m/ 手机版均可用', ln: 11 }
+      ],
+      yaml: [
+        'id: frpc-nginx-expose',
+        'state_file: state/frpc.state.json',
+        'steps:',
+        '  - id: check_lan            # [CODE] SEC-01',
+        '    assert: "localIP != 127.0.0.1"',
+        '  - id: if_tunnel            # [IF]',
+        '    when: "state.tunnels[path] != null"',
+        '    then: reuse_tunnel',
+        '    else: allocate_port_and_reload',
+        '  - id: nginx_reload         # [CODE]',
+        '    run: ssh_ecs.update_nginx(app.xuanguiyl.top, path)',
+        '  - id: verify               # [CODE]',
+        '    run: probe(unauth==401 && bearer==200)'
+      ],
+      states: [
+        { step: 'idle', domain: 'app.xuanguiyl.top', path: '/V100/', frozenAt: null },
+        { step: 'check_lan', localIP: '192.168.3.106', sec01: 'pass', frozenAt: null },
+        { step: 'if_tunnel', tunnel: 'v100-xgai-s8', remotePort: 30286, reused: true, frozenAt: null },
+        { step: 'nginx_reload', nginxTest: 'ok', frozenAt: null },
+        { step: 'completed', unauth: 401, auth: 200, mobileOk: true, frozenAt: null }
+      ]
+    }
+  };
+  let wfKey = 'ins', wfStep = 0, wfFrozen = false;
+  function switchWf(k) { wfKey = k; resetWf(); }
+  function resetWf() { wfStep = 0; wfFrozen = false; drawWf(); }
+  function stepWf() { if (wfFrozen) return; const w = WFS[wfKey]; if (wfStep < w.nodes.length) wfStep++; drawWf(); }
+  function freezeWf() { const w = WFS[wfKey]; wfStep = Math.min(Math.max(wfStep, 3), w.nodes.length); wfFrozen = true; drawWf(); }
+  function resumeWf() { if (!wfFrozen) return; wfFrozen = false; const w = WFS[wfKey]; if (wfStep < w.nodes.length) wfStep++; drawWf(); }
+  function drawWf() {
+    const w = WFS[wfKey];
+    document.getElementById('wf-file').textContent = w.file;
+    document.getElementById('wf-nodes').innerHTML = w.nodes.map((n, i) => {
+      const idx = i + 1;
+      let c = `wf-card k-${n.k}`, st = '待执行';
+      if (wfFrozen && idx === wfStep) { c += ' s-frozen'; st = '❄️ 原地冻结（已存 state.json，等你介入）'; }
+      else if (idx < wfStep || (!wfFrozen && wfStep === w.nodes.length)) { c += ' s-done'; st = '✅ 已完成'; }
+      else if (idx === wfStep) { c += ' s-run'; st = '▶ 执行中'; }
+      return `<div class="${c}"><div style="display:flex;justify-content:space-between;margin-bottom:3px;"><strong style="font-size:12.5px;">${n.t}</strong><span class="chip chip-u">${n.tag}</span></div><div style="font-size:11.5px;color:var(--text-2);">${n.s}</div><div style="font-size:11px;color:var(--text-3);margin-top:4px;">${st}</div></div>${i < w.nodes.length - 1 ? '<div style="color:var(--text-3);font-size:11px;">↓</div>' : ''}`;
+    }).join('');
+    const act = wfStep > 0 ? w.nodes[wfStep - 1] : null;
+    document.getElementById('wf-yaml').innerHTML = w.yaml.map((l, i) => `<div class="cl${act && i === act.ln ? (wfFrozen ? ' err' : ' hl') : ''}">${l.replace(/</g,'&lt;')}</div>`).join('');
+    const s = Object.assign({}, w.states[Math.min(wfStep, w.states.length - 1)]);
+    if (wfFrozen && act) { s.frozenAt = act.id; s.reason = '验证码/外部异常，重试1次未过，已通知飞书待人工介入'; }
+    document.getElementById('wf-state').textContent = JSON.stringify(s, null, 2);
+    document.getElementById('wf-stat').textContent = wfFrozen ? `❄️ 冻结在 ${act.id}` : wfStep === 0 ? '就绪' : wfStep === w.nodes.length ? '✅ 已完成' : `▶ 第 ${wfStep}/${w.nodes.length} 步`;
+    document.getElementById('st-flag').textContent = wfFrozen ? '❄️ 已冻结保全' : '实时同步';
+  }
+  drawWf();
+</script>
+</body>
+</html>

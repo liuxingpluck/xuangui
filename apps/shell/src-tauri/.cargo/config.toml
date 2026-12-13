@@ -1,0 +1,6 @@
+# JimuBots v0.8.001 Minimal Tauri Shell — CPU Cap Iron Rule (<= 2 cores)
+[build]
+jobs = 2
+
+[net]
+git-fetch-with-cli = true

@@ -1,0 +1,132 @@
+/**
+ * 积木 AI 移动端基础壳层、顶部/底部导航、对话回合卡片与附件输入样式。
+ */
+
+/**
+ * 积木 AI 独立手机端全局基础壳层、触控按钮、公网令牌登录门禁、顶栏、底部安全区三栏导航与通用抽屉样式。
+ */
+*, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; min-height: 100dvh; overflow: hidden; background: var(--jb-bg-app); color: var(--jb-text-primary); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 14px; -webkit-font-smoothing: antialiased; overscroll-behavior-y: contain; }
+/* 手机端公网 Bearer 令牌登录门禁 */
+/* 手机端主应用壳层：顶部栏 + 可滚动/全屏主区 + 底部安全区三栏导航 */
+.jb-m-app-shell { width: 100%; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: var(--jb-bg-app); }
+.jb-m-topbar { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; min-height: calc(var(--jb-m-topbar-h) + env(safe-area-inset-top, 0px)); padding: env(safe-area-inset-top, 0px) 12px 0; border-bottom: 1px solid var(--jb-border); background: var(--jb-bg-topbar); backdrop-filter: blur(var(--jb-glass-blur)); -webkit-backdrop-filter: blur(var(--jb-glass-blur)); z-index: 20; }
+.jb-m-topbar__left { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.jb-m-topbar__brand { width: 26px; height: 26px; border-radius: 8px; background: var(--jb-brand-gradient); color: #ffffff; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; flex: 0 0 auto; }
+.jb-m-topbar__title { font-size: 15.5px; font-weight: 700; color: var(--jb-text-primary); white-space: nowrap; }
+.jb-m-topbar__dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
+.jb-m-topbar__dot.is-online { background: var(--jb-ok); box-shadow: 0 0 0 3px var(--jb-ok-soft); }
+.jb-m-topbar__dot.is-offline { background: var(--jb-err); box-shadow: 0 0 0 3px var(--jb-err-soft); }
+.jb-m-topbar__actions { display: inline-flex; align-items: center; gap: 4px; }
+.jb-m-main { flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; }
+.jb-m-bottom-nav { flex: 0 0 auto; display: flex; align-items: stretch; justify-content: space-around; min-height: calc(var(--jb-m-nav-h) + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px); border-top: 1px solid var(--jb-border); background: var(--jb-bg-topbar); backdrop-filter: blur(var(--jb-glass-blur)); -webkit-backdrop-filter: blur(var(--jb-glass-blur)); z-index: 20; }
+.jb-m-bottom-nav__item { flex: 1 1 0; min-height: 44px; padding: 6px 4px; border: none; background: transparent; color: var(--jb-text-muted); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; cursor: pointer; position: relative; transition: color 0.16s ease; }
+.jb-m-bottom-nav__item.is-active { color: var(--jb-accent-bright); }
+.jb-m-bottom-nav__item.is-active::before { content: ""; position: absolute; top: 0; left: 28%; right: 28%; height: 2.5px; border-radius: 0 0 4px 4px; background: var(--jb-brand-gradient); }
+.jb-m-bottom-nav__icon { font-size: 18px; line-height: 1; }
+.jb-m-bottom-nav__label { font-size: 11px; font-weight: 600; line-height: 1.2; }
+[data-theme=light] .jb-m-bottom-nav__item.is-active { color: var(--jb-accent); }
+/* 通用 36~44px 触控友好的小图标按钮、徽章与态卡 */
+.jb-m-icon-btn { width: 36px; height: 36px; border-radius: 9px; border: 1px solid transparent; background: transparent; color: var(--jb-text-secondary); display: inline-flex; align-items: center; justify-content: center; font-size: 16px; cursor: pointer; flex: 0 0 auto; }
+.jb-m-icon-btn:active { background: var(--jb-bg-surface-hover); }
+.jb-m-icon-btn--danger { color: var(--jb-err); }
+.jb-mono-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-elevated); color: var(--jb-text-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.35; }
+.jb-mono-chip--btn { cursor: pointer; }
+.jb-mono-chip--btn:active { background: var(--jb-bg-surface-hover); }
+.jb-tag-tight { margin-inline-end: 0 !important; font-size: 11px !important; line-height: 16px !important; padding-inline: 6px !important; }
+.jb-icon-cyan { color: var(--jb-cyan); }
+.jb-full-width { width: 100%; }
+.jb-m-alert-wrap { padding: 8px 12px 0; flex: 0 0 auto; }
+.jb-m-center-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 36px 16px; color: var(--jb-text-muted); font-size: 13px; text-align: center; }
+.jb-empty-hint { padding: 16px 12px; border-radius: 10px; border: 1px dashed var(--jb-border-strong); background: var(--jb-bg-elevated); color: var(--jb-text-muted); font-size: 12.5px; text-align: center; }
+.jb-pending-card { display: inline-flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--jb-border); background: var(--jb-bg-surface); color: var(--jb-text-secondary); font-size: 13px; }
+.jb-m-modal-form { display: flex; flex-direction: column; gap: 10px; padding-top: 6px; }
+/* 通用底部滑出操作单与全屏滑出抽屉 */
+.jb-m-bottom-sheet .ant-drawer-content { border-radius: 18px 18px 0 0 !important; background: var(--jb-bg-surface) !important; overflow: hidden; }
+.jb-m-bottom-sheet__inner { display: flex; flex-direction: column; max-height: 82dvh; padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); background: var(--jb-bg-surface); }
+.jb-m-bottom-sheet__handle { width: 38px; height: 4px; margin: 8px auto 4px; border-radius: 999px; background: var(--jb-border-strong); flex: 0 0 auto; }
+.jb-m-bottom-sheet__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 14px 10px; border-bottom: 1px solid var(--jb-divider); }
+.jb-m-bottom-sheet__titles { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.jb-m-bottom-sheet__title { margin: 0; font-size: 15.5px; font-weight: 700; color: var(--jb-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jb-m-bottom-sheet__sub { font-size: 11.5px; color: var(--jb-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jb-m-bottom-sheet__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 10px 14px 4px; }
+.jb-m-action-sheet { display: flex; flex-direction: column; gap: 8px; }
+.jb-m-action-sheet__btn { width: 100%; min-height: 46px; padding: 0 14px; border-radius: 11px; border: 1px solid var(--jb-border); background: var(--jb-bg-elevated); color: var(--jb-text-primary); font-size: 14px; font-weight: 550; display: flex; align-items: center; gap: 10px; cursor: pointer; text-align: left; }
+.jb-m-action-sheet__btn:active { background: var(--jb-bg-surface-hover); }
+.jb-m-action-sheet__btn.is-primary { border-color: var(--jb-accent-border); background: var(--jb-accent-soft); color: var(--jb-accent-bright); }
+.jb-m-action-sheet__btn.is-danger { border-color: var(--jb-err-border); background: var(--jb-err-soft); color: var(--jb-err); }
+.jb-m-fullscreen-drawer .ant-drawer-content { background: var(--jb-bg-app) !important; }
+
+/**
+ * 积木 AI 独立手机端 Markdown 图片缩略图、附件下载卡片、全屏看图灯箱与输入栏待发附件条样式：
+ * 1. 严格保证 390×844 竖屏下图片、附件卡片及待发缩略条零横向溢出；
+ * 2. 完整适配暗黑科技风与浅色双主题。
+ */
+.jb-md-img { display: block; max-width: 100%; max-height: 280px; width: auto; height: auto; object-fit: contain; }
+.jb-m-attach-tray { display: flex; align-items: center; gap: 7px; padding-bottom: 6px; overflow-x: auto; max-width: 100%; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.jb-m-attach-tray::-webkit-scrollbar { display: none; }
+.jb-m-attach-tray__status { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--jb-cyan-border); background: var(--jb-cyan-soft); color: var(--jb-cyan); font-size: 11.5px; font-weight: 600; }
+.jb-m-attach-tray__img-chip { position: relative; flex: 0 0 auto; width: 48px; height: 48px; border-radius: 8px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-elevated); overflow: hidden; }
+.jb-m-attach-tray__thumb-btn { width: 100%; height: 100%; padding: 0; border: none; background: transparent; cursor: pointer; }
+.jb-m-attach-tray__thumb-btn img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.jb-m-attach-tray__file-chip { flex: 0 0 auto; max-width: 210px; min-height: 32px; padding: 2px 6px 2px 9px; border-radius: 8px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-elevated); color: var(--jb-text-primary); display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }
+.jb-m-attach-tray__file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jb-m-attach-tray__file-size { flex: 0 0 auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; color: var(--jb-text-muted); }
+.jb-m-attach-tray__remove { flex: 0 0 auto; width: 20px; height: 20px; border-radius: 50%; border: none; background: rgba(15, 23, 42, 0.6); color: #ffffff; font-size: 10px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.jb-m-attach-tray__img-chip .jb-m-attach-tray__remove { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; }
+.jb-m-composer-tools { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.jb-m-composer-tools__btn { width: 34px; height: 36px; border-radius: 8px; border: 1px solid var(--jb-border); background: var(--jb-bg-elevated); color: var(--jb-text-secondary); font-size: 15px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.jb-m-composer-tools__btn:active { background: var(--jb-bg-surface-hover); }
+.jb-m-composer-tools__btn:disabled { opacity: 0.45; cursor: default; }
+.jb-m-composer-tools__btn.is-active { border-color: var(--jb-accent-border); background: var(--jb-accent-soft); color: var(--jb-accent-bright); }
+.jb-m-composer-rte-box { display: flex; flex-direction: column; gap: 6px; }
+.jb-m-composer-rte-box__foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+/**
+ * 积木 AI 独立手机端共用消息气泡、助手通透卡、模型徽章、32px 运行胶囊与折叠工具执行卡样式。
+ */
+@keyframes jbJumpPulse { 0% { box-shadow: 0 0 0 0 rgba(76, 141, 255, 0.55); } 50% { box-shadow: 0 0 0 4px rgba(76, 141, 255, 0.32); } 100% { box-shadow: 0 0 0 0 rgba(76, 141, 255, 0); } }
+.jb-turn { display: flex; flex-direction: column; gap: 4px; padding: 6px 12px; }
+.jb-turn--user { align-items: flex-end; }
+.jb-turn--assistant { align-items: stretch; }
+.jb-turn[data-jump-highlighted=true] .jb-user-bubble, .jb-turn[data-jump-highlighted=true] .jb-assistant-card { border-color: var(--jb-accent-bright); animation: jbJumpPulse 1.6s ease-out; }
+.jb-turn__foot { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 7px; padding: 0 2px; font-size: 11px; color: var(--jb-text-muted); }
+.jb-turn__foot-btn { display: inline-flex; align-items: center; gap: 3px; min-height: 26px; padding: 1px 7px; border-radius: 6px; border: 1px solid var(--jb-border); background: var(--jb-bg-surface); color: var(--jb-text-secondary); font-size: 11px; cursor: pointer; }
+.jb-turn__foot-btn:active { background: var(--jb-bg-surface-hover); }
+.jb-turn__foot-btn--jump { border-color: var(--jb-cyan-border); background: var(--jb-cyan-soft); color: var(--jb-cyan); }
+.jb-turn__foot-btn--trace { border-color: var(--jb-accent-border); color: var(--jb-accent-bright); }
+.jb-turn__foot-btn--icon { width: 28px; padding: 0; justify-content: center; }
+[data-theme=light] .jb-turn__foot-btn--trace { color: var(--jb-accent); }
+.jb-user-bubble { max-width: 88%; padding: 9px 12px; border-radius: 14px 14px 4px 14px; border: 1px solid var(--jb-border-user-bubble); background: var(--jb-bg-user-bubble); color: var(--jb-text-user-bubble); user-select: text; }
+.jb-user-bubble .jb-markdown { color: var(--jb-text-user-bubble); }
+.jb-assistant-card { width: 100%; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--jb-border); background: var(--jb-bg-surface); display: flex; flex-direction: column; gap: 8px; user-select: text; }
+.jb-assistant-card__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.jb-assistant-card__who { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; font-size: 12.5px; font-weight: 650; color: var(--jb-text-primary); }
+.jb-assistant-card__meta { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--jb-text-muted); flex: 0 0 auto; }
+/* 严格 32px 迷你运行转圈胶囊 */
+.jb-running-turn-wrap { align-items: flex-start; }
+.jb-running-turn { display: inline-flex; align-items: center; gap: 7px; height: 32px; max-width: 100%; padding: 0 9px; border-radius: 999px; border: 1px solid var(--jb-accent-border); background: var(--jb-bg-surface); color: var(--jb-text-primary); }
+.jb-running-turn__spin { display: inline-flex; align-items: center; line-height: 1; }
+.jb-running-turn__model { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; font-weight: 600; }
+.jb-running-turn__actions { display: inline-flex; align-items: center; gap: 4px; margin-left: 2px; }
+.jb-running-turn__icon-btn { width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--jb-border); background: var(--jb-bg-elevated); color: var(--jb-text-secondary); display: inline-flex; align-items: center; justify-content: center; font-size: 11.5px; cursor: pointer; }
+.jb-running-turn__icon-btn--stop { border-color: var(--jb-err-border); background: var(--jb-err-soft); }
+.jb-running-turn__stop-sq { width: 8px; height: 8px; border-radius: 1.5px; background: var(--jb-err); }
+/* 配对折叠工具调用卡片（用于工作区多轮对话详情） */
+.jb-traces-wrap { display: flex; flex-direction: column; gap: 6px; }
+.jb-tool-exec { border-radius: 9px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-elevated); overflow: hidden; }
+.jb-tool-exec--error { border-color: var(--jb-err-border); }
+.jb-tool-exec--compact .jb-tool-exec__head { min-height: 34px; padding: 5px 8px; }
+.jb-tool-exec__head { width: 100%; min-height: 36px; padding: 6px 9px; border: none; background: transparent; color: var(--jb-text-primary); display: flex; align-items: center; gap: 6px; text-align: left; cursor: pointer; }
+.jb-tool-exec__caret { font-size: 10px; color: var(--jb-text-muted); flex: 0 0 auto; }
+.jb-tool-exec__icon { color: var(--jb-cyan); font-size: 12px; flex: 0 0 auto; }
+.jb-tool-exec__name { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; font-weight: 650; flex: 0 0 auto; }
+.jb-tool-exec__status { margin-inline-end: 0 !important; font-size: 10.5px !important; line-height: 16px !important; padding-inline: 5px !important; flex: 0 0 auto; }
+.jb-tool-exec__args-preview { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--jb-text-muted); }
+.jb-tool-exec__body { border-top: 1px solid var(--jb-divider); padding: 8px 9px; display: flex; flex-direction: column; gap: 8px; background: var(--jb-bg-panel); }
+.jb-tool-exec__section { display: flex; flex-direction: column; gap: 4px; }
+.jb-tool-exec__section-head { display: flex; align-items: center; justify-content: space-between; font-size: 11px; font-weight: 600; color: var(--jb-text-secondary); }
+.jb-tool-exec__pre { margin: 0; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--jb-border); background: var(--jb-bg-code); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.48; max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.jb-tool-exec__empty { font-size: 11.5px; color: var(--jb-text-muted); padding: 4px 2px; }
+.jb-tool-pill { margin: 0; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--jb-border); background: var(--jb-bg-code); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.48; max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.jb-tool-pill--error { border-color: var(--jb-err-border); background: var(--jb-err-soft); color: var(--jb-err); }

@@ -1,0 +1,87 @@
+/**
+ * 积木 AI 桌面端工作区会话树与状态标签样式。
+ */
+
+/**
+ * 积木 AI 左侧工作区可折叠组与紧凑树形会话目录样式（纯语义 Sass）：
+ * 含竖/折树形引导线、悬停浮出快捷按钮与暗黑科技/浅色双主题高对比度适配。
+ */
+.jb-ws-sidebar { padding: 12px 12px 10px 10px; }
+.jb-ws-sidebar__filter { display: flex; flex-direction: column; gap: 6px; padding: 0 4px 10px; margin-bottom: 6px; border-bottom: 1px solid var(--jb-divider); flex: 0 0 auto; }
+.jb-ws-sidebar__search { font-size: 12px; }
+.jb-ws-sidebar__arch-toggle { display: inline-flex; align-items: center; font-size: 11.5px; color: var(--jb-text-muted); padding-left: 2px; }
+.jb-ws-sidebar__arch-toggle .ant-checkbox-wrapper { font-size: 11.5px; color: var(--jb-text-muted); }
+.jb-ws-groups { gap: 6px; }
+.jb-ws-group { display: flex; flex-direction: column; border-radius: 10px; border: 1px solid transparent; background: transparent; transition: background 0.14s ease, border-color 0.14s ease; }
+.jb-ws-group[data-active=true] { border-color: var(--jb-border-strong); background: var(--jb-bg-elevated); }
+.jb-ws-group__head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 7px 8px; border-radius: 9px; min-width: 0; }
+.jb-ws-group__head:hover { background: var(--jb-bg-surface-hover); }
+.jb-ws-group[data-active=true] > .jb-ws-group__head { background: var(--jb-bg-surface-active); }
+.jb-ws-group__chevron-btn { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 20px; padding: 0; border: none; border-radius: 5px; background: transparent; color: var(--jb-text-muted); font-size: 10px; flex: 0 0 18px; cursor: pointer; }
+.jb-ws-group__chevron-btn:hover { background: var(--jb-bg-surface); color: var(--jb-text-primary); }
+.jb-ws-group__trigger { flex: 1 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 6px; padding: 0; border: none; background: transparent; color: var(--jb-text-primary); font: inherit; text-align: left; cursor: pointer; }
+.jb-ws-group__avatar { display: inline-grid; place-items: center; width: 21px; height: 21px; border-radius: 6px; background: var(--jb-cyan-soft); color: var(--jb-cyan); font-size: 11px; font-weight: 700; flex: 0 0 21px; }
+.jb-ws-group__name { font-size: 13px; font-weight: 620; color: var(--jb-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jb-ws-group__right { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.jb-ws-group__count { padding: 0 6px; border-radius: 999px; background: var(--jb-bg-surface); border: 1px solid var(--jb-border); color: var(--jb-text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; line-height: 17px; }
+.jb-ws-group__quick { display: inline-flex; align-items: center; gap: 2px; opacity: 0.72; transition: opacity 0.14s ease; }
+.jb-ws-group__head:hover .jb-ws-group__quick, .jb-ws-group[data-active=true] .jb-ws-group__quick { opacity: 1; }
+.jb-ws-group__icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--jb-text-secondary); font-size: 12px; cursor: pointer; }
+.jb-ws-group__icon-btn:hover { border-color: var(--jb-cyan-border); background: var(--jb-cyan-soft); color: var(--jb-cyan); }
+.jb-ws-group__body { padding: 6px 6px 8px; border-top: 1px solid var(--jb-divider); }
+.jb-ws-tree { display: flex; flex-direction: column; gap: 6px; }
+.jb-ws-tree__filter { display: flex; flex-direction: column; gap: 5px; padding: 2px 2px 4px; }
+.jb-ws-tree__search { font-size: 12px; }
+.jb-ws-tree__arch-toggle { display: inline-flex; align-items: center; font-size: 11.5px; color: var(--jb-text-muted); padding-left: 2px; }
+.jb-ws-tree__arch-toggle .ant-checkbox-wrapper { font-size: 11.5px; color: var(--jb-text-muted); }
+.jb-ws-tree__err { padding: 6px 8px; border-radius: 7px; border: 1px solid var(--jb-err-border); background: var(--jb-err-soft); color: var(--jb-err); font-size: 11.5px; }
+.jb-ws-tree__empty { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 12px 8px; font-size: 11.5px; color: var(--jb-text-muted); text-align: center; }
+.jb-ws-tree__rows { display: flex; flex-direction: column; gap: 1px; }
+.jb-ws-tree-row { position: relative; display: flex; align-items: stretch; min-height: 30px; border-radius: 7px; border: 1px solid transparent; transition: background 0.12s ease, border-color 0.12s ease; }
+.jb-ws-tree-row:hover { background: var(--jb-bg-surface-hover); }
+.jb-ws-tree-row[data-active=true] { background: var(--jb-bg-surface-active); border-color: var(--jb-accent-border); }
+.jb-ws-tree-row.is-archived { opacity: 0.62; }
+.jb-ws-tree-row__guides { display: inline-flex; align-items: stretch; flex: 0 0 auto; padding-left: 6px; }
+.jb-ws-tree-row__guide-col { position: relative; width: 14px; flex: 0 0 14px; }
+.jb-ws-tree-row__guide-col.has-line::before { content: ""; position: absolute; left: 6px; top: 0; bottom: 0; width: 1px; background: var(--jb-border-strong); }
+.jb-ws-tree-row__elbow { position: relative; width: 14px; flex: 0 0 14px; }
+.jb-ws-tree-row__elbow::before { content: ""; position: absolute; left: 6px; top: 0; bottom: 0; width: 1px; background: var(--jb-border-strong); }
+.jb-ws-tree-row__elbow[data-last=true]::before { bottom: 50%; }
+.jb-ws-tree-row__elbow::after { content: ""; position: absolute; left: 6px; top: 50%; width: 7px; height: 1px; background: var(--jb-border-strong); }
+.jb-ws-tree-row__main { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border: none; background: transparent; color: var(--jb-text-secondary); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+.jb-ws-tree-row[data-active=true] .jb-ws-tree-row__main { color: var(--jb-text-primary); font-weight: 560; }
+.jb-ws-tree-row__dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; }
+.jb-ws-tree-row__dot--running { background: var(--jb-accent); box-shadow: 0 0 0 2px var(--jb-accent-soft); animation: jb-smap-pulse 1.5s ease-in-out infinite; }
+.jb-ws-tree-row__dot--failed { background: var(--jb-err); }
+.jb-ws-tree-row__dot--stopped { background: var(--jb-warn); }
+.jb-ws-tree-row__dot--done { background: var(--jb-ok); opacity: 0.78; }
+.jb-ws-tree-row__dot--archived { background: var(--jb-text-muted); }
+.jb-ws-tree-row__title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.35; }
+.jb-ws-tree-row__tags { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; }
+.jb-ws-tree-row__time { flex: 0 0 auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; color: var(--jb-text-muted); opacity: 0.72; white-space: nowrap; transition: opacity 0.12s ease; }
+.jb-ws-tree-row:hover .jb-ws-tree-row__time, .jb-ws-tree-row:focus-within .jb-ws-tree-row__time { opacity: 0; }
+.jb-ws-tree-row__edit-wrap { flex: 1 1 auto; min-width: 0; padding: 3px 6px; display: flex; align-items: center; }
+.jb-ws-tree-row__rename-input { width: 100%; padding: 2px 7px; border-radius: 5px; border: 1px solid var(--jb-cyan-border); background: var(--jb-bg-surface); color: var(--jb-text-primary); font: inherit; font-size: 12px; outline: none; }
+.jb-ws-tree-row__actions { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; gap: 2px; padding: 2px 4px; border-radius: 6px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-panel); box-shadow: var(--jb-shadow-panel); opacity: 0; pointer-events: none; transition: opacity 0.12s ease; z-index: 3; }
+.jb-ws-tree-row:hover .jb-ws-tree-row__actions, .jb-ws-tree-row:focus-within .jb-ws-tree-row__actions { opacity: 1; pointer-events: auto; }
+.jb-ws-tree-tag { padding: 0 4px; border-radius: 4px; font-size: 10px; line-height: 16px; font-weight: 600; white-space: nowrap; }
+.jb-ws-tree-tag--work { border: 1px solid rgba(245, 158, 11, 0.36); background: var(--jb-warn-soft); color: var(--jb-warn); }
+.jb-ws-tree-tag--fork { border: 1px solid var(--jb-cyan-border); background: var(--jb-cyan-soft); color: var(--jb-cyan); }
+.jb-ws-tree-tag--run { border: 1px solid var(--jb-accent-border); background: var(--jb-accent-soft); color: var(--jb-accent-bright); }
+.jb-ws-tree-tag--fail { border: 1px solid var(--jb-err-border); background: var(--jb-err-soft); color: var(--jb-err); }
+.jb-ws-tree-tag--arch { border: 1px dashed var(--jb-border-strong); background: var(--jb-bg-surface); color: var(--jb-text-muted); }
+.jb-ws-tree-tag--effort-none, .jb-ws-tree-tag--effort-off { border: 1px solid var(--jb-border); background: var(--jb-bg-surface); color: var(--jb-text-muted); }
+.jb-ws-tree-tag--effort-low { border: 1px solid var(--jb-border-strong); background: var(--jb-bg-elevated); color: var(--jb-text-secondary); }
+.jb-ws-tree-tag--effort-medium { border: 1px solid var(--jb-accent-border); background: var(--jb-accent-soft); color: var(--jb-accent-bright); }
+.jb-ws-tree-tag--effort-high { border: 1px solid var(--jb-cyan-border); background: var(--jb-cyan-soft); color: var(--jb-cyan); }
+.jb-ws-tree-tag--effort-xhigh { border: 1px solid rgba(45, 212, 191, 0.45); background: rgba(45, 212, 191, 0.14); color: #2dd4bf; }
+.jb-ws-tree-tag--effort-max { border: 1px solid var(--jb-warn-border); background: var(--jb-warn-soft); color: var(--jb-warn); }
+.jb-ws-tree-tag--effort-ultra { border: 1px solid rgba(251, 146, 60, 0.5); background: rgba(251, 146, 60, 0.15); color: #fb923c; }
+[data-theme=light] .jb-ws-tree-tag--effort-xhigh { color: #0d9488; }
+[data-theme=light] .jb-ws-tree-tag--effort-ultra { color: #c2410c; }
+[data-theme=light] .jb-ws-tree-tag--run, [data-theme=light] .jb-ws-tree-tag--effort-medium { color: var(--jb-accent); }
+.jb-ws-tree-act { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: none; border-radius: 4px; background: transparent; color: var(--jb-text-secondary); font-size: 11.5px; cursor: pointer; }
+.jb-ws-tree-act:hover { background: var(--jb-bg-surface-hover); color: var(--jb-text-primary); }
+.jb-ws-tree-act--fork:hover { color: var(--jb-cyan); }
+.jb-ws-tree-act--del:hover { background: var(--jb-err-soft); color: var(--jb-err); }
+.jb-ws-tree-act--restore:hover { background: var(--jb-ok-soft); color: var(--jb-ok); }

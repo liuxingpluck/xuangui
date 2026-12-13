@@ -1,0 +1,80 @@
+/**
+ * JimuBots 桌面壳子本地状态面板样式表（`apps/shell/ui/style.css`）：
+ * 采用深色高对比度配色方案，覆盖顶部品牌栏、状态徽章、按钮、反馈横幅、便携路径键值表及托管程序列表。
+ */
+
+/* =========================================================
+   1. 主题色板变量与基础全局布局
+   ========================================================= */
+:root {
+  color-scheme: dark;
+  --bg: #0b1120; --surface: #111827; --surface-elevated: #172133; --border: #263248;
+  --text: #e2e8f0; --text-muted: #94a3b8; --accent: #38bdf8;
+  --primary: #4f46e5; --primary-hover: #4338ca;
+  --ok-bg: rgba(16, 185, 129, 0.14); --ok-text: #34d399;
+  --warn-bg: rgba(245, 158, 11, 0.15); --warn-text: #fbbf24;
+  --err-bg: rgba(239, 68, 68, 0.15); --err-text: #f87171;
+  --radius: 10px;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: radial-gradient(circle at top right, #162238 0%, var(--bg) 60%); color: var(--text); min-height: 100vh; }
+.shell-page { max-width: 960px; margin: 0 auto; padding: 20px 22px 18px; display: flex; flex-direction: column; gap: 16px; }
+
+/* =========================================================
+   2. 顶部壳子标题栏与卡片公共容器
+   ========================================================= */
+.shell-header, .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; }
+.shell-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.brand { display: flex; align-items: center; gap: 14px; }
+.brand-mark { width: 42px; height: 42px; border-radius: 10px; background: #0f172a; border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.brand-row, .program-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+h1 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: 0.2px; }
+h2 { margin: 0; font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.subtitle { margin: 4px 0 0; font-size: 12px; color: var(--text-muted); }
+
+/* =========================================================
+   3. 版本徽章、健康状态胶囊、操作按钮与提示横幅
+   ========================================================= */
+.version-badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: rgba(56, 189, 248, 0.14); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.3); }
+.status-pill, .pill-tag { font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 999px; }
+.pill-ready, .pill-ok { background: var(--ok-bg); color: var(--ok-text); border: 1px solid rgba(16, 185, 129, 0.35); }
+.pill-starting { background: var(--warn-bg); color: var(--warn-text); border: 1px solid rgba(245, 158, 11, 0.35); }
+.pill-error { background: var(--err-bg); color: var(--err-text); border: 1px solid rgba(239, 68, 68, 0.35); }
+.header-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.btn { appearance: none; border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; font-size: 12px; font-weight: 500; cursor: pointer; color: var(--text); background: var(--surface-elevated); transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease; }
+.btn:hover:not(:disabled) { border-color: #3f5170; background: #1f2b42; }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn-primary { background: var(--primary); border-color: var(--primary); color: #ffffff; }
+.btn-primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
+.btn-sm { padding: 5px 10px; font-size: 12px; }
+.banner { padding: 10px 14px; border-radius: 8px; font-size: 12px; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.3); color: var(--text); }
+.banner.banner-error { background: var(--err-bg); border-color: rgba(239, 68, 68, 0.38); color: var(--err-text); }
+.hidden { display: none; }
+
+/* =========================================================
+   4. 运行信息网格与便携路径键值列表
+   ========================================================= */
+.shell-grid { display: grid; grid-template-columns: 1fr; gap: 14px; }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.kv-list { margin: 0; display: grid; gap: 8px; }
+.kv-row { display: grid; grid-template-columns: 112px 1fr; gap: 10px; align-items: start; font-size: 12px; padding: 4px 0; border-bottom: 1px dashed rgba(148, 163, 184, 0.12); }
+.kv-row:last-child { border-bottom: none; }
+dt { color: var(--text-muted); }
+dd { margin: 0; color: var(--text); }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.path-wrap { word-break: break-all; }
+.count-pill { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--surface-elevated); border: 1px solid var(--border); color: var(--accent); }
+.muted-text { font-size: 11px; color: var(--text-muted); }
+
+/* =========================================================
+   5. 托管外部服务卡片列表、空态占位与页脚
+   ========================================================= */
+.programs-list { display: flex; flex-direction: column; gap: 10px; }
+.program-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; background: var(--surface-elevated); border: 1px solid var(--border); border-radius: 8px; }
+.program-item.highlighted { border-color: var(--accent); }
+.program-meta { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.program-title { font-size: 13px; font-weight: 600; }
+.program-url { font-size: 11px; color: var(--text-muted); word-break: break-all; }
+.program-actions { display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
+.empty-state { padding: 16px; text-align: center; font-size: 12px; color: var(--text-muted); background: rgba(15, 23, 42, 0.55); border: 1px dashed var(--border); border-radius: 8px; }
+.shell-footer { font-size: 11px; color: var(--text-muted); text-align: center; padding-top: 2px; }

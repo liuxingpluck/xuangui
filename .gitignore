@@ -1,0 +1,65 @@
+# 旧项目的 GitHub 构建与发布流程只留在本地
+/.github/workflows/build-macos.yml
+/.github/workflows/release.yml
+
+# 依赖与构建产物
+node_modules/
+dist/
+coverage/
+srcTools/output/
+apps/shell/src-tauri/gen/
+*.tsbuildinfo
+apps/shell/src-tauri/target/
+apps/docparse/target/
+apps/workbench/dist/
+
+# 运行期日志、缓存、数据与本地配置
+cache/
+logs/
+*.log
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.pem
+*.key
+*.p12
+*.bak
+*.bak_*
+jimubotsData/
+config.yaml
+.env
+.env.*
+
+# 内部协作笔记、架构文档、本地自检规则与运维脚本（绝不入公网库）
+docs/协作/
+docs/开发进度/
+docs/架构文档/
+docs/WINDOWS_BIGBROTHER_COLLAB_GUIDE.md
+apps/shell/README.md
+.test_runner.sh
+eslint.config.mjs
+ztools/
+rules/
+
+# 临时安装包与杂项大文件
+zohters/
+*.deb
+*.exe
+*.msi
+
+# 操作系统与编辑器临时文件
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp
+.vscode/*
+!.vscode/launch.json
+docs/.obsidian/
+
+# 本地私有零泄露审计规则（绝不入库）
+.release-audit.local.json
+*.release-audit.local.json

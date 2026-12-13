@@ -1,0 +1,63 @@
+<!doctype html>
+<!--
+  JimuBots 极简壳子过渡页（对齐 v0.7 交互方式）：
+  窗口启动后先显示 1 秒深色过渡页，探测后端 /api/health 就绪后立即跳转至主服务托管的真实网页（http://127.0.0.1:30186/）；
+  连不上时显示「休假中 / 启动中」并自动重试。后端地址与壳子版本号由壳子在页面加载前注入 window.__JIMUBOTS_SERVER__ 与 window.__JIMUBOTS_SHELL_VERSION__。
+-->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>玄圭AI</title>
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        background: #0b0d12;
+        color: #e7e9ee;
+        font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+        user-select: none;
+      }
+      main {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        height: 100%;
+        text-align: center;
+        padding: 24px;
+        box-sizing: border-box;
+      }
+      .face {
+        font-size: 40px;
+        color: #38bdf8;
+      }
+      .title {
+        font-size: 20px;
+        font-weight: 700;
+      }
+      .detail {
+        color: #8b919c;
+        font-size: 13px;
+        max-width: 520px;
+        word-break: break-all;
+      }
+      .hint {
+        color: #64748b;
+        font-size: 12px;
+        margin-top: 8px;
+      }
+    </style>
+  </head>
+  <body data-tauri-drag-region="deep">
+    <main data-tauri-drag-region="deep">
+      <div class="face" id="face">(・ω・)</div>
+      <div class="title" id="title">正在连接 玄圭AI…</div>
+      <div class="detail" id="detail"></div>
+      <div class="hint" id="quit-hint">关闭窗口将收起至右下角托盘；右键托盘图标「彻底退出 玄圭AI」可退出并清理全部子服务。</div>
+    </main>
+    <script src="./boot.js"></script>
+  </body>
+</html>
