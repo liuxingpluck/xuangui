@@ -15,7 +15,7 @@ import {
 } from '../../../plugins/bots-chat/ReplyQuoteHelper.tsx';
 import { AssistantTurnCard, RunningStatusTurnCard, UserTurnCard } from '../../../shared/ChatTurnCards.tsx';
 import { useBotStore } from '../../../stores/BotStore.ts';
-import { switchActiveBot, useChatStore } from '../../../stores/ChatStore.ts';
+import { switchActiveBot, useChatStore } from '../../../Flow_B1_Chat.ts';
 import type { ChatStreamEntry, QuotedMessageRef } from '../../../types/Types.ts';
 import { formatClockTime, formatCompactModelName } from '../../../utils/CommonUtils.ts';
 import { buildModelSelectOptions } from '../../../utils/DomainUtils.ts';

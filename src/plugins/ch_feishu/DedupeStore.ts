@@ -3,7 +3,7 @@
  * 1. 基于 Drizzle `sqliteTable` 单源定义 `feishu_dedupe` 表（复合主键 `(app_id, message_id)`）与创建时间索引；
  * 2. 提供 `tryClaim` 原子抢占、`releaseClaim` 前置异常释放、`cleanupExpired` 过期清理与后台定时巡检；
  * 3. 核心导出：`feishuDedupeTable`、`FEISHU_DEDUPE_CREATE_SQL`、`FEISHU_DEDUPE_INDEXES`、`FeishuDedupeStore`。
- * 上游调用方：`ch_feishu/Index.ts`、`srcChecks/FeishuAndAuditProbes.ts`；
+ * 上游调用方：`ch_feishu/Index.ts`、`scripts/checks/FeishuAndAuditProbes.ts`；
  * 下游依赖：`src/plugins/store/Index.ts`（建表 SQL 构造与 `store` 经总线执行 SQLite）。
  */
 import * as sqliteCore from 'drizzle-orm/sqlite-core';

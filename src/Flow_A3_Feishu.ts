@@ -1,22 +1,21 @@
-/** A3 · 飞书的入站回调在 ChFeishu.handleInboundEvent，去重和解析后交给 bots.receiveMessage → B1。 */
-import type { Bus } from './Bus.ts';
-import type { CreateAppOptions } from './types/Types.ts';
-import * as feishuConfig from './plugins/ch_feishu/ClientRuntime.ts';
+/** A3 · 飞书入站由 ChFeishu.handleInboundEvent 去重、解析，再交给 bots.receiveMessage → B1。 */
+import type { ChannelStartup } from './Flow_A1_Main.ts';
+import type { FeishuApi } from './types/Types.ts';
+import * as recordUtils from './utils/RecordUtils.ts';
 
-/** 挂载多机器人服务，返回 A1 是否应在装配完成后连接。建议英文：mountFeishu */
-export async function 挂载渠道({ bus, options }: { bus: Bus; options: CreateAppOptions }): Promise<boolean> {
-  const feishu = options.feishu;
-  if (options.enableStore === false || feishu?.enabled === false) return false;
-  const config = bus.ReadVal({
-    from: 'app', plugin: 'resources', key: 'config', reason: '按配置决定是否启用飞书',
-  });
-  const channel = feishuConfig.parseFeishuConfig({ config });
-  if (!channel.enabled) return false;
-  const feishuPlugin = await import('./plugins/ch_feishu/Index.ts');
-  const sdkFactory = feishu?.sdkFactory as feishuConfig.FeishuSdkFactory | undefined;
+
+// ======================================= 检查飞书开关 =======================================
+/** 开关通过后才加载飞书插件。应用凭据由插件校验，连接时机由 A1 决定。 */
+export async function loadChannel({ bus, ctx, options, config }: ChannelStartup): Promise<FeishuApi | undefined> {
+  if (options.feishu?.enabled === false) return;
+  if (recordUtils.toPlainObject(config.channels?.feishu).enabled !== true) return;
+
+
+  // ======================================= 加载飞书插件 =======================================
+  const { ChFeishu } = await import('./plugins/ch_feishu/Index.ts');
   await bus.Mount({
-    plugin: feishuPlugin.ChFeishu, config: { bus, channel, sdkFactory },
-    manifest: feishuPlugin.ChFeishu.manifest, reason: '装配飞书多应用长连接渠道',
+    plugin: ChFeishu, config: { bus, snapshot: config, sdkFactory: options.feishu?.sdkFactory },
+    reason: '加载飞书多应用插件',
   });
-  return feishu?.autoConnect !== false;
+  return ctx.feishu;
 }

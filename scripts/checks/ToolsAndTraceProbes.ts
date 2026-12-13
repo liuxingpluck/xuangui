@@ -11,16 +11,16 @@ import * as path from 'node:path';
 import * as zlib from 'node:zlib';
 import type * as larkSdk from '@larksuiteoapi/node-sdk';
 import type * as fastify from 'fastify';
-import type { JimuApp } from '../src/Bus.ts';
-import * as mainEntry from '../src/Flow_A1_Main.ts';
-import * as harnessPrompt from '../src/plugins/bots/HarnessPrompt.ts';
-import * as sessionPathGuard from '../src/plugins/builtin-tools/FileAndCmdOps.ts';
-import type { FeishuSdkFactory } from '../src/plugins/ch_feishu/ClientRuntime.ts';
-import * as httpTrace from '../src/plugins/ch_web_api/HttpCore.ts';
-import * as decisionPlugin from '../src/plugins/decision/Index.ts';
-import type { SessionInstance } from '../src/types/Types.ts';
-import * as boardRoomUtils from '../src/utils/BoardAndRoomUtils.ts';
-import * as d3RuntimeManager from '../src/utils/D3RuntimeManager.ts';
+import type { JimuApp } from '../../src/Bus.ts';
+import * as mainEntry from '../../src/Flow_A1_Main.ts';
+import * as harnessPrompt from '../../src/plugins/bots/HarnessPrompt.ts';
+import * as sessionPathGuard from '../../src/plugins/builtin-tools/FileAndCmdOps.ts';
+import type { FeishuSdkFactory } from '../../src/plugins/ch_feishu/ClientRuntime.ts';
+import * as httpTrace from '../../src/plugins/ch_web_api/HttpCore.ts';
+import * as decisionPlugin from '../../src/plugins/decision/Index.ts';
+import type { SessionInstance } from '../../src/types/Types.ts';
+import * as boardRoomUtils from '../../src/utils/BoardAndRoomUtils.ts';
+import * as d3RuntimeManager from '../../src/utils/D3RuntimeManager.ts';
 import * as h from './ProbeHarness.ts';
 
 //==========================================================

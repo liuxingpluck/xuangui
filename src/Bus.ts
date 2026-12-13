@@ -20,6 +20,7 @@ const 串行事件: Record<EventNamesByMode<'serial'>, true> = {
   'session/before-tool': true, 'session/after-tool': true,
 };
 
+
 /** 由 createApp 创建，退出时调用 close 释放 Cordis 和各插件持有的资源。 */
 export interface JimuApp {
   readonly ctx: cordis.Context;    /** Cordis 4 插件运行时容器 */
@@ -33,6 +34,7 @@ export class Bus {
   readonly trace: tracer.Tracer;
   private readonly ctx: cordis.Context;
 
+
   /** 只存两类校验索引，完整插件清单由 Resources 保管。 */
   private readonly 事件表 = new Map<string, Map<string, EventDispatchMode>>();
   private readonly 导出表 = new Map<string, Map<string, ServiceExportSpec['kind']>>();
@@ -44,6 +46,8 @@ export class Bus {
     this.trace = trace;
   }
 
+
+  // ======================================= 清单登记与插件加载 =======================================
   /** 主程序和插件共用的登记入口，服务名与插件名可以不同。 */
   RegisterManifest(manifest: ModuleManifest): void {
     this.事件表.set(manifest.name, new Map(manifest.emits.map((item) => [item.event, item.mode])));
@@ -55,7 +59,8 @@ export class Bus {
 
   /** 先授予初始化所需的声明，再由 Cordis 装配。失败时恢复原有权限并向上传递异常。 */
   async Mount<TConfig = undefined>(params: busTypes.MountParams<TConfig>): Promise<void> {
-    const { manifest, reason } = params;
+    const { reason } = params;
+    const manifest = 'manifest' in params ? params.manifest : params.plugin.manifest;
     const { name, serviceKey } = manifest;
     const site = tracer.ResolveCallSite({ kind: 'MOUNT', from: name, target: name, reason, loc: params.__loc });
     const startMs = performance.now();
@@ -89,6 +94,7 @@ export class Bus {
   }
 
 
+  // ======================================= 跨插件调用与读取 =======================================
   /** 调用导出方法。保留方法的 this、同步返回值和异步异常，静默模式也检查权限。 */
   CallFn<P extends ServiceKey, K extends ServiceFnKey<P>>(
     params: busTypes.CallFnParams<P, K>,
@@ -137,6 +143,7 @@ export class Bus {
   }
 
 
+  // ======================================= 事件派发与监听 =======================================
   /** emit 只通知，serial 逐个等待全部响应，first 在首个明确响应后返回。 */
   Emit<E extends EventNamesByMode<'emit'>>(params: busTypes.EmitParams<E, 'emit'>): void;
   /** 串行审查，等待所有监听器处理。 */
@@ -180,6 +187,7 @@ export class Bus {
     return this.trace.RunInSpan({ span, fn: 派发 });
   }
 
+
   /** 登记响应者，返回 Cordis 的取消监听函数。静默运行和开启日志时的派发规则相同。 */
   On<E extends BusEventName>(params: busTypes.OnParams<E>): () => boolean {
     const { module, event, handlerName, reason, handler } = params;
@@ -217,6 +225,7 @@ export class Bus {
   }
 
 
+  // ======================================= 服务权限检查 =======================================
   /** 调用和读取共用的校验，返回 Cordis 已挂载的实例。建议英文：resolveExportedService */
   private 核对服务成员(
     source: {

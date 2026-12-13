@@ -9,11 +9,12 @@ import * as antdIcons from '@ant-design/icons';
 import * as xyflow from '@xyflow/react';
 import * as antd from 'antd';
 import * as react from 'react';
+import { useVoiceInput } from '../../Flow_C1_Voice.ts';
 import * as apiClient from '../../core/ApiClient.ts';
 import * as i18nStore from '../../i18n/I18nStore.ts';
 import * as markdownBody from '../../shared/MarkdownBody.tsx';
 import * as paneResize from '../../shared/PaneResizeHook.ts';
-import * as chatStoreMod from '../../stores/ChatStore.ts';
+import * as chatStoreMod from '../../Flow_B1_Chat.ts';
 import * as posHelper from '../../stores/MapStore.ts';
 import * as uiStoreMod from '../../stores/UiStore.ts';
 import type * as domainTypes from '../../types/DomainTypes.ts';
@@ -23,10 +24,8 @@ import * as focusHelpers from './FocusStageHelpers.ts';
 export type { FocusedCardRef } from './FocusStageHelpers.ts';
 export { buildFocusedCardPromptPrefix } from './FocusStageHelpers.ts';
 
-//==========================================================
-//  0. 模块常量、节点数据结构与基础排版原子
-//==========================================================
 
+// ======================================= 模块常量、节点数据结构与基础排版原子 =======================================
 /** 聚焦舞台卡片手动拖拽坐标本地持久化键名。 */
 const FOCUS_POS_STORAGE_KEY = 'jb.focus.cardPositions.v1';
 /** 对话态左右翼展卡片拖拽偏移量本地持久化键名。 */
@@ -126,10 +125,8 @@ function DrawerSec(props: {
       {props.children}</section>);
 }
 
-//==========================================================
-//  1. React Flow 聚焦工作卡与卫星知识圆点节点渲染器
-//==========================================================
 
+// ======================================= React Flow 聚焦工作卡与卫星知识圆点节点渲染器 =======================================
 /** 根据知识标题与标签关键词推断卫星圆点视觉语义色调（避坑/缺口/常规）。 */
 function inferSatelliteTone(node: domainTypes.ThinkingNodeItem): SatelliteTone {
   const joined = `${node.title} ${node.tags.join(' ')}`.toLowerCase();
@@ -294,10 +291,8 @@ const FOCUS_FLOW_NODE_TYPES: xyflow.NodeTypes = {
   satelliteDot: react.memo(SatelliteDotNodeRenderer),
 };
 
-//==========================================================
-//  2. 未聚焦卡片池、新建弹窗与右侧滑出详情抽屉
-//==========================================================
 
+// ======================================= 未聚焦卡片池、新建弹窗与右侧滑出详情抽屉 =======================================
 /** 渲染左侧「未聚焦 / 隐藏卡片池」（内置关键词搜索与热门标签筛选）。 */
 function FocusFloatingPool(props: {
   readonly botId: string; readonly hiddenCards: readonly focusHelpers.FocusCardItem[];
@@ -612,10 +607,8 @@ function FocusDetailDrawer(
                     ))}</div>)}</DrawerSec>)}</div></div>)}</aside>);
 }
 
-//==========================================================
-//  3. 聚焦舞台主画布（@xyflow/react + 左侧分栏）
-//==========================================================
 
+// ======================================= 聚焦舞台主画布（@xyflow/react + 左侧分栏） =======================================
 /** 按聚焦卡数量计算居中矩阵默认坐标与单卡推荐宽度。 */
 function computeCenteredFocusPositions(
   cards: readonly focusHelpers.FocusCardItem[],
@@ -637,36 +630,6 @@ function computeCenteredFocusPositions(
   return { width, positions };
 }
 
-/** 将原始单声道 PCM 线性重采样为 16kHz（供离线语音指挥胶囊复用）。 */
-function resampleCanvasPcm16k(samples: Float32Array, sourceRate: number): Float32Array {
-  if (sourceRate === 16_000 || samples.length === 0) return samples;
-  const ratio = sourceRate / 16_000;
-  const outLen = Math.max(1, Math.floor(samples.length / ratio));
-  const out = new Float32Array(outLen);
-  for (let i = 0; i < outLen; i += 1) {
-    const srcIdx = i * ratio;
-    const low = Math.floor(srcIdx);
-    const high = Math.min(low + 1, samples.length - 1);
-    const v0 = samples[low] ?? 0;
-    const v1 = samples[high] ?? 0;
-    out[i] = v0 + (v1 - v0) * (srcIdx - low);
-  }
-  return out;
-}
-
-/** 构造本机 100% 离线语音指挥 WebSocket 地址（严禁接入任何云端 ASR）。 */
-function buildOfflineVoiceWsUrl(botId: string): string {
-  const customServer: unknown = Reflect.get(window, '__JIMUBOTS_SERVER__');
-  let baseOrigin = window.location.origin;
-  if (typeof customServer === 'string' && customServer.trim().startsWith('http')) {
-    baseOrigin = customServer.trim().replace(/\/+$/u, '');
-  }
-  const wsOrigin = baseOrigin.replace(/^http:/u, 'ws:').replace(/^https:/u, 'wss:');
-  const params = new URLSearchParams({ mode: 'dictate' });
-  if (botId.length > 0) params.set('botId', botId);
-  return `${wsOrigin}/api/voice/stream?${params.toString()}`;
-}
-
 /** 渲染画布底部悬浮「离线口喷指挥胶囊」：Silero VAD + SenseVoiceSmall 断句即派发并附带零开销画布视角。 */
 function CanvasVoiceCapsule(props: {
   readonly botId: string;
@@ -674,109 +637,18 @@ function CanvasVoiceCapsule(props: {
   readonly getSpatialPrefix: () => string;
   readonly onVoiceCommand?: (text: string) => void;
 }): react.JSX.Element {
-  const { message: antdMsg } = antd.App.useApp();
-  const [listening, setListening] = react.useState(false);
-  const [connecting, setConnecting] = react.useState(false);
-  const [speaking, setSpeaking] = react.useState(false);
   const [caption, setCaption] = react.useState('');
-  const [missingRuntime, setMissingRuntime] = react.useState(false);
-  const wsRef = react.useRef<WebSocket | null>(null);
-  const streamRef = react.useRef<MediaStream | null>(null);
-  const audioCtxRef = react.useRef<AudioContext | null>(null);
-  const procRef = react.useRef<ScriptProcessorNode | null>(null);
-  const hotwordsRef = react.useRef(props.hotwords);
-  hotwordsRef.current = props.hotwords;
-  const dispatchRef = react.useRef({ getSpatialPrefix: props.getSpatialPrefix, onVoiceCommand: props.onVoiceCommand });
-  dispatchRef.current = { getSpatialPrefix: props.getSpatialPrefix, onVoiceCommand: props.onVoiceCommand };
-
-  const stopListening = react.useCallback((): void => {
-    if (procRef.current !== null) {
-      procRef.current.disconnect(); procRef.current.onaudioprocess = null; procRef.current = null;
-    }
-    if (audioCtxRef.current !== null) { void audioCtxRef.current.close(); audioCtxRef.current = null; }
-    if (streamRef.current !== null) {
-      for (const track of streamRef.current.getTracks()) track.stop();
-      streamRef.current = null;
-    }
-    const ws = wsRef.current;
-    wsRef.current = null;
-    if (ws !== null) {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'flush' }));
-        window.setTimeout(() => ws.close(), 220);
-      } else ws.close();
-    }
-    setListening(false); setConnecting(false); setSpeaking(false); setCaption('');
-  }, []);
-
-  react.useEffect(() => () => stopListening(), [stopListening]);
-  react.useEffect(() => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'context', botId: props.botId, hotwords: props.hotwords }));
-    }
-  }, [props.botId, props.hotwords]);
+  const { listening, connecting, speaking, missingRuntime, start, stop } = useVoiceInput({
+    botId: props.botId, hotwords: props.hotwords,
+    onText: ({ text, final }) => {
+      setCaption(text);
+      if (final) props.onVoiceCommand?.(props.getSpatialPrefix() + text);
+    },
+  });
 
   const jumpToPluginSettings = (): void => {
     try { window.sessionStorage.setItem('jb:settings:jumpCategory', 'plugins'); } catch { /* 忽略受限存储 */ }
     uiStoreMod.useUiStore.getState().setActiveNav({ nav: 'settings' });
-  };
-
-  const startListening = async (): Promise<void> => {
-    if (props.botId.length === 0 || listening || connecting) return;
-    if (typeof navigator.mediaDevices?.getUserMedia !== 'function') {
-      void antdMsg.warning('当前环境不支持麦克风采集'); return;
-    }
-    setMissingRuntime(false); setConnecting(true); setCaption('连接离线语音引擎…');
-    const ws = new WebSocket(buildOfflineVoiceWsUrl(props.botId));
-    ws.binaryType = 'arraybuffer';
-    wsRef.current = ws;
-    ws.onopen = () => {
-      ws.send(JSON.stringify({ type: 'context', botId: props.botId, hotwords: hotwordsRef.current }));
-    };
-    ws.onmessage = (ev) => {
-      let data: Record<string, unknown>;
-      try { data = JSON.parse(String(ev.data)) as Record<string, unknown>; } catch { return; }
-      const msgType = typeof data.type === 'string' ? data.type : '';
-      if (msgType === 'ready' && data.asrAvailable !== true) {
-        setMissingRuntime(true);
-        let reason = '离线语音引擎未安装';
-        if (typeof data.asrReason === 'string' && data.asrReason.length > 0) reason = data.asrReason;
-        void antdMsg.warning(reason);
-        stopListening();
-        return;
-      }
-      if (msgType === 'vad') { setSpeaking(data.speaking === true); return; }
-      if (msgType === 'partial' && typeof data.text === 'string') { setCaption(data.text); return; }
-      if (msgType === 'final' && typeof data.text === 'string' && data.text.trim().length > 0) {
-        const spoken = data.text.trim();
-        setCaption(spoken);
-        const prefix = dispatchRef.current.getSpatialPrefix();
-        dispatchRef.current.onVoiceCommand?.(`${prefix}${spoken}`);
-      }
-    };
-    ws.onclose = () => { if (wsRef.current === ws) stopListening(); };
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (wsRef.current !== ws) { stream.getTracks().forEach((tr) => tr.stop()); return; }
-      streamRef.current = stream;
-      const ctx = new window.AudioContext();
-      audioCtxRef.current = ctx;
-      const src = ctx.createMediaStreamSource(stream);
-      const proc = ctx.createScriptProcessor(4096, 1, 1);
-      procRef.current = proc;
-      proc.onaudioprocess = (audioEv) => {
-        if (wsRef.current?.readyState !== WebSocket.OPEN) return;
-        const pcm = resampleCanvasPcm16k(audioEv.inputBuffer.getChannelData(0), ctx.sampleRate);
-        const copy = new Float32Array(pcm.length);
-        copy.set(pcm);
-        wsRef.current.send(copy.buffer);
-      };
-      src.connect(proc); proc.connect(ctx.destination);
-      setConnecting(false); setListening(true); setCaption('离线倾听中…直接开口指挥画布');
-    } catch {
-      void antdMsg.warning('未能获取麦克风权限');
-      stopListening();
-    }
   };
 
   return (
@@ -787,7 +659,7 @@ function CanvasVoiceCapsule(props: {
       {!listening && (
         <button
           type="button" className="jb-voice-capsule__btn" disabled={props.botId.length === 0 || connecting}
-          onClick={() => void startListening()}
+          onClick={() => { setCaption(''); void start(); }}
         >
           <antdIcons.AudioOutlined />
           <span>{connecting ? '连接中…' : '口喷指挥'}</span>
@@ -797,7 +669,7 @@ function CanvasVoiceCapsule(props: {
         <>
           <span className="jb-voice-capsule__dot" data-speaking={speaking} aria-hidden="true" />
           <span className="jb-voice-capsule__text" title={caption}>{caption || '离线倾听中…'}</span>
-          <button type="button" className="jb-voice-capsule__stop" onClick={stopListening}>
+          <button type="button" className="jb-voice-capsule__stop" onClick={stop}>
             <antdIcons.BorderOutlined /><span>结束</span>
           </button>
         </>
@@ -1157,10 +1029,8 @@ export function FocusStagePane(props: {
         onCancel={() => setCreateOpen(false)} onSubmit={handleCreateCustomCard} /></section>);
 }
 
-//==========================================================
-//  4. 对话态 6 卡位翼展画布层（独立滚动 + 自由拖拽 + 详情抽屉）
-//==========================================================
 
+// ======================================= 对话态 6 卡位翼展画布层（独立滚动 + 自由拖拽 + 详情抽屉） =======================================
 /** 从 localStorage 读取并清洗对话态 6 卡位翼展卡片的手动拖拽偏移量。 */
 function readSavedWingOffsets(): Record<string, WingDragOffset> {
   const parsed = focusHelpers.readStorageJson(WING_OFFSET_STORAGE_KEY);

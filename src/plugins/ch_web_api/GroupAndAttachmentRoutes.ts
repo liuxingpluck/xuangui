@@ -8,7 +8,6 @@
  */
 import * as crypto from 'node:crypto';
 import * as fsp from 'node:fs/promises';
-import type * as http from 'node:http';
 import * as path from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Bus } from '../../Bus.ts';
@@ -375,58 +374,27 @@ export function registerGroupAndAttachmentRoutes(deps: {
   readonly notifyRelayWaiters: (input: { readonly workerId: string }) => void;    /** 唤醒中继等待器 */
 }): { readonly handleRelayGroupReply: relayRoutes.GroupReplyHandler } {
   const { app, bus, notifyRelayWaiters } = deps;
-  const chatSseClients = new Set<http.ServerResponse>();
-
-  const broadcastChatSse = (eventName: string, payload: unknown): void => {
-    if (chatSseClients.size === 0) return;
-    const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
-    for (const res of [...chatSseClients]) {
-      if (res.writableEnded || res.destroyed) { chatSseClients.delete(res); continue; }
-      try { res.write(frame); } catch { chatSseClients.delete(res); }
-    }
-  };
+  const broadcast = httpCore.注册事件流({
+    app, bus, path: '/api/chat/events',
+    initial: () => ({ ready: { ok: true }, typing_snapshot: groupRoomUtils.readAllActiveTypersSnapshot() }),
+  });
   const setMemberTyping = (
     botId: string, memberId: string, memberName: string, active: boolean, sessionId?: string,
   ): void => {
     if (active) groupRoomUtils.markChatTypingStarted({ botId, memberId, memberName, sessionId });
     else groupRoomUtils.markChatTypingCleared({ botId, memberId, memberName });
   };
-  const unsubChat = groupRoomUtils.subscribeChatMessageEvents((p) => { broadcastChatSse('message_created', p); });
-  const unsubTyping = groupRoomUtils.subscribeChatTypingEvents((p) => { broadcastChatSse('typing_changed', p); });
-  const unsubUi = groupRoomUtils.subscribeUiControlCommands((p) => { broadcastChatSse('ui_command', p); });
-  app.addHook('onClose', async () => {
-    unsubChat(); unsubTyping(); unsubUi();
-    for (const res of [...chatSseClients]) { try { res.end(); } catch { /* 忽略关闭异常 */ } }
-    chatSseClients.clear();
+  const unsubChat = groupRoomUtils.subscribeChatMessageEvents((payload) => {
+    broadcast({ event: 'message_created', payload });
   });
+  const unsubTyping = groupRoomUtils.subscribeChatTypingEvents((payload) => {
+    broadcast({ event: 'typing_changed', payload });
+  });
+  const unsubUi = groupRoomUtils.subscribeUiControlCommands((payload) => {
+    broadcast({ event: 'ui_command', payload });
+  });
+  app.addHook('onClose', async () => { unsubChat(); unsubTyping(); unsubUi(); });
 
-  // 1. 全站聊天与正在输入态零 CPU SSE 流
-  app.get('/api/chat/events', (req, reply) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
-    const rawRes = reply.raw;
-    reply.hijack();
-    if (rawRes.writableEnded || rawRes.destroyed || req.raw.destroyed) return;
-    rawRes.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-    });
-    try {
-      rawRes.write(`event: ready\ndata: ${JSON.stringify({ ok: true })}\n\n`);
-      rawRes.write(`event: typing_snapshot\ndata: ${JSON.stringify(groupRoomUtils.readAllActiveTypersSnapshot())}\n\n`);
-    } catch { return; }
-    const cleanup = () => {
-      chatSseClients.delete(rawRes);
-      req.raw.removeListener('close', cleanup);
-      rawRes.removeListener('close', cleanup);
-      rawRes.removeListener('error', cleanup);
-    };
-    chatSseClients.add(rawRes);
-    req.raw.once('close', cleanup);
-    rawRes.once('close', cleanup);
-    rawRes.once('error', cleanup);
-  });
 
   type GroupRoom = NonNullable<ReturnType<typeof groupRoomUtils.normalizeGroupRoom>>;
 

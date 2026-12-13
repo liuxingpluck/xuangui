@@ -170,6 +170,74 @@ t.test('A1 缺省不挂载渠道，明确关闭时忽略端口和无效飞书配
 });
 
 
+t.test('A1 等扩展就绪才监听本机临时端口，启动方法不向其他插件开放', async () => {
+  let portDuringSetup: number | undefined;
+  await h.withProbeApp({
+    prefix: 'xgai-http-',
+    configYaml: h.DEFAULT_PROBE_YAML + '\nserver: { enabled: true, host: 127.0.0.1, port: 0 }',
+    extra: {
+      scheduler: { autoStart: false },
+      extraPlugins: [(bus) => ({
+        manifest: { name: 'setup-test', summary: '读取监听前端口', inject: [], emits: [], listens: [], exports: [] },
+        plugin: () => {
+          portDuringSetup = bus.ReadVal({ from: 'setup-test', plugin: 'webApi', key: 'port', reason: '确认尚未监听' });
+        },
+        reason: '测试扩展先于监听加载',
+      })],
+    },
+  }, async ({ app }) => {
+    t.expect(portDuringSetup).toBe(0);
+    t.expect(h.busRead(app, 'webApi', 'port')).toBeGreaterThan(0);
+    const response = await fetch(h.busRead(app, 'webApi', 'baseUrl') + '/api/health');
+    t.expect(response.ok).toBe(true);
+    await response.text();
+    const modules = h.busCall(app, 'resources', 'listModuleManifests', []);
+    const web = modules.find((item) => item.name === 'ch_web_api');
+    t.expect(web?.exports.some((item) => item.name === 'startListening')).toBe(false);
+    t.expect(modules.some((item) => item.name === 'ch_feishu')).toBe(false);
+
+    // 浏览器仍订阅着消息时也要能关机。超时后主动断开测试客户端，避免自检挂起。
+    const base = h.busRead(app, 'webApi', 'baseUrl');
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 3000);
+    try {
+      const streams = await Promise.all(['chat', 'focus', 'settings'].map((name) =>
+        fetch(base + '/api/' + name + '/events', { signal: controller.signal }),
+      ));
+      t.expect(streams.every((stream) => stream.ok)).toBe(true);
+      await app.close();
+      t.expect(controller.signal.aborted).toBe(false);
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
+    }
+  });
+});
+
+
+t.test('B1 同一秒只合并同权限、同隔离域的消息，关闭 HTTP 也能读取模型档位', async () => {
+  const configYaml = h.DEFAULT_PROBE_YAML.replace(
+    'models: [m1]', 'models: [m1], model_meta: { m1: { thinking: [low, high, max] } }',
+  );
+  await h.withProbeApp({ prefix: 'xgai-batch-', configYaml, enableStore: false }, async ({ app }) => {
+    h.onReply(app, '离线模型', () => '收到');
+    const message = { channel: 'web', botId: 'demo-bot', text: '第一条', scopeKey: 'a:b', mergeKey: 'c' };
+    const [auto, review, tail, other] = await Promise.all([
+      h.busCall(app, 'bots', 'receiveMessage', [{ ...message, executionMode: 'auto' }]),
+      h.busCall(app, 'bots', 'receiveMessage', [{ ...message, text: '待确认' }]),
+      h.busCall(app, 'bots', 'receiveMessage', [{ ...message, text: '补充', executionMode: 'approve' }]),
+      h.busCall(app, 'bots', 'receiveMessage', [{ ...message, scopeKey: 'a', mergeKey: 'b:c' }]),
+    ]);
+    await Promise.all([auto.turn.runResult, review.turn.runResult, other.turn.runResult]);
+    t.expect([auto.count, review.count, tail.count, other.count]).toEqual([1, 2, 2, 1]);
+    t.expect(tail.turn.session.row.id).toBe(review.turn.session.row.id);
+    t.expect(auto.turn.session.读取扩展数据<string>('executionMode')).toBe('auto');
+    t.expect(review.turn.session.读取扩展数据<string>('executionMode')).toBe('approve');
+    t.expect(review.turn.session.读取扩展数据<string>('thinkingEffort')).toBe('high');
+  });
+});
+
+
 t.test('B2 重复运行共享同一轮，停止后的重跑只执行一次，再次停止可取消重跑', async () => {
   for (const cancel of [true, false]) {
     await h.withProbeApp({ prefix: 'xgai-rerun-', enableStore: false }, async ({ app }) => {

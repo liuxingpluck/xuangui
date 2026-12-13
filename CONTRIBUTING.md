@@ -84,14 +84,14 @@ bun run typecheck:checks
 bun run typecheck:web
 
 # 2. ESLint guardrails (backend/checks + frontend, including max-depth <= 3 & JM001~JM012)
-bun x eslint "src/**/*.ts" "src/**/*.js" "srcChecks/**/*.ts"
+bun x eslint "src/**/*.ts" "src/**/*.js" "scripts/checks/**/*.ts"
 bun run lint:web
 
 # 3. 4-file microkernel pure-code budget (<= 600)
 bun ztools/check-rules/Check_Skeleton.ts
 
 # 4. Full offline architecture + 25 functional/security probe suites
-bun srcChecks/Check_App.ts
+bun scripts/checks/Check_App.ts
 
 # 5. Frontend dual-target build + standalone backend build
 bun web/Build_Web.ts
@@ -106,6 +106,6 @@ bun scripts/Build_S8_Server.ts
 - [ ] **Rules Gate**: Both backend/checks ESLint and `bun run lint:web` pass with **0 errors**, and `Check_Skeleton.ts` passes (`<= 600` pure lines).
 - [ ] **Type Safety**: `typecheck`, `typecheck:checks`, and `typecheck:web` all pass with **0 errors**.
 - [ ] **Comments & Clarity**: Chinese JSDoc (`JM011`/`JM012`) and logical-region comments are updated to match the actual code.
-- [ ] **Self-Check**: `bun srcChecks/Check_App.ts` prints `[Check_App] PASS` (exit `0`).
+- [ ] **Self-Check**: `bun scripts/checks/Check_App.ts` prints `[Check_App] PASS` (exit `0`).
 - [ ] **Build**: `bun web/Build_Web.ts` succeeds with `React.lazy` intact and zero external CDN references.
 - [ ] **Security & Hygiene**: Auth, redaction, path sandbox, and SSRF invariants hold (see [SECURITY.md](./SECURITY.md)).

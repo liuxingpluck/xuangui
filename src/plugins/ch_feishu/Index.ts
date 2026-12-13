@@ -15,6 +15,7 @@ import * as cordis from 'cordis';
 import type { Bus } from '../../Bus.ts';
 import * as tracer from '../../trace/Tracer.ts';
 import type {
+  ConfigSnapshot,
   FeishuReconnectInput,
   FeishuReconnectResult,
   FeishuSendCardInput,
@@ -602,7 +603,6 @@ export class ChFeishu extends cordis.Service {
     emits: [],
     listens: [],
     exports: [
-      { name: 'startAll', kind: 'method', description: '装配完成后启动飞书连接' },
       { name: 'status', kind: 'method', description: '查询飞书多应用脱敏运行状态快照' },
       { name: 'reconnect', kind: 'method', description: '触发指定或全部启用飞书应用重连' },
       { name: 'sendText', kind: 'method', description: '向飞书聊天分片发送纯文本消息' },
@@ -623,24 +623,24 @@ export class ChFeishu extends cordis.Service {
   private readonly runtime: rt.FeishuClientRuntime;
   /** 外置中继尚未发出最终回复前暂留的 Typing 敲键盘表情表（按入站 messageId 索引）。 */
   private readonly pendingReactions = new Map<string, {
-    readonly entry: rt.FeishuAppRuntimeEntry;
-    readonly chatId: string;
-    readonly reactionId: string;
+    readonly entry: rt.FeishuAppRuntimeEntry;    /** 所属应用 */
+    readonly chatId: string;                     /** 聊天编号 */
+    readonly reactionId: string;                 /** 待撤回的表情编号 */
   }>();
 
-  /** 构造飞书渠道插件：接收 A3 解析的配置、初始化去重表与运行时并在卸载时释放全部长连接。 */
+  /** 构造飞书渠道插件：校验 A3 传入的配置、初始化去重表与运行时并在卸载时释放全部长连接。 */
   constructor(
     ctx: cordis.Context,
     config: {
       readonly bus: Bus;                            /** 总线门面 */
-      readonly channel: rt.FeishuConfig;            /** 已校验的渠道配置 */
+      readonly snapshot: ConfigSnapshot;            /** 启动配置快照 */
       readonly sdkFactory?: rt.FeishuSdkFactory;    /** 可选自定义 SDK 工厂 */
     },
   ) {
     super(ctx, 'feishu');
     this.bus = config.bus;
 
-    this.feishuConfig = config.channel;
+    this.feishuConfig = rt.parseFeishuConfig({ config: config.snapshot });
     this.warnIfWhitelistEmpty();
 
     this.dedupe = new dedupeStore.FeishuDedupeStore({ bus: this.bus });
@@ -691,7 +691,7 @@ export class ChFeishu extends cordis.Service {
 
   /** 撤回指定聊天或被回复消息上仍挂起的 Typing 敲键盘表情。 */
   private async clearPendingReactions(chatId: string, replyToMessageId?: string): Promise<void> {
-    const targets: Array<{ readonly msgId: string; readonly entry: rt.FeishuAppRuntimeEntry; readonly reactionId: string }> = [];
+    const targets: { msgId: string; entry: rt.FeishuAppRuntimeEntry; reactionId: string }[] = [];
     const cleanReplyId = (replyToMessageId ?? '').trim();
     if (cleanReplyId.length > 0) {
       const hit = this.pendingReactions.get(cleanReplyId);

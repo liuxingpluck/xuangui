@@ -4,14 +4,13 @@
  * 2. 机器人与配置热同步：`GET/POST/PATCH /api/bots*`、`GET/PATCH /api/settings*`、`GET /api/settings/events` SSE；
  * 3. 模型/工具目录与执行：`/api/models`、`/api/tools`、`POST /api/tools/execute`；
  * 4. 审核与本机开发：`/api/approvals*`、`/api/shell/attention`、`/api/dev/*`、`/api/prompts/file`；
- * 5. 核心导出：`registerApiAndSystemRoutes`（返回 `notifyConfigReloaded` 与 `closeAll` 句柄）。
+ * 5. 核心导出：`registerApiAndSystemRoutes`（返回 `notifyConfigReloaded` 句柄）。
  * 上游调用方：`ch_web_api/Index.ts`；下游依赖：`HttpCore.ts`、`builtin-tools/FileAndCmdOps.ts`、`utils/ConfigUtils.ts`。
  */
 import * as childProcess from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
-import type * as http from 'node:http';
 import * as path from 'node:path';
 import * as url from 'node:url';
 import type { FastifyInstance, FastifyReply } from 'fastify';
@@ -27,6 +26,7 @@ import * as pathGuard from '../../utils/PathGuard.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as companionOps from '../builtin-tools/CompanionOps.ts';
 import * as shellAttention from '../builtin-tools/FileAndCmdOps.ts';
+import * as modelCapabilities from '../../utils/ModelCapabilities.ts';
 import * as httpCore from './HttpCore.ts';
 
 //==========================================================
@@ -297,7 +297,7 @@ export function registerApiAndSystemRoutes(deps: {
   readonly bus: Bus;                                                  /** 强类型总线门面 */
   readonly getPort: () => number;                                     /** 获取监听端口 */
   readonly appVersion: string;                                        /** 当前包版本号 */
-}): { readonly notifyConfigReloaded: () => void; readonly closeAll: () => void } {
+}): { readonly notifyConfigReloaded: () => void } {
   const { app, bus } = deps;
 
   // 1. 注册系统健康探针、伴生微服务与身份/偏好读写路由
@@ -646,25 +646,21 @@ export function registerApiAndSystemRoutes(deps: {
 
 
   // 3. 注册系统配置读写、热重载与零 CPU SSE 推送路由（/api/settings*）
-  const sseClients = new Set<http.ServerResponse>();
+  const broadcast = httpCore.注册事件流({
+    app, bus, path: '/api/settings/events',
+    initial: () => {
+      const revision = bus.ReadVal({
+        from: 'ch_web_api', plugin: 'resources', key: 'configRevision', reason: '建立连接时下发当前配置版本',
+      });
+      return { ready: { revision } };
+    },
+  });
   const notifyConfigReloaded = (): void => {
-    if (sseClients.size === 0) return;
     const revision = bus.ReadVal({
-      from: 'ch_web_api', plugin: 'resources', key: 'configRevision', reason: '读取最新配置版本号并推送给已订阅设置页客户端',
+      from: 'ch_web_api', plugin: 'resources', key: 'configRevision', reason: '配置重载后向设置页推送最新版本',
     });
-    const frame = `event: config_changed\ndata: ${JSON.stringify({ revision, updatedAt: Date.now() })}\n\n`;
-    for (const res of [...sseClients]) {
-      if (res.writableEnded || res.destroyed) { sseClients.delete(res); continue; }
-      try { res.write(frame); } catch { sseClients.delete(res); }
-    }
+    broadcast({ event: 'config_changed', payload: { revision, updatedAt: Date.now() } });
   };
-  const closeAll = (): void => {
-    for (const res of [...sseClients]) {
-      try { res.end(); } catch { /* 忽略关闭异常 */ }
-    }
-    sseClients.clear();
-  };
-  app.addHook('onClose', async () => { closeAll(); });
 
   app.get('/api/settings', async (req) => {
     httpCore.assertSessionRequestAuthorized({ bus, req });
@@ -781,34 +777,6 @@ export function registerApiAndSystemRoutes(deps: {
     }
   });
 
-  app.get('/api/settings/events', (req, reply) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
-    const rawRes = reply.raw;
-    reply.hijack();
-    if (rawRes.writableEnded || rawRes.destroyed || req.raw.destroyed) return;
-    rawRes.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-    });
-    const revision = bus.ReadVal({
-      from: 'ch_web_api', plugin: 'resources', key: 'configRevision', reason: 'SSE 建连时下发当前配置版本号',
-    });
-    try { rawRes.write(`event: ready\ndata: ${JSON.stringify({ revision })}\n\n`); } catch { return; }
-    const cleanup = () => {
-      sseClients.delete(rawRes);
-      req.raw.removeListener('close', cleanup);
-      rawRes.removeListener('close', cleanup);
-      rawRes.removeListener('error', cleanup);
-    };
-    sseClients.add(rawRes);
-    req.raw.once('close', cleanup);
-    rawRes.once('close', cleanup);
-    rawRes.once('error', cleanup);
-  });
-
-
   // 4. 注册前端操作日志落盘、脱敏载荷快照、模型/工具目录与执行路由
   app.post('/api/client-logs', async (req, reply) => {
     httpCore.assertSessionRequestAuthorized({ bus, req });
@@ -856,7 +824,7 @@ export function registerApiAndSystemRoutes(deps: {
   app.get('/api/models', async (req) => {
     httpCore.assertSessionRequestAuthorized({ bus, req });
     const config = bus.ReadVal({ from: 'ch_web_api', plugin: 'resources', key: 'config', reason: '读取供应商模型列表供顶部选择器使用' });
-    const models = await httpCore.buildSanitizedModelCatalog({ config });
+    const models = await modelCapabilities.buildSanitizedModelCatalog({ config });
     return { ok: true, count: models.length, models };
   });
 
@@ -1057,5 +1025,5 @@ export function registerApiAndSystemRoutes(deps: {
     await reply.code(200).send({ ok: true, opened: 'prompts/' });
   });
 
-  return { notifyConfigReloaded, closeAll };
+  return { notifyConfigReloaded };
 }

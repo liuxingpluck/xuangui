@@ -20,7 +20,7 @@
 
 **JimuBots** is a desktop and headless-server AI Agent collaboration platform built on **"minimal immutable core + hot-pluggable capability modules"**:
 
-- **🪶 Minimal 4-File Core Skeleton (`589 / 600` pure LOC hard budget)**: Powered by `Cordis 4` dependency injection and `Fastify 5`. The core consists strictly of `Main.ts`, `Resources.ts`, `sessions/Sessions.ts`, and `Tools.ts`, guarded by custom ESLint rules (`JM001–JM012`, `max-depth <= 3`) and `Check_Skeleton.ts`.
+- **Startup and message flow**. Start at `src/Flow_A1_Main.ts` for plugin loading or `src/Flow_B1_Message.ts` for incoming messages. Cordis manages plugin lifecycles.
 - **🧩 12 Native TypeScript Plugins**: Single-source `drizzle-orm` schemas with atomic SQLite transactions covering `builtin-tools`, `aobb` (multi-instance browser control), `store`, `session-store`, `model-runner` (OpenAI-compatible + `agy-cli`), `bots`, `workspaces`, `checklist`, `decision` (voice intent, thinking graph & Obsidian-compatible KB Vault), `scheduler`, `ch_web_api`, and `ch_feishu`.
 - **🗺️ Unified `@xyflow/react` Canvas + `@tiptap/*` Editor + `React.lazy` Bundles**: Desktop and mobile (`/m/`) live together under `web/` with lazy route code-splitting (~188.5 KiB desktop entry JS, ~116.0 KiB mobile entry JS).
 - **🖥️ Lightweight Tauri v2 Shell + Bun Single-File Sidecar**: Uses the OS native WebView with zero-C-drive portable storage on Windows and zero-downtime staging hot-swapping (`:30089` / `:30189`).
@@ -66,10 +66,10 @@ bun web/Build_Web.ts
 bun run typecheck
 bun run typecheck:checks
 bun run typecheck:web
-bun x eslint "src/**/*.ts" "src/**/*.js" "srcChecks/**/*.ts"
+bun x eslint "src/**/*.ts" "src/**/*.js" "scripts/checks/**/*.ts"
 bun run lint:web
 bun ztools/check-rules/Check_Skeleton.ts
-bun srcChecks/Check_App.ts
+bun scripts/checks/Check_App.ts
 
 # 5. Start the local server (bound to 127.0.0.1:30086 by default)
 bun run dev
@@ -90,25 +90,20 @@ bun scripts/Build_Shell.ts
 ## 🧩 Architecture & Repository Layout
 
 ```text
-jimubots/
-├── src/                        # Core backend (54 native TypeScript modules)
-│   ├── Main.ts                 # Core #1: Cordis 4 app assembly & graceful shutdown
-│   ├── Resources.ts            # Core #2: Lossless config.yaml loading & manifest registry
-│   ├── Tools.ts                # Core #3: Tool registry & before-tool gate
-│   ├── sessions/
-│   │   ├── Sessions.ts         # Core #4: Unified session state machine & LRU cache
-│   │   └── SessionRuntime.ts   # Single-loop mutex & 40-step 4-gate execution loop
-│   ├── Bus.ts                  # Strongly-typed Bus facade with O(1) Map boundary checks
-│   ├── Serve.js / ServeCore.ts # HTTP server entry & signal shutdown
-│   ├── trace/                  # CallSiteResolver, Tracer & two-level session logging
-│   ├── types/                  # Types.ts, BusTypes.ts, SessionTypes.ts
-│   ├── utils/                  # RecordUtils, ConfigUtils, PathGuard, BoardAndRoomUtils
-│   └── plugins/                # 12 plugins (store, session-store, model-runner, bots, workspaces, checklist, decision, scheduler, builtin-tools, aobb, ch_web_api, ch_feishu)
-├── web/                        # Unified React 19 desktop + mobile (/m/) frontend (@xyflow/react + @tiptap/* + React.lazy)
-├── apps/shell/                 # Zero-business-logic Tauri v2 Rust shell (tray, supervisor, hot-swap)
-├── srcChecks/                  # Offline architecture gate (Check_App.ts) + ProbeHarness + 5 TS suites
-├── srcTools/                   # Pure executable code line counter (Count_Pure_Code.ts)
-├── scripts/                    # Standalone binary build, shell build, DB upgrade & clean-release check
+XGAI/
+├── src/
+│   ├── Flow_A*.ts              # Startup, HTTP and Feishu
+│   ├── Flow_B*.ts              # Intake, sessions, inference and optional compression
+│   ├── Flow_C1_WorkSession.ts  # Child sessions
+│   ├── Resources.ts            # Configuration and manifests
+│   ├── Sessions.ts             # Session registry
+│   ├── Tools.ts                # Tool registration and execution
+│   ├── Bus.ts                  # Plugin calls, events and permission checks
+│   └── plugins/                # Channels, models, tools and storage
+├── web/                        # A1 startup, B1 chat and C1 voice for desktop and mobile
+├── apps/shell/                 # Tauri desktop shell
+├── scripts/                    # Builds, upgrades and code counts
+│   └── checks/                 # Offline checks and regression tests
 ├── ztools/                     # Custom ESLint rules (JM001–JM012) & skeleton line-budget auditor
 └── docs/                       # Chinese source-reading guide & architecture blueprints
 ```

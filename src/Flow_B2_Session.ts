@@ -5,10 +5,12 @@ import * as recordUtils from './utils/RecordUtils.ts';
 import * as details from './sessions/SessionDetails.ts';
 import * as turn from './Flow_B3_Turn.ts';
 
+
 interface SessionRun {
   readonly controller: AbortController;           /** 本轮停止信号源 */
   readonly promise: Promise<types.SessionRow>;    /** 所有并发调用共享的结果 */
 }
+
 
 /** 插件只拿到 SessionInstance。内部写入和状态切换供 B2、B3 使用。 */
 export class Session implements types.SessionInstance {
@@ -20,15 +22,19 @@ export class Session implements types.SessionInstance {
   private currentRun?: SessionRun;
   private pendingRun?: Promise<types.SessionRow>;
 
+
   /** 初始化当前实例。 */
   constructor({ bus, row }: { bus: Bus; row: types.SessionRow }) {
     this.bus = bus;
     this.row = row;
   }
 
+
   /** 上一轮退出清理完成前都算占用。 */
   get loopRunning(): boolean { return this.currentRun !== undefined; }
 
+
+  // ======================================= 运行、停止与重跑 =======================================
   /** 运行中的追加消息由 B3 接收。上轮正在退出时，所有调用者等待同一次重跑。 */
   run(): Promise<types.SessionRow> {
     if (this.row.archived || this.row.state === 'archived') throw new Error('已归档会话禁止继续运行');
@@ -45,6 +51,7 @@ export class Session implements types.SessionInstance {
       return next;
     }
 
+
     // 先登记任务再通知插件，防止状态监听器同步重入 run 时启动第二轮。
     const task = Promise.withResolvers<types.SessionRow>();
     const controller = new AbortController();
@@ -56,6 +63,7 @@ export class Session implements types.SessionInstance {
     });
     return task.promise;
   }
+
 
   /** 取消等待的重跑。运行中的消息由本轮退出时一次性写回。 */
   stop(reason: string): void {
@@ -69,6 +77,8 @@ export class Session implements types.SessionInstance {
     } });
   }
 
+
+  // ======================================= 进入推理循环并收尾 =======================================
   /** 运行一次，退出前保存本轮战报。 */
   private async runSession(signal: AbortSignal): Promise<types.SessionRow> {
     const decisions: string[] = [];
@@ -99,6 +109,8 @@ export class Session implements types.SessionInstance {
     return this.row;
   }
 
+
+  // ======================================= 会话归属与中继消息 =======================================
   /** 归一化读取当前会话生效的工作区编号（优先 meta.workspaceId，回退 meta.workspace）。 */
   getWorkspaceId(): string {
     for (const key of ['workspaceId', 'workspace']) {
@@ -107,6 +119,7 @@ export class Session implements types.SessionInstance {
     }
     return '';
   }
+
 
   /** 将外置中继已落盘的消息与会话状态同步至内存快照（不重复派发持久化事件）。 */
   applyExternalMessage(input: types.ExternalSessionMessageInput): void {
@@ -119,11 +132,14 @@ export class Session implements types.SessionInstance {
     if (input.role === 'assistant') this.row.state = 'done';
   }
 
+
   /** 将当前会话状态切换为 running 并广播持久化（外置中继占位思考态）。 */
   标记运行中(): void {
     this.bus.trace.RunWithScope({ scopeId: this.row.id, fn: () => this.changeState('running') });
   }
 
+
+  // ======================================= 接收消息 =======================================
   /** 统一消息追加入口：校验非已归档状态后将消息顺序压入 appendMessages。 */
   appendMessage(input: types.AppendMessageInput): void {
     if (this.row.state === 'archived' || this.row.archived === true) {
@@ -138,6 +154,7 @@ export class Session implements types.SessionInstance {
     this.appendMessages.push({ role: 'user', content: input.content, createdAt });
   }
 
+
   /** 兼容追加用户消息入口：委派给 appendMessage，非运行态立即搬运并广播持久化。 */
   send(text: string): void {
     this.appendMessage({ content: text });
@@ -146,6 +163,8 @@ export class Session implements types.SessionInstance {
     }
   }
 
+
+  // ======================================= 机器人与扩展数据 =======================================
   /** 切换当前处理机器人 ID，同步更新展示名称与 handledBotIds，变更时广播持久化。 */
   switchCurrentBot(input: types.SwitchCurrentBotInput): void {
     if (!details.applySwitchCurrentBot({ bus: this.bus, row: this.row, input })) return;
@@ -155,10 +174,12 @@ export class Session implements types.SessionInstance {
     });
   }
 
+
   /** 读取插件写入 session.row.meta 的自定义扩展字段。 */
   读取扩展数据<T = unknown>(key: string): T | undefined {
     return Object.hasOwn(this.row.meta, key) ? (this.row.meta[key] as T) : undefined;
   }
+
 
   /** 向 session.row.meta 写入插件自定义扩展键值对（禁止原型污染保留键）。 */
   写入扩展数据(input: types.SessionExtraDataInput): void {
@@ -166,11 +187,14 @@ export class Session implements types.SessionInstance {
     this.row.meta[input.key] = input.value;
   }
 
+
+  // ======================================= 写入历史和广播状态 =======================================
   /** 把排队消息写入正式历史，通知存储插件。 */
   receiveQueuedMessages(): void {
     const pending = this.appendMessages.splice(0);
     for (const item of pending) this.writeHistory({ role: item.role, text: item.content, timestamp: item.createdAt });
   }
+
 
   /** 向会话内存历史追加消息并广播 session/new-message 通知。 */
   writeHistory(newMessage: types.SessionMessage): void {
@@ -180,6 +204,7 @@ export class Session implements types.SessionInstance {
       payload: { session: this, message: newMessage }, reason: '会话追加新消息，广播通知存储与旁听插件',
     });
   }
+
 
   /** 广播会话状态或归属变化通知。 */
   private 广播状态变化(input: {
@@ -191,6 +216,7 @@ export class Session implements types.SessionInstance {
       payload: { session: this, prevState: input.prevState }, reason: input.reason,
     });
   }
+
 
   /** 切换会话状态并在状态变化时广播 session/change 通知。 */
   changeState(nextState: types.SessionState): void {

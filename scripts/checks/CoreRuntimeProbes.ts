@@ -12,15 +12,15 @@ import * as url from 'node:url';
 import { Database } from 'bun:sqlite';
 import * as drizzle from 'drizzle-orm';
 import type * as fastify from 'fastify';
-import * as mainEntry from '../src/Flow_A1_Main.ts';
-import * as harnessPrompt from '../src/plugins/bots/HarnessPrompt.ts';
-import * as httpAuth from '../src/plugins/ch_web_api/HttpCore.ts';
-import * as modelRunnerPlugin from '../src/plugins/model-runner/Index.ts';
-import * as botChatArchive from '../src/plugins/session-store/ChatArchive.ts';
-import * as sessionSchema from '../src/plugins/session-store/Schema.ts';
-import type { ChatRequest, SessionMessage } from '../src/types/Types.ts';
-import * as channelPathUtils from '../src/utils/BoardAndRoomUtils.ts';
-import * as recordUtils from '../src/utils/RecordUtils.ts';
+import * as mainEntry from '../../src/Flow_A1_Main.ts';
+import * as harnessPrompt from '../../src/plugins/bots/HarnessPrompt.ts';
+import * as httpAuth from '../../src/plugins/ch_web_api/HttpCore.ts';
+import * as modelRunnerPlugin from '../../src/plugins/model-runner/Index.ts';
+import * as botChatArchive from '../../src/plugins/session-store/ChatArchive.ts';
+import * as sessionSchema from '../../src/plugins/session-store/Schema.ts';
+import type { ChatRequest, SessionMessage } from '../../src/types/Types.ts';
+import * as channelPathUtils from '../../src/utils/BoardAndRoomUtils.ts';
+import * as recordUtils from '../../src/utils/RecordUtils.ts';
 import * as h from './ProbeHarness.ts';
 
 //==========================================================
@@ -28,7 +28,7 @@ import * as h from './ProbeHarness.ts';
 //==========================================================
 
 /** 源码根目录（`src/`）绝对路径。 */
-const SRC_DIR = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '..', 'src');
+const SRC_DIR = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '../..', 'src');
 
 /** 统计字符串中精确子串出现的次数。 */
 function countSubstr(text: string, needle: string): number {

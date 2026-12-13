@@ -2,8 +2,8 @@
  * 积木 AI 首选纯净 HTTP 渠道插件总装入口（Cordis Service: `webApi`，插件名 `ch_web_api`）：
  * 1. 基于 Fastify 5 挂载桌面端（`dist/web/`）与手机版（`/m/`）前端界面，默认独立开发端口 `127.0.0.1:30086`；
  * 2. 以 Drizzle `webPreferencesTable` 为唯一表结构源登记 `web_preferences`，并集中装配全套业务与开放 API 路由；
- * 3. 核心导出：`webPreferencesTable`、`WebApiChannel`（暴露 `host` / `port` / `baseUrl` / `startListening`）。
- * 上游调用方：`src/Flow_A1_Main.ts`、`srcChecks/`；
+ * 3. 核心导出：`webPreferencesTable`、`WebApiChannel`（暴露 `host` / `port` / `baseUrl`）。
+ * 上游调用方：`src/Flow_A1_Main.ts`、`scripts/checks/`；
  * 下游依赖：`HttpCore.ts`、`StaticServe.ts` 及全部 7 组 `*Routes.ts` 路由模块。
  */
 import * as cordis from 'cordis';
@@ -70,7 +70,6 @@ export class WebApiChannel extends cordis.Service {
       { name: 'host', kind: 'readonly', description: '当前 HTTP 服务监听主机地址' },
       { name: 'port', kind: 'readonly', description: '当前 HTTP 服务实际监听端口号' },
       { name: 'baseUrl', kind: 'readonly', description: '当前 HTTP 服务完整监听基址' },
-      { name: 'startListening', kind: 'method', description: '启动监听：绑定并启动 Fastify HTTP 监听端口' },
     ],
   };
 
@@ -148,11 +147,7 @@ export class WebApiChannel extends cordis.Service {
 
 
     // 3. 登记 Cordis 卸载钩子，停机时先关闭 SSE 长连接再优雅释放 HTTP 监听端口
-    const fastifyRef = this.app;
-    this.ctx.effect(() => async () => {
-      configSyncHandle.closeAll();
-      await fastifyRef.close();
-    });
+    this.ctx.effect(() => async () => { await this.app.close(); });
   }
 
   /** 启动监听：绑定并启动 Fastify TCP 端口监听，兼容 port=0 临时端口并更新实际端口号。 */

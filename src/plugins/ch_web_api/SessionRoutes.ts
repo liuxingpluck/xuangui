@@ -28,6 +28,7 @@ import type {
 import * as pathGuard from '../../utils/PathGuard.ts';
 import * as boardRoomUtils from '../../utils/BoardAndRoomUtils.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
+import * as modelCapabilities from '../../utils/ModelCapabilities.ts';
 import * as httpCore from './HttpCore.ts';
 import * as workspaceAgentReply from './WorkspaceAgentReply.ts';
 
@@ -312,11 +313,7 @@ export async function resolveSessionForAppend(input: {
     input.requestedThinkingEffort === 'default' || cleanModel.length > 0
     || currentEffort === undefined || currentEffort === 'default'
   ) {
-    const config = bus.ReadVal({
-      from: 'ch_web_api', plugin: 'resources', key: 'config', reason: '读取配置快照解析续聊目标模型次高思考强度档位',
-    });
-    const resolvedDefault = httpCore.resolveCachedDefaultThinkingLevel({ config, fullModel: session.row.model });
-    nextEffort = resolvedDefault !== '' ? resolvedDefault : 'default';
+    nextEffort = modelCapabilities.解析思考档位({ bus, from: 'ch_web_api', model: session.row.model });
   }
   if (nextEffort !== undefined) session.写入扩展数据({ key: 'thinkingEffort', value: nextEffort });
   return { ok: true, session };
@@ -759,20 +756,8 @@ export function registerSessionRoutes(deps: {
     const extScope = workspaceAgentReply.extractExternalCallScope(body);
     let executionMode: 'auto' | 'approve' = 'approve';
     if (!extScope.hasExternalContext && body.executionMode === 'auto') executionMode = 'auto';
-    let thinkingEffort = recordUtils.normalizeThinkingEffort({ value: body.thinkingEffort });
-    if (thinkingEffort === 'default') {
-      const config = bus.ReadVal({
-        from: 'ch_web_api', plugin: 'resources', key: 'config', reason: '读取配置快照解析异步入站目标模型次高思考强度',
-      });
-      const resolvedTarget = bus.CallFn({
-        from: 'ch_web_api', plugin: 'resources', fn: 'resolveBotAndModel',
-        args: [{ botId: requestedBotId, model: requestedModel, allowEmptyModel: true }],
-        reason: '解析入站消息目标模型以计算默认次高档思考强度',
-      });
-      const defaultLevel = httpCore.resolveCachedDefaultThinkingLevel({ config, fullModel: resolvedTarget.model });
-      if (defaultLevel !== '') thinkingEffort = defaultLevel;
-    }
-
+    // 新对话交给 B1 统一解析机器人、模型和默认思考档位。
+    const thinkingEffort = recordUtils.normalizeThinkingEffort({ value: body.thinkingEffort });
     const sourceLocation = tracer.ResolveEntryLocation('POST /api/message/async');
     const shouldIsolateMerge = body.noMerge === true || extScope.hasExternalContext;
     let outcome: MergeOutcome;

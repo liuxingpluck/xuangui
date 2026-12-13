@@ -4,7 +4,7 @@
  * 2. 提供桌面壳任务栏闪烁提醒、CLI 命令审核卡片状态机（`CommandApprovalStore`）与 `run_command` 子进程执行；
  * 3. 核心导出：`解析会话工作区根目录`、`解析工作区安全路径`、`触发桌面任务栏闪烁`、`CommandApprovalStore`、
  *    `执行列出目录`、`执行读取文件`、`执行搜索文件`、`执行写入文件`、`执行编辑文件`、`执行删除文件`、`执行命令`。
- * 上游调用方：`builtin-tools/Index.ts`、`builtin-tools/CompanionOps.ts`、`srcChecks/ToolsAndTraceProbes.ts`；
+ * 上游调用方：`builtin-tools/Index.ts`、`builtin-tools/CompanionOps.ts`、`scripts/checks/ToolsAndTraceProbes.ts`；
  * 下游依赖：`utils/PathGuard.ts`、`utils/RecordUtils.ts`。
  */
 import * as childProcess from 'node:child_process';

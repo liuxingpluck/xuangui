@@ -18,6 +18,7 @@ import type {
 } from '../../types/Types.ts';
 import * as boardRoomUtils from '../../utils/BoardAndRoomUtils.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
+import * as modelCapabilities from '../../utils/ModelCapabilities.ts';
 import * as httpCore from './HttpCore.ts';
 
 //==========================================================
@@ -699,12 +700,9 @@ async function resolveWorkspaceCustomerSession(input: {
 
 
   // 3. 新建完全隔离的外部客户沙箱会话（工作区直连模型，零 Bot 耦合，固定 approve 权限）
-  let effectiveEffort = requestedEffort;
-  if (effectiveEffort === 'default') {
-    const config = bus.ReadVal({ from: 'ch_web_api', plugin: 'resources', key: 'config', reason: '解析默认思考档位' });
-    const resolvedDefault = httpCore.resolveCachedDefaultThinkingLevel({ config, fullModel: target.model });
-    if (resolvedDefault !== '') effectiveEffort = resolvedDefault;
-  }
+  const effectiveEffort = modelCapabilities.解析思考档位({
+    bus, from: 'ch_web_api', model: target.model, requested: requestedEffort,
+  });
   const meta: Record<string, unknown> = {
     botId: target.botId, botName: target.botName, workspace: workspaceId, workspaceId,
     channel: 'workspace-api', sessionAudience: 'external', isOwner: false,

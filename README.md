@@ -2,6 +2,8 @@
 
 从 [A1 启动](src/Flow_A1_Main.ts) 或 [B1 收件](src/Flow_B1_Message.ts) 读起。推理、重试和工具循环都在 [B3](src/Flow_B3_Turn.ts)。[会话流程与插件接入](docs/会话流程与插件接入.md) 给出断点顺序和日志归属实例。
 
+网页端从 [A1 登录与首屏](web/Flow_A1_Main.ts)、[B1 聊天](web/Flow_B1_Chat.ts)、[C1 语音](web/Flow_C1_Voice.ts) 读起。桌面和手机共用启动与聊天逻辑。运行 `bun run check` 做离线自检，运行 `bun run count` 查看代码行数。
+
 **升级提醒**　网页和桌面端依赖 HTTP。要使用它们，在已有的 `server` 节中设置 `enabled: true`。飞书读取 `channels.feishu.enabled`。两个开关缺省均关闭，更改后重启。`--port` 只指定端口。请保留已有的地址、鉴权和机器人配置，参考 [配置示例](config.example.yaml)。
 
 首个独立版本为 V1.001。当前展示版本来自 `version.json`，npm、Cargo 和 Tauri 打包版本为 1.0.2。
@@ -30,7 +32,7 @@
 
 **JimuBots（积木 AI）** 是一套以**「极简核心骨架 + 万物皆可搭积木插拔」**为核心哲学的桌面与服务端一体化 AI Agent 平台：
 
-- **🪶 极简四件套内核（589 / 600 行纯代码硬红线）**：基于 `Cordis 4` 依赖注入与 `Fastify 5` 构建，核心骨架严格仅保留 `Main.ts` / `Resources.ts` / `sessions/Sessions.ts` / `Tools.ts` 四个文件，由自动化 ESLint（含 `max-depth <= 3`、`JM001`~`JM012`）与骨架审计门禁实时守护。
+- **启动与消息流程**　从 `src/Flow_A1_Main.ts` 看插件加载顺序，从 `src/Flow_B1_Message.ts` 看收件分支。Cordis 管理插件生命周期。
 - **🧩 12 个原生 TypeScript 积木插件**：全量采用 `drizzle-orm` 单源建表与原子事务，覆盖 `builtin-tools`、`aobb`（多开浏览器）、`store`、`session-store`、`model-runner`（OpenAI 兼容 + `agy-cli`）、`bots`、`workspaces`、`checklist`、`decision`（语音决策 + 思考图 + Obsidian 镜像知识库）、`scheduler`、`ch_web_api`、`ch_feishu`。
 - **🗺️ 统一 `@xyflow/react` 无限画布 + `@tiptap/*` 富文本 + `React.lazy` 双端分包**：PC 端与手机端（`/m/`）统一收敛在 `web/` 内，PC 首屏入口 JS 仅 ~188.5 KiB，手机端入口 JS 仅 ~116.0 KiB。
 - **🖥️ Tauri v2 轻壳 + Bun 单文件 Sidecar**：复用系统原生 WebView，内存占用极低；支持 **macOS（Apple Silicon & Intel）**、**Windows（零 C 盘写入绿色便携版）**、**Linux（桌面端 + 无头服务端）** 全平台分发，并具备 `:30089`/`:30189` 安全试跑无感热更新能力。
@@ -109,10 +111,10 @@ bun web/Build_Web.ts
 bun run typecheck
 bun run typecheck:checks
 bun run typecheck:web
-bun x eslint "src/**/*.ts" "src/**/*.js" "srcChecks/**/*.ts"
+bun x eslint "src/**/*.ts" "src/**/*.js" "scripts/checks/**/*.ts"
 bun run lint:web
 bun ztools/check-rules/Check_Skeleton.ts
-bun srcChecks/Check_App.ts
+bun scripts/checks/Check_App.ts
 
 # 5. 启动本地服务（默认仅监听 127.0.0.1:30086）
 bun run dev
@@ -133,25 +135,20 @@ bun scripts/Build_Shell.ts
 ## 🧩 技术架构与核心目录
 
 ```text
-jimubots/
-├── src/                        # 核心后端（54 个原生 TypeScript 模块）
-│   ├── Main.ts                 # 核心四件套 ①：Cordis 4 应用总装与优雅停机
-│   ├── Resources.ts            # 核心四件套 ②：无损配置加载、热同步与插件台账
-│   ├── Tools.ts                # 核心四件套 ③：工具注册表与关口三前置校验
-│   ├── sessions/
-│   │   ├── Sessions.ts         # 核心四件套 ④：统一会话状态机与 LRU 缓存
-│   │   └── SessionRuntime.ts   # 单循环互斥与 40 步四道关口推理主循环
-│   ├── Bus.ts                  # 强类型总线门面与 O(1) Map 边界校验
-│   ├── Serve.js / ServeCore.ts # HTTP 服务入口与信号停机
-│   ├── trace/                  # CallSiteResolver 源码定位、Tracer 与两级日志
-│   ├── types/                  # Types.ts / BusTypes.ts / SessionTypes.ts
-│   ├── utils/                  # RecordUtils / ConfigUtils / PathGuard / BoardAndRoomUtils
-│   └── plugins/                # 12 个积木插件（store / session-store / model-runner / bots / workspaces / checklist / decision / scheduler / builtin-tools / aobb / ch_web_api / ch_feishu）
-├── web/                        # PC + 手机版（web/mobile/）统一 React 19 前端（@xyflow/react + @tiptap/* + React.lazy）
-├── apps/shell/                 # Tauri v2 + Rust 零业务桌面守护壳子（托盘、Job Object、热换版）
-├── srcChecks/                  # 离线架构硬门禁（Check_App.ts）+ ProbeHarness + 5 个 TS 全量探针套件
-├── srcTools/                   # 纯可执行代码行统计工具（Count_Pure_Code.ts）
-├── scripts/                    # 单文件构建（Build_S8_Server.ts）、壳构建、老库升级、零泄露发布扫描
+XGAI/
+├── src/
+│   ├── Flow_A*.ts              # 应用启动、HTTP 和飞书
+│   ├── Flow_B*.ts              # 收件、会话、推理和按需压缩
+│   ├── Flow_C1_WorkSession.ts  # 工作子会话
+│   ├── Resources.ts            # 配置和插件清单
+│   ├── Sessions.ts             # 管理会话实例
+│   ├── Tools.ts                # 注册与执行工具
+│   ├── Bus.ts                  # 跨插件调用、事件与权限检查
+│   └── plugins/                # 渠道、模型、工具与存储等能力
+├── web/                        # 桌面和手机共用 A1 启动、B1 聊天、C1 语音
+├── apps/shell/                 # Tauri 桌面外壳
+├── scripts/                    # 构建、升级和代码统计
+│   └── checks/                 # 离线自检与回归测试
 ├── ztools/                     # 自定义 ESLint 规则插件（JM001~JM012）与核心骨架审计器
 └── docs/                       # 源码导读与架构蓝图文档
 ```

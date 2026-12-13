@@ -10,11 +10,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Database } from 'bun:sqlite';
 import type * as fastify from 'fastify';
-import * as dbUpgrade from '../scripts/Db_Upgrade.js';
-import * as mainEntry from '../src/Flow_A1_Main.ts';
-import * as harnessPrompt from '../src/plugins/bots/HarnessPrompt.ts';
-import * as httpTrace from '../src/plugins/ch_web_api/HttpCore.ts';
-import * as recordUtils from '../src/utils/RecordUtils.ts';
+import * as dbUpgrade from '../Db_Upgrade.js';
+import * as mainEntry from '../../src/Flow_A1_Main.ts';
+import * as harnessPrompt from '../../src/plugins/bots/HarnessPrompt.ts';
+import * as httpTrace from '../../src/plugins/ch_web_api/HttpCore.ts';
+import * as recordUtils from '../../src/utils/RecordUtils.ts';
 import * as h from './ProbeHarness.ts';
 
 

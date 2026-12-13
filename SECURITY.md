@@ -1,8 +1,8 @@
 # Security Policy / 安全策略
 
-JimuBots treats security as an architectural baseline rather than an afterthought. Core security controls are enforced across `src/plugins/ch_web_api/HttpCore.ts`, `src/utils/PathGuard.ts`, `src/utils/RecordUtils.ts`, and `src/plugins/ch_web_api/StaticServe.ts`, and validated by automated offline probes (`bun srcChecks/Check_App.ts`) on every release.
+JimuBots treats security as an architectural baseline rather than an afterthought. Core security controls are enforced across `src/plugins/ch_web_api/HttpCore.ts`, `src/utils/PathGuard.ts`, `src/utils/RecordUtils.ts`, and `src/plugins/ch_web_api/StaticServe.ts`, and validated by automated offline probes (`bun scripts/checks/Check_App.ts`) on every release.
 
-JimuBots 将安全性视为原生架构底线而非事后补丁。核心防线统一收敛于 `src/plugins/ch_web_api/HttpCore.ts`、`src/utils/PathGuard.ts`、`src/utils/RecordUtils.ts` 与 `src/plugins/ch_web_api/StaticServe.ts`，并在每次发布前通过自动化离线安全回归探针（`bun srcChecks/Check_App.ts`）验证。
+JimuBots 将安全性视为原生架构底线而非事后补丁。核心防线统一收敛于 `src/plugins/ch_web_api/HttpCore.ts`、`src/utils/PathGuard.ts`、`src/utils/RecordUtils.ts` 与 `src/plugins/ch_web_api/StaticServe.ts`，并在每次发布前通过自动化离线安全回归探针（`bun scripts/checks/Check_App.ts`）验证。
 
 ---
 

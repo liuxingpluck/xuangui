@@ -13,6 +13,7 @@ import jaJP from 'antd/locale/ja_JP';
 import zhCN from 'antd/locale/zh_CN';
 import zhTW from 'antd/locale/zh_TW';
 import * as react from 'react';
+import { useVoiceInput } from './Flow_C1_Voice.ts';
 import * as apiClient from './core/ApiClient.ts';
 import * as logger from './core/Logger.ts';
 import * as i18nStoreMod from './i18n/I18nStore.ts';
@@ -23,22 +24,17 @@ import * as inAppModal from './shared/InAppContentModal.tsx';
 import * as markdownBody from './shared/MarkdownBody.tsx';
 import * as pcAuthGate from './shared/PcAuthGate.tsx';
 import * as botStoreMod from './stores/BotStore.ts';
-import * as chatStoreMod from './stores/ChatStore.ts';
+import * as chatStoreMod from './Flow_B1_Chat.ts';
 import * as checklistStoreMod from './stores/ChecklistStore.ts';
 import * as uiStoreMod from './stores/UiStore.ts';
-import * as workspaceStoreMod from './stores/WorkspaceStore.ts';
+import { useAppStartup, loadInitialAppData } from './Flow_A1_Main.ts';
 import type * as types from './types/Types.ts';
 import * as deepLinkUtils from './utils/CommonUtils.ts';
 
-//==========================================================
-// 全局常量、懒加载视图与类型定义
-//==========================================================
 
+// ======================================= 全局常量、懒加载视图与类型定义 =======================================
 /** 交互式新手引导总步骤数。 */
 const GUIDE_STEP_COUNT = 4;
-
-/** 后端健康探活轮询间隔（毫秒）。 */
-const HEALTH_POLL_MS = 15_000;
 
 /** 懒加载非首屏重型业务视图，按导航切入时按需拉取独立代码块。 */
 const LazyWorkspacesView = react.lazy(async () => ({
@@ -144,87 +140,14 @@ interface IconRailNavItem {
   readonly icon: react.JSX.Element;   /** 导航图标元素 */
 }
 
-//==========================================================
-// 启动引导数据拉取与公共弹窗 Markdown 渲染委托
-//==========================================================
 
-/**
- * 鉴权通过后并行拉取服务健康摘要、模型/工具目录、机器人连续流、工作区列表与工作清单。
- * 由 AppShell 首屏引导与 PcAuthGate 登录成功回调调用。
- * @returns 初始化完成承诺。
- */
-async function loadInitialAppData(): Promise<void> {
-  // 1. 并行加载基础元数据（健康探活、模型列表、工具目录）
-  const botStore = botStoreMod.useBotStore.getState();
-  await Promise.all([
-    botStore.loadHealth({ silent: true }),
-    botStore.loadModels({ silent: true }),
-    botStore.loadTools({ silent: true }),
-  ]);
-
-
-  // 2. 按服务端能力开关决定是否并发拉取工作区与工作清单数据
-  const h = botStoreMod.useBotStore.getState().health;
-  const wsEnabled = h !== undefined && (h.enabledNavs.includes('workspace') || h.capabilities.workspace);
-  const clEnabled = h !== undefined && (h.enabledNavs.includes('checklist') || h.capabilities.checklist === true);
-  let wsPromise: Promise<string> = Promise.resolve('');
-  if (wsEnabled) wsPromise = workspaceStoreMod.useWorkspaceStore.getState().loadWorkspaces({ silent: true });
-  let clPromise: Promise<void> = Promise.resolve();
-  if (clEnabled) clPromise = checklistStoreMod.useChecklistStore.getState().loadItems({ silent: true });
-
-
-  // 3. 拉取机器人列表并在命中默认激活机器人时预热首屏对话记录
-  const activeBotId = await botStore.loadBots({ silent: true });
-  await Promise.all([wsPromise, clPromise]);
-  if (activeBotId.length > 0) {
-    await chatStoreMod.useChatStore.getState().loadBotMessages({ botId: activeBotId, silent: true });
-  }
-}
-
-/** 将浏览器采集的 Float32 PCM 线性重采样为 16kHz 供离线 VAD/SenseVoice 消费。 */
-function resampleRailPcm16k(samples: Float32Array, sourceRate: number): Float32Array {
-  if (sourceRate === 16_000 || samples.length === 0) return samples;
-  const ratio = sourceRate / 16_000;
-  const outLen = Math.max(1, Math.floor(samples.length / ratio));
-  const out = new Float32Array(outLen);
-  for (let i = 0; i < outLen; i += 1) {
-    const srcIdx = i * ratio;
-    const low = Math.floor(srcIdx);
-    const high = Math.min(low + 1, samples.length - 1);
-    const v0 = samples[low] ?? 0;
-    const v1 = samples[high] ?? 0;
-    out[i] = v0 + (v1 - v0) * (srcIdx - low);
-  }
-  return out;
-}
-
-/** 构造全局口喷离线语音 WebSocket 地址（100% 本地 /api/voice/stream，零云端 API）。 */
-function buildGlobalVoiceWsUrl(botId: string): string {
-  const customServer: unknown = Reflect.get(window, '__JIMUBOTS_SERVER__');
-  let baseOrigin = window.location.origin;
-  if (typeof customServer === 'string' && customServer.trim().startsWith('http')) {
-    baseOrigin = customServer.trim().replace(/\/+$/u, '');
-  }
-  const wsOrigin = baseOrigin.replace(/^http:/u, 'ws:').replace(/^https:/u, 'wss:');
-  const params = new URLSearchParams({ mode: 'dictate' });
-  if (botId.length > 0) params.set('botId', botId);
-  return `${wsOrigin}/api/voice/stream?${params.toString()}`;
-}
-
-/** 最左侧全局离线语音模式按钮与左下角悬浮收音 HUD（默认指向配置语音机器人或置顶首位萧何）。 */
+// ======================================= 全局语音指令 =======================================
+/** 全局语音将最终识别结果发给选中的目标机器人。 */
 function GlobalRailVoiceControl(): react.JSX.Element {
-  const { message: antdMsg } = antd.App.useApp();
   const bots = botStoreMod.useBotStore((s) => s.bots);
   const settingsSnapshot = uiStoreMod.useUiStore((s) => s.settingsSnapshot);
   const [pinnedIds, setPinnedIds] = react.useState<readonly string[]>(() => focusHelpers.readPinnedBotIds());
-  const [listening, setListening] = react.useState<boolean>(false);
-  const [connecting, setConnecting] = react.useState<boolean>(false);
   const [caption, setCaption] = react.useState<string>('');
-  const wsRef = react.useRef<WebSocket | null>(null);
-  const streamRef = react.useRef<MediaStream | null>(null);
-  const audioCtxRef = react.useRef<AudioContext | null>(null);
-  const procRef = react.useRef<ScriptProcessorNode | null>(null);
-
   react.useEffect(() => {
     const onPinChanged = (): void => setPinnedIds(focusHelpers.readPinnedBotIds());
     window.addEventListener(focusHelpers.PINNED_CHANGED_EVENT, onPinChanged);
@@ -245,91 +168,24 @@ function GlobalRailVoiceControl(): react.JSX.Element {
     }
     return bots.find((b) => b.id === 'xiaohe') ?? bots[0];
   }, [bots, pinnedIds, voiceDefaultBot]);
-  const targetBotRef = react.useRef(targetBot);
-  targetBotRef.current = targetBot;
-
-  const stopVoice = react.useCallback((): void => {
-    if (procRef.current !== null) {
-      procRef.current.disconnect(); procRef.current.onaudioprocess = null; procRef.current = null;
-    }
-    if (audioCtxRef.current !== null) { void audioCtxRef.current.close(); audioCtxRef.current = null; }
-    if (streamRef.current !== null) {
-      streamRef.current.getTracks().forEach((tr) => tr.stop()); streamRef.current = null;
-    }
-    const ws = wsRef.current;
-    wsRef.current = null;
-    if (ws !== null) {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'flush' }));
-        window.setTimeout(() => ws.close(), 160);
-      } else {
-        ws.close();
+  const { listening, connecting, start, stop } = useVoiceInput({
+    botId: targetBot?.id ?? '',
+    onText: ({ text, final }) => {
+      setCaption(final ? '已发出：' + text : text);
+      if (final && targetBot) {
+        void chatStoreMod.useChatStore.getState().sendMessage({
+          botId: targetBot.id, botName: targetBot.name, model: targetBot.model, executionMode: 'auto', text,
+        });
       }
-    }
-    setListening(false); setConnecting(false); setCaption('');
-  }, []);
-
-  react.useEffect(() => () => stopVoice(), [stopVoice]);
-
-  const startVoice = async (): Promise<void> => {
-    const curTarget = targetBotRef.current;
-    if (curTarget === undefined || listening || connecting) return;
-    if (typeof navigator.mediaDevices?.getUserMedia !== 'function') {
-      void antdMsg.warning('当前环境不支持麦克风采集'); return;
-    }
-    setConnecting(true); setCaption('连接离线语音引擎…');
-    const ws = new WebSocket(buildGlobalVoiceWsUrl(curTarget.id));
-    ws.binaryType = 'arraybuffer';
-    wsRef.current = ws;
-    ws.onmessage = (ev) => {
-      let data: Record<string, unknown>;
-      try { data = JSON.parse(String(ev.data)) as Record<string, unknown>; } catch { return; }
-      const msgType = typeof data.type === 'string' ? data.type : '';
-      if (msgType === 'ready' && data.asrAvailable !== true) {
-        void antdMsg.warning(typeof data.asrReason === 'string' ? data.asrReason : '离线语音引擎未就绪');
-        stopVoice(); return;
-      }
-      if (msgType === 'partial' && typeof data.text === 'string') { setCaption(data.text); return; }
-      if (msgType === 'final' && typeof data.text === 'string' && data.text.trim().length > 0) {
-        const spoken = data.text.trim();
-        setCaption(`已发出：${spoken}`);
-        const botNow = targetBotRef.current;
-        if (botNow !== undefined) {
-          void chatStoreMod.useChatStore.getState().sendMessage({
-            botId: botNow.id, botName: botNow.name, model: botNow.model, executionMode: 'auto', text: spoken,
-          });
-        }
-      }
-    };
-    ws.onclose = () => { if (wsRef.current === ws) stopVoice(); };
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (wsRef.current !== ws) { stream.getTracks().forEach((tr) => tr.stop()); return; }
-      streamRef.current = stream;
-      const audioCtx = new window.AudioContext();
-      audioCtxRef.current = audioCtx;
-      const src = audioCtx.createMediaStreamSource(stream);
-      const proc = audioCtx.createScriptProcessor(4096, 1, 1);
-      procRef.current = proc;
-      proc.onaudioprocess = (ae) => {
-        if (wsRef.current?.readyState !== WebSocket.OPEN) return;
-        const pcm16 = resampleRailPcm16k(ae.inputBuffer.getChannelData(0), audioCtx.sampleRate);
-        const copy = new Float32Array(pcm16.length); copy.set(pcm16);
-        wsRef.current.send(copy.buffer);
-      };
-      src.connect(proc); proc.connect(audioCtx.destination);
-      setConnecting(false); setListening(true); setCaption('离线收音中…直接开口指挥');
-    } catch {
-      stopVoice(); void antdMsg.warning('未能开启麦克风权限');
-    }
-  };
+    },
+  });
 
   const botLabel = targetBot?.name ?? '萧何';
   let tip = `开启全局离线语音模式（默认指向：${botLabel}，可在「设置 → 常规」修改）`;
   if (listening) tip = `全局语音收音中（指向：${botLabel}），点击结束`;
   const handleToggle = (): void => {
-    if (listening || connecting) stopVoice();
-    else void startVoice();
+    if (listening || connecting) stop();
+    else { setCaption(''); void start(); }
   };
 
   return (
@@ -359,7 +215,7 @@ function GlobalRailVoiceControl(): react.JSX.Element {
               uiStoreMod.useUiStore.getState().setActiveNav({ nav: 'bots' });
             }}
           >看对话</button>
-          <button type="button" className="jb-global-voice-hud__stop" onClick={stopVoice}>结束</button>
+          <button type="button" className="jb-global-voice-hud__stop" onClick={stop}>结束</button>
         </div>
       )}
     </>
@@ -378,10 +234,8 @@ function renderModalMarkdown(input: {
   return <markdownBody.MarkdownBody markdownText={input.markdownText} sessionId={input.sessionId} />;
 }
 
-//==========================================================
-// 主应用外壳与顶层根组件
-//==========================================================
 
+// ======================================= 主应用外壳与顶层根组件 =======================================
 /**
  * 主应用外壳：负责鉴权守卫、左侧竖排图标栏、移动端极简顶栏、主业务工作区与全局弹窗编排。
  * 挂载方：App 组件内部（受 ConfigProvider 与 antd.App 包裹）。
@@ -401,44 +255,7 @@ function AppShell(): react.JSX.Element {
   focusHelpers.useChatLiveAndUnread(loadBots, selectedBotId);
 
 
-  // 2. 挂载深链同步、全局 401 鉴权监听、首屏数据引导与 15 秒健康探活
-  react.useEffect(() => {
-    const applyDeepLinkNav = (): void => {
-      const link = deepLinkUtils.readDeepLinkFromSearch();
-      if (link.nav !== undefined) uiStoreMod.useUiStore.getState().setActiveNav({ nav: link.nav });
-    };
-    applyDeepLinkNav();
-    const unsubUnauth = apiClient.onUnauthorized({
-      listener: () => uiStoreMod.useUiStore.getState().setUnauthorized(),
-    });
-    void (async () => {
-      const verified = await uiStoreMod.useUiStore.getState().checkAuthAndLoadPrefs();
-      if (verified) await loadInitialAppData();
-    })();
-    const timerId = window.setInterval(() => {
-      if (uiStoreMod.useUiStore.getState().authState === 'authenticated') {
-        void botStoreMod.useBotStore.getState().loadHealth({ silent: true });
-      }
-    }, HEALTH_POLL_MS);
-    window.addEventListener('popstate', applyDeepLinkNav);
-    window.addEventListener(deepLinkUtils.DEEP_LINK_EVENT, applyDeepLinkNav);
-    return () => {
-      window.clearInterval(timerId);
-      window.removeEventListener('popstate', applyDeepLinkNav);
-      window.removeEventListener(deepLinkUtils.DEEP_LINK_EVENT, applyDeepLinkNav);
-      chatStoreMod.useChatStore.getState().disposePolls();
-      unsubUnauth();
-    };
-  }, []);
-
-
-  // 3. 未通过鉴权时直接渲染 PC 登录门禁页
-  if (ui.authState !== 'authenticated') {
-    return <pcAuthGate.PcAuthGate onAuthenticated={() => void loadInitialAppData()} />;
-  }
-
-
-  // 4. 计算健康状态提示、功能开关、当前有效导航与图标栏条目列表
+  // 2. 计算健康状态提示、功能开关、当前有效导航与图标栏条目列表
   const versionLabel = health && health.version.length > 0 ? ` V${health.version}` : '';
   const healthDotClass = online ? 'jb-status-dot jb-status-dot--ok' : 'jb-status-dot jb-status-dot--err';
   let healthText = t('health.offline');
@@ -493,7 +310,7 @@ function AppShell(): react.JSX.Element {
   const doneGuideCount = Array.isArray(ui.guideCompleted) ? ui.guideCompleted.length : 0;
 
 
-  // 5. 定义统一刷新与一级导航切换回调
+  // 3. 定义统一刷新与一级导航切换回调
   /** 合并后的唯一刷新动作：重读配置 -> 探活 -> 整页重载。 */
   const handleUnifiedRefresh = async (): Promise<void> => {
     if (refreshing) return;
@@ -526,7 +343,7 @@ function AppShell(): react.JSX.Element {
   const isSettings = currentNav === 'settings';
 
 
-  // 6. 渲染整体外壳：窄屏顶栏、左侧图标导航栏、主视图区与全局弹窗
+  // 4. 渲染整体外壳：窄屏顶栏、左侧图标导航栏、主视图区与全局弹窗
   return (
     <div className="jb-app-frame">
       <header className="jb-mobile-topbar" aria-label={t('nav.mobileTopbarAria')}>
@@ -672,6 +489,8 @@ function AppShell(): react.JSX.Element {
   );
 }
 
+
+// ======================================= 桌面入口和登录 =======================================
 /**
  * 顶层根组件：同步绑定 Ant Design 6 主题算法与消息上下文。
  * 挂载方：web/Main.tsx。
@@ -679,17 +498,32 @@ function AppShell(): react.JSX.Element {
  */
 export function App(): react.JSX.Element {
   const theme = uiStoreMod.useUiStore((s) => s.theme);
-  const initThemeFromCache = uiStoreMod.useUiStore((s) => s.initThemeFromCache);
+  const authorized = uiStoreMod.useUiStore((s) => s.authState === 'authenticated');
   const { locale } = i18nStoreMod.useI18n();
 
-  react.useEffect(() => initThemeFromCache(), [initThemeFromCache]);
+  react.useEffect(() => {
+    const applyDeepLinkNav = (): void => {
+      const link = deepLinkUtils.readDeepLinkFromSearch();
+      if (link.nav !== undefined) uiStoreMod.useUiStore.getState().setActiveNav({ nav: link.nav });
+    };
+    applyDeepLinkNav();
+    window.addEventListener('popstate', applyDeepLinkNav);
+    window.addEventListener(deepLinkUtils.DEEP_LINK_EVENT, applyDeepLinkNav);
+    return () => {
+      window.removeEventListener('popstate', applyDeepLinkNav);
+      window.removeEventListener(deepLinkUtils.DEEP_LINK_EVENT, applyDeepLinkNav);
+    };
+  }, []);
+  useAppStartup({ mobile: false });
 
   const algorithm = theme === 'light' ? antd.theme.defaultAlgorithm : antd.theme.darkAlgorithm;
+  let shell = <AppShell />;
+  if (!authorized) shell = <pcAuthGate.PcAuthGate onAuthenticated={() => void loadInitialAppData()} />;
   return (
     <antd.ConfigProvider
       theme={{ algorithm, token: uiStoreMod.ANTD_TOKENS_BY_THEME[theme] }} locale={ANTD_LOCALE_MAP[locale]}
     >
-      <antd.App><AppShell /></antd.App>
+      <antd.App>{shell}</antd.App>
     </antd.ConfigProvider>
   );
 }

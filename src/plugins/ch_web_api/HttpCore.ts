@@ -3,16 +3,16 @@
  * 1. 鉴权与脱敏：本机回环判定、HTTP Bearer 鉴权与配置对象递归脱敏；
  * 2. 公共路由守卫与参数校验：带状态码路由错误、插件在线 503 守卫、有界 Body/Query 读取；
  * 3. 两级追踪日志：静默高频只读轮询、输出顶层 `[HTTP]` 竖线入口并开启会话调用树根，及前端日志行格式化；
- * 4. 能力探测：上游 `/models` 思考档位 TTL 缓存探测 + 本机伴生微服务 800ms 并发探活。
- * 上游调用方：`ch_web_api/*Routes.ts`、`ch_web_api/Index.ts`、`builtin-tools/Index.ts`；
+ * 4. 本机伴生微服务 800ms 并发探活。
+ * 上游调用方：`ch_web_api/*Routes.ts`、`ch_web_api/Index.ts`；
  * 下游依赖：`trace/Tracer.ts`、`utils/RecordUtils.ts`。
  */
+import type { ServerResponse } from 'node:http';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Bus } from '../../Bus.ts';
 import * as tracer from '../../trace/Tracer.ts';
 import type { BusTraceEntryInput } from '../../types/BusTypes.ts';
-import type { ThinkingEffort } from '../../types/SessionTypes.ts';
-import type { ConfigSnapshot, ProviderConfig } from '../../types/Types.ts';
+import type { ConfigSnapshot } from '../../types/Types.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 
 /** 敏感配置字段匹配正则。 */
@@ -111,45 +111,8 @@ const COMPANION_TARGETS: readonly {
   },
 ];
 
-/** 探测上游 `/models` 能力接口的单次请求超时（1.2 秒）。 */
-const MODEL_PROBE_TIMEOUT_MS = 1200;
-/** 上游能力探测成功后的缓存有效期（60 秒）。 */
-const SUCCESS_CACHE_TTL_MS = 60_000;
-/** 上游能力探测失败后的短退避缓存有效期（15 秒，避免故障时请求风暴）。 */
-const FAILURE_CACHE_TTL_MS = 15_000;
 /** 并发探活本机伴生微服务的默认超时（800 毫秒）。 */
 const COMPANION_PROBE_TIMEOUT_MS = 800;
-
-/** 除 default 外的可选思考档位类型。 */
-type SelectableEffort = Exclude<ThinkingEffort, 'default'>;
-
-/** 单个模型的实时思考能力摘要。 */
-interface LiveCapability {
-  readonly reasoning: boolean;                                        /** 是否支持思考推理 */
-  readonly levels: readonly SelectableEffort[];                       /** 支持的思考档位升序清单 */
-}
-
-/** 供应商实时探测缓存项。 */
-interface CapabilityCacheEntry {
-  readonly expiresAt: number;                                         /** 过期毫秒时间戳 */
-  readonly ok: boolean;                                               /** 探测是否成功 */
-  readonly models: ReadonlyMap<string, LiveCapability>;               /** 模型名到能力的映射 */
-}
-
-/** 脱敏模型目录项结构。 */
-export interface CatalogModelItem {
-  readonly id: string;                                                /** 完整模型标识（provider/model） */
-  readonly provider: string;                                          /** 所属供应商 ID */
-  readonly model: string;                                             /** 原始模型名称 */
-  readonly api: string;                                               /** 供应商协议标识 */
-  readonly reasoningLevels: readonly string[];                        /** 支持的思考档位列表 */
-  readonly defaultReasoningLevel: string;                             /** 推荐次高默认思考档位 */
-}
-
-/** 按 `providerId::baseUrl` 缓存各供应商实时 `/models` 能力快照。 */
-const providerCapabilitiesCache = new Map<string, CapabilityCacheEntry>();
-/** 同键并发去重表：避免并发请求重复打向上游 `/models`。 */
-const pendingCapabilityProbes = new Map<string, Promise<CapabilityCacheEntry>>();
 
 //==========================================================
 //  1. 鉴权与配置递归脱敏
@@ -536,183 +499,8 @@ export function 格式化前端日志行(input: {
 }
 
 //==========================================================
-//  4. 模型能力探测与伴生程序探活
+//  4. 伴生程序探活
 //==========================================================
-
-/** 构造上游模型列表探测地址与缓存键。 */
-function buildEndpointAndKey(providerId: string, baseUrl: string): {
-  readonly cacheKey: string;                                          /** 能力缓存键 */
-  readonly endpoint: string;                                          /** /models 探测完整地址 */
-} {
-  const cleanBase = baseUrl.trim().replace(/\/+$/u, '');
-  const trimmedPath = cleanBase.replace(/(?:\/chat\/completions|\/models)$/u, '');
-  return { cacheKey: `${providerId}::${cleanBase}`, endpoint: `${trimmedPath}/models` };
-}
-
-/** 解析上游 GET /models 响应 JSON 载荷为模型能力映射表。 */
-function parseUpstreamModelsPayload(parsedJson: unknown): Map<string, LiveCapability> | undefined {
-  const root = recordUtils.toPlainObject(parsedJson);
-  if (!Array.isArray(root.data)) return undefined;
-  const modelMap = new Map<string, LiveCapability>();
-  for (const rawItem of root.data) {
-    const item = recordUtils.toPlainObject(rawItem);
-    const modelId = recordUtils.readStringField({ record: item, keys: ['id'] });
-    if (modelId.length === 0) continue;
-    if (item.reasoning === false) { modelMap.set(modelId, { reasoning: false, levels: [] }); continue; }
-    let levels = recordUtils.normalizeThinkingLevelList(item.reasoning_levels);
-    if (levels.length === 0 && Array.isArray(item.supported_reasoning_levels)) {
-      levels = recordUtils.normalizeThinkingLevelList(
-        item.supported_reasoning_levels.map((e) => recordUtils.toPlainObject(e).effort),
-      );
-    }
-    modelMap.set(modelId, { reasoning: item.reasoning === true || levels.length > 0, levels });
-  }
-  return modelMap;
-}
-
-/** 写入失败态缓存条目（15 秒 TTL）并返回空能力映射快照。 */
-function cacheProbeFailure(cacheKey: string): CapabilityCacheEntry {
-  const entry: CapabilityCacheEntry = { expiresAt: Date.now() + FAILURE_CACHE_TTL_MS, ok: false, models: new Map() };
-  providerCapabilitiesCache.set(cacheKey, entry);
-  return entry;
-}
-
-/** 探测单个 openai-completions 供应商的 /models 能力列表（60s 成功 / 15s 失败缓存 + 1.2s 超时）。 */
-async function probeProviderCapabilities(provider: ProviderConfig): Promise<CapabilityCacheEntry> {
-  const { cacheKey, endpoint } = buildEndpointAndKey(provider.id, provider.baseUrl);
-  const cached = providerCapabilitiesCache.get(cacheKey);
-  if (cached !== undefined && cached.expiresAt > Date.now()) return cached;
-  const inflight = pendingCapabilityProbes.get(cacheKey);
-  if (inflight !== undefined) return inflight;
-
-  const task = (async (): Promise<CapabilityCacheEntry> => {
-    try {
-      const parsedUrl = new URL(endpoint);
-      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') return cacheProbeFailure(cacheKey);
-      const headers: Record<string, string> = { accept: 'application/json' };
-      if (provider.apiKey.trim().length > 0) headers.authorization = `Bearer ${provider.apiKey.trim()}`;
-      const res = await fetch(endpoint, {
-        method: 'GET',
-        headers,
-        signal: AbortSignal.timeout(MODEL_PROBE_TIMEOUT_MS),
-      });
-      if (!res.ok) return cacheProbeFailure(cacheKey);
-      const rawJson: unknown = await res.json();
-      const parsedMap = parseUpstreamModelsPayload(rawJson);
-      if (parsedMap === undefined) return cacheProbeFailure(cacheKey);
-      const okEntry: CapabilityCacheEntry = {
-        expiresAt: Date.now() + SUCCESS_CACHE_TTL_MS,
-        ok: true,
-        models: parsedMap,
-      };
-      providerCapabilitiesCache.set(cacheKey, okEntry);
-      return okEntry;
-    } catch {
-      return cacheProbeFailure(cacheKey);
-    } finally {
-      pendingCapabilityProbes.delete(cacheKey);
-    }
-  })();
-  pendingCapabilityProbes.set(cacheKey, task);
-  return task;
-}
-
-/** 统一解析单个模型的能力档位（优先 liveMap，未命中回退静态 model_meta）。 */
-function resolveLevelsWithFallback(
-  config: ConfigSnapshot, providerId: string, providerApi: string, modelName: string,
-  liveMap?: ReadonlyMap<string, LiveCapability>,
-): {
-  readonly hasExplicitSpec: boolean;               /** 是否存在显式能力声明 */
-  readonly levels: SelectableEffort[];             /** 可选思考档位 */
-  readonly defaultLevel: SelectableEffort | '';    /** 默认次高思考档位 */
-} {
-  if (providerApi === 'external-relay') return { hasExplicitSpec: true, levels: [], defaultLevel: '' };
-  if (liveMap !== undefined) {
-    const liveEntry = liveMap.get(modelName);
-    if (liveEntry !== undefined) {
-      const levels = [...liveEntry.levels];
-      return { hasExplicitSpec: true, levels, defaultLevel: recordUtils.computeSecondHighestThinkingLevel({ levels }) };
-    }
-  }
-  const rawProviders = recordUtils.toPlainObject(config.raw.providers);
-  const rawMeta = recordUtils.toPlainObject(recordUtils.toPlainObject(rawProviders[providerId]).model_meta);
-  const rawEntry = recordUtils.toPlainObject(rawMeta[modelName]);
-  if (!Array.isArray(rawEntry.thinking)) return { hasExplicitSpec: false, levels: [], defaultLevel: '' };
-  const levels = recordUtils.normalizeThinkingLevelList(rawEntry.thinking);
-  return { hasExplicitSpec: true, levels, defaultLevel: recordUtils.computeSecondHighestThinkingLevel({ levels }) };
-}
-
-/**
- * 并发探测全部 `openai-completions` 供应商并构建脱敏模型目录（附带实时/静态思考档位与次高默认档）。
- * 调用方：`ApiRoutes.ts` 的 `GET /api/models` 路由。
- */
-export async function buildSanitizedModelCatalog(input: {
-  readonly config: ConfigSnapshot;                                    /** 全局配置快照 */
-}): Promise<CatalogModelItem[]> {
-  // 1. 并发探测配置了模型的 openai-completions 供应商能力并按供应商 ID 建表
-  const providers = Object.values(input.config.providers);
-  const targets = providers.filter(
-    (p) => p.api === 'openai-completions' && p.baseUrl.trim().length > 0 && p.models.some((m) => m.trim().length > 0),
-  );
-  const probeEntries = await Promise.all(targets.map(probeProviderCapabilities));
-  const liveByProvider = new Map<string, ReadonlyMap<string, LiveCapability>>();
-  targets.forEach((p, idx) => {
-    const entry = probeEntries[idx];
-    if (entry !== undefined) liveByProvider.set(p.id, entry.models);
-  });
-
-
-  // 2. 去重汇总全量模型目录并叠加实时探测或静态 model_meta 思考能力
-  const models: CatalogModelItem[] = [];
-  const seen = new Set<string>();
-  for (const provider of providers) {
-    const liveMap = liveByProvider.get(provider.id);
-    for (const modelName of provider.models.map((m) => m.trim()).filter((m) => m.length > 0)) {
-      const fullId = `${provider.id}/${modelName}`;
-      if (seen.has(fullId)) continue;
-      seen.add(fullId);
-      const cap = resolveLevelsWithFallback(input.config, provider.id, provider.api, modelName, liveMap);
-      models.push({
-        id: fullId, provider: provider.id, model: modelName, api: provider.api,
-        reasoningLevels: cap.levels, defaultReasoningLevel: cap.defaultLevel,
-      });
-    }
-  }
-  return models;
-}
-
-/** 同步检查目标模型的缓存能力或静态 model_meta（区分「未命中」与「显式无思考能力」）。 */
-export function inspectCachedModelThinking(input: {
-  readonly config: ConfigSnapshot;                                    /** 全局配置快照 */
-  readonly fullModel: string;                                         /** 完整模型标识（provider/model） */
-}): { readonly hasExplicitSpec: boolean; readonly defaultReasoningLevel: SelectableEffort | '' } {
-  const empty = { hasExplicitSpec: false, defaultReasoningLevel: '' as const };
-  if (!recordUtils.isPlainObject(input) || typeof input.fullModel !== 'string') return empty;
-  const slashIndex = input.fullModel.indexOf('/');
-  if (slashIndex <= 0 || slashIndex >= input.fullModel.length - 1) return empty;
-
-  const providerId = input.fullModel.slice(0, slashIndex).trim();
-  const modelName = input.fullModel.slice(slashIndex + 1).trim();
-  const provider = input.config.providers[providerId];
-  let liveMap: ReadonlyMap<string, LiveCapability> | undefined;
-  if (provider !== undefined && provider.api === 'openai-completions' && provider.baseUrl.trim().length > 0) {
-    const { cacheKey } = buildEndpointAndKey(provider.id, provider.baseUrl);
-    const cached = providerCapabilitiesCache.get(cacheKey);
-    if (cached !== undefined && cached.ok && cached.expiresAt > Date.now()) liveMap = cached.models;
-  }
-  const { hasExplicitSpec, defaultLevel } = resolveLevelsWithFallback(
-    input.config, providerId, provider?.api ?? '', modelName, liveMap,
-  );
-  return { hasExplicitSpec, defaultReasoningLevel: defaultLevel };
-}
-
-/** 轻量同步解析目标模型的默认次高思考档位（优先缓存实时能力，未命中回退静态 model_meta）。 */
-export function resolveCachedDefaultThinkingLevel(input: {
-  readonly config: ConfigSnapshot;                                    /** 全局配置快照 */
-  readonly fullModel: string;                                         /** 完整模型标识 */
-}): SelectableEffort | '' {
-  return inspectCachedModelThinking(input).defaultReasoningLevel;
-}
 
 /** 并发探活本机所有已知伴生程序并返回标准响应载荷（用于 GET /api/programs）。 */
 export async function probeCompanionPrograms(input: {
@@ -759,4 +547,52 @@ export async function probeCompanionPrograms(input: {
     };
   }));
   return { ok: true, count: programs.length, programs };
+}
+
+
+// ======================================= 网页事件推送与停机清理 =======================================
+/** 三种 SSE 流共享鉴权和连接管理，每个路由独立维护订阅者。建议英文：registerEventStream */
+export function 注册事件流({ app, bus, path, initial }: {
+  app: FastifyInstance;                      /** 所属 HTTP 服务 */
+  bus: Bus;                                  /** 读取鉴权配置 */
+  path: string;                              /** 订阅地址 */
+  initial: () => Record<string, unknown>;    /** 建连时下发的事件和数据 */
+}) {
+  const clients = new Set<ServerResponse>();
+  app.get(path, (req, reply) => {
+    assertSessionRequestAuthorized({ bus, req });
+    const events = initial();
+    const res = reply.raw;
+    reply.hijack();
+    if (res.writableEnded || res.destroyed || req.raw.destroyed) return;
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive', 'X-Accel-Buffering': 'no',
+    });
+    clients.add(res);
+    res.once('close', () => clients.delete(res));
+    res.once('error', () => clients.delete(res));
+    for (const [event, payload] of Object.entries(events)) {
+      res.write('event: ' + event + '\ndata: ' + JSON.stringify(payload) + '\n\n');
+    }
+  });
+
+
+  // Fastify 等待所有响应结束后才进入 onClose，长连接必须在此之前结束。
+  app.addHook('preClose', async () => {
+    for (const res of clients) {
+      try { res.end(); } catch { res.destroy(); }
+    }
+    clients.clear();
+  });
+
+
+  return ({ event, payload }: { event: string; payload: unknown }): void => {
+    if (!clients.size) return;
+    const frame = 'event: ' + event + '\ndata: ' + JSON.stringify(payload) + '\n\n';
+    for (const res of clients) {
+      if (res.writableEnded || res.destroyed) { clients.delete(res); continue; }
+      try { res.write(frame); } catch { clients.delete(res); res.destroy(); }
+    }
+  };
 }

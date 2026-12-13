@@ -231,7 +231,7 @@ export function computeHitFingerprint(input: { readonly ruleId: string; readonly
 /** 判断相对路径是否属于测试或自检目录。 */
 export function isTestRelativePath(rawRelPath: string): boolean {
   const norm = rawRelPath.replaceAll('\\', '/').replace(/^\.\//u, '');
-  return norm.startsWith('tests/') || norm.startsWith('srcChecks/') || norm.startsWith('web/tests/') || /\.(?:test|spec)\.[jt]sx?$/u.test(norm);
+  return norm.startsWith('tests/') || norm.startsWith('scripts/checks/') || norm.startsWith('web/tests/') || /\.(?:test|spec)\.[jt]sx?$/u.test(norm);
 }
 
 /** 判定相对路径是否命中干净发布排除规则。 */

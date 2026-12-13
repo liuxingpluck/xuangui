@@ -22,7 +22,8 @@
   "include": [
     "src/**/*.ts",
     "src/**/*.js",
-    "scripts/Run_Message.ts"
+    "scripts/Run_Message.ts",
+    "scripts/Count_Pure_Code.ts"
   ],
   "exclude": [
     "node_modules",

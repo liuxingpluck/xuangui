@@ -6,7 +6,6 @@
  * 4. 核心导出：`registerWorkspaceAndBoardRoutes`。
  * 上游调用方：`ch_web_api/Index.ts`；下游依赖：`HttpCore.ts`、`trace/Tracer.ts`、`utils/BoardAndRoomUtils.ts`。
  */
-import type * as http from 'node:http';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Bus } from '../../Bus.ts';
 import * as tracer from '../../trace/Tracer.ts';
@@ -465,53 +464,17 @@ export function registerWorkspaceAndBoardRoutes(deps: {
 
 
   // 3. 注册聚焦画布 SSE 推送与卡片交互路由（/api/focus/*）
-  const sseClients = new Set<http.ServerResponse>();
-  const broadcastFocusSse = (eventName: string, payload: unknown): void => {
-    if (sseClients.size === 0) return;
-    const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
-    for (const res of [...sseClients]) {
-      if (res.writableEnded || res.destroyed) { sseClients.delete(res); continue; }
-      try { res.write(frame); } catch { sseClients.delete(res); }
-    }
-  };
+  const broadcast = httpCore.注册事件流({
+    app, bus, path: '/api/focus/events', initial: () => ({ ready: { ok: true } }),
+  });
   const unsubscribe = focusBoardUtils.subscribeFocusChanges((payload) => {
-    broadcastFocusSse('focus_changed', payload);
+    broadcast({ event: 'focus_changed', payload });
   });
   const unsubscribeViewport = focusBoardUtils.subscribeFocusViewport((payload) => {
-    broadcastFocusSse('focus_viewport', payload);
+    broadcast({ event: 'focus_viewport', payload });
   });
-  app.addHook('onClose', async () => {
-    unsubscribe();
-    unsubscribeViewport();
-    for (const res of [...sseClients]) {
-      try { res.end(); } catch { /* 忽略停机关闭异常 */ }
-    }
-    sseClients.clear();
-  });
+  app.addHook('onClose', async () => { unsubscribe(); unsubscribeViewport(); });
 
-  app.get('/api/focus/events', (req, reply) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
-    const rawRes = reply.raw;
-    reply.hijack();
-    if (rawRes.writableEnded || rawRes.destroyed || req.raw.destroyed) return;
-    rawRes.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-    });
-    try { rawRes.write(`event: ready\ndata: ${JSON.stringify({ ok: true })}\n\n`); } catch { return; }
-    const cleanup = () => {
-      sseClients.delete(rawRes);
-      req.raw.removeListener('close', cleanup);
-      rawRes.removeListener('close', cleanup);
-      rawRes.removeListener('error', cleanup);
-    };
-    sseClients.add(rawRes);
-    req.raw.once('close', cleanup);
-    rawRes.once('close', cleanup);
-    rawRes.once('error', cleanup);
-  });
 
   app.get('/api/focus/:botId', async (req) => {
     httpCore.assertSessionRequestAuthorized({ bus, req });

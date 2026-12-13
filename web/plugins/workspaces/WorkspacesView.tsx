@@ -9,7 +9,7 @@ import { Drawer } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'react';
 import { usePaneResize } from '../../shared/PaneResizeHook.ts';
 import { SessionLogDrawer } from '../../shared/SessionLogDrawer.tsx';
-import { switchActiveBot, useChatStore } from '../../stores/ChatStore.ts';
+import { switchActiveBot, useChatStore } from '../../Flow_B1_Chat.ts';
 import { useMapStore } from '../../stores/MapStore.ts';
 import { useSessionLogStore } from '../../stores/SessionLogStore.ts';
 import { useUiStore } from '../../stores/UiStore.ts';

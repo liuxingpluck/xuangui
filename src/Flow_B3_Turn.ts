@@ -6,6 +6,7 @@ import * as recordUtils from './utils/RecordUtils.ts';
 import * as context from './Flow_B4_Summary.ts';
 
 
+// ======================================= 推理循环 =======================================
 /** 主流程只在这里决定继续推理、调用工具、结束或停止。每次重试都占用一步。 */
 export async function runTurn({ session, signal, decisions }: {
   session: Session;                           /** 当前会话 */
@@ -17,8 +18,9 @@ export async function runTurn({ session, signal, decisions }: {
   /** 审查意见只进下一步请求，不伪装成用户消息，不留在排队区。 */
   let 重试提示: string | undefined;
 
+
   for (let step = 0; step < limit; step++) {
-    // m: 接收本步开始前的真实消息，组装请求副本。
+    // ======================================= 接收排队消息，组装请求副本 =======================================
     if (signal.aborted || session.row.state !== 'running') {
       return;
     }
@@ -36,6 +38,7 @@ export async function runTurn({ session, signal, decisions }: {
     };
 
 
+    // ======================================= 插件审查 =======================================
     // m: 插件组装人设、记忆和权限，也可以直接给出答案或要求停止。
     await bus.Emit({
       from: 'sessions', event: 'session/before-model', mode: 'serial', payload: request,
@@ -47,7 +50,7 @@ export async function runTurn({ session, signal, decisions }: {
     重试提示 = undefined;
 
 
-    // m: 长上下文压缩（如有需要）。已由插件给出答案时不调用摘要模型。
+    // ======================================= 长上下文压缩（如有需要） =======================================
     if (request.answer === undefined) {
       const summary = await context.按需压缩上下文({ bus, request });
       if (summary) {
@@ -63,6 +66,7 @@ export async function runTurn({ session, signal, decisions }: {
     });
 
 
+    // ======================================= 调用模型和审查答案 =======================================
     // m: 首个响应的模型服务给出答案，后置插件可以改写或申请重试。
     await bus.Emit({
       from: 'sessions', event: 'session/call-model', mode: 'first', payload: request,
@@ -84,6 +88,7 @@ export async function runTurn({ session, signal, decisions }: {
     }
 
 
+    // ======================================= 重试、使用工具或结束 =======================================
     // m: 重试优先于工具，丢弃被驳回的候选回答，避免执行其中的副作用。
     if (审查结果.retry !== undefined) {
       decisions.push('插件驳回候选，下一步重试');
@@ -109,11 +114,13 @@ export async function runTurn({ session, signal, decisions }: {
     return;
   }
 
+
   session.row.reply = '停止：达到最大循环步数上限';
   session.changeState('stopped');
 }
 
 
+// ======================================= 停止判断 =======================================
 /** 每个异步关口都先尊重外部中止，避免覆盖已经生效的停止原因。 建议英文：halted */
 function 检查是否停止(request: types.ChatRequest): boolean {
   if (request.signal.aborted || request.session.row.state !== 'running') {
@@ -127,6 +134,7 @@ function 检查是否停止(request: types.ChatRequest): boolean {
 }
 
 
+// ======================================= 依次执行工具 =======================================
 /** 串行执行工具。中途停止也为剩余调用补齐结果，保证上游消息协议成对。 建议英文：executeTools */
 async function 执行本步工具({ session, signal, calls, decisions }: {
   session: Session;                           /** 当前会话 */
@@ -182,8 +190,10 @@ async function 执行本步工具({ session, signal, calls, decisions }: {
 }
 
 
+// ======================================= 步数上限 =======================================
 /** 默认单场会话防死循环安全步数上限（可通过 `meta.maxSteps` 在 `1..40` 内调低）。 */
 const DEFAULT_MAX_LOOP_STEPS = 40;
+
 
 /** 解析单场会话允许的最大推理步数上限（钳位在 1..DEFAULT_MAX_LOOP_STEPS 闭区间）。 建议英文：resolveSessionMaxSteps */
 function 读取推理步数上限(session: SessionInstance): number {

@@ -22,7 +22,7 @@ import {
 } from '../../shared/knowledge-graph/KnowledgeMasteryWidgets.tsx';
 import { usePaneResize } from '../../shared/PaneResizeHook.ts';
 import * as botStoreMod from '../../stores/BotStore.ts';
-import * as chatStoreMod from '../../stores/ChatStore.ts';
+import * as chatStoreMod from '../../Flow_B1_Chat.ts';
 import * as mapStoreMod from '../../stores/MapStore.ts';
 import * as uiStoreMod from '../../stores/UiStore.ts';
 import type * as mapTypes from '../../types/DomainTypes.ts';

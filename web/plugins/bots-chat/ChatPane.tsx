@@ -13,7 +13,7 @@ import type * as apiClient from '../../core/ApiClient.ts';
 import * as i18nStore from '../../i18n/I18nStore.ts';
 import * as chatComposerAttachments from '../../shared/ChatComposerAttachments.tsx';
 import * as botStoreMod from '../../stores/BotStore.ts';
-import * as chatStoreMod from '../../stores/ChatStore.ts';
+import * as chatStoreMod from '../../Flow_B1_Chat.ts';
 import * as mapStoreMod from '../../stores/MapStore.ts';
 import * as workspaceJumpHelper from '../../stores/WorkspaceStore.ts';
 import type * as mapTypes from '../../types/DomainTypes.ts';

@@ -35,6 +35,7 @@ interface 记录位置 {
   readonly reason: string;                    /** 调用原因 */
 }
 
+
 /** 一个应用一个实例。会话编号只决定日志写到哪里，插件怎么执行由 Bus 决定。 */
 export class Tracer {
   readonly logDirPath: string;
@@ -43,6 +44,7 @@ export class Tracer {
   private readonly context = new asyncHooks.AsyncLocalStorage<日志上下文>();
   private spanSeq = 0;
   private warned = false;
+
 
   /** 初始化当前实例。 */
   constructor(private readonly options: busTypes.BusOptions = {}) {
@@ -54,6 +56,8 @@ export class Tracer {
     if (this.logDirPath) this.尝试记录(() => fs.mkdirSync(this.logDirPath, { recursive: true }));
   }
 
+
+  // ======================================= 日志异常隔离与开关 =======================================
   /** 只包围日志计算和写入。任何业务调用必须在此回调之外执行。建议英文：tryLog */
   尝试记录<T>(fn: () => T): T | undefined {
     try {
@@ -65,21 +69,26 @@ export class Tracer {
     }
   }
 
+
   /** 日志开关不参与派发。 */
   IsActive(): boolean {
     return this.options.enableLog !== false && !this.context.getStore()?.silent;
   }
 
+
+  // ======================================= 异步日志归属 =======================================
   /** 例如父会话 A 等待 B，B 内的异步调用记到 B，返回后自动恢复 A。 */
   RunWithScope<T>({ scopeId, fn }: busTypes.BusScopeRunParams<T>): T {
     if (!scopeId || !this.IsActive() || scopeId === this.context.getStore()?.sessionId) return fn();
     return this.context.run({ ...this.context.getStore(), sessionId: scopeId }, fn);
   }
 
+
   /** 仅让当前异步链跳过日志。 */
   RunSilent<T>(fn: () => T): T {
     return this.context.run({ silent: true }, fn);
   }
+
 
   /** 记录入站请求作为调用树根。 */
   RunTraceEntry<T>({ entry, fn }: busTypes.BusTraceEntryRunParams<T>): T {
@@ -88,6 +97,7 @@ export class Tracer {
     const rootEntry = { spanId, time: traceCodec.formatClockMs(), entry, flushedSessions: new Set<string>() };
     return this.context.run({ span: { depth: 0, spanId, rootEntry } }, fn);
   }
+
 
   /** 在进入插件之前保存调用位置，异步结束时仍能找到原父节点。建议英文：startSpan */
   创建追踪节点() {
@@ -99,23 +109,28 @@ export class Tracer {
     };
   }
 
+
   /** 子调用继承当前会话编号。 */
   RunInSpan<T>({ span, scopeId, fn }: { span: busTypes.BusSpanContext; scopeId?: string; fn: () => T }): T {
     const current = this.context.getStore();
     return this.context.run({ sessionId: scopeId || current?.sessionId, span }, fn);
   }
 
+
   /** 查找日志所属会话。 */
   ResolveScope(query: Omit<busTypes.BusTraceScopeQuery, 'activeScopeId'>): string {
     return this.sessions.resolveScopeId({ activeScopeId: this.context.getStore()?.sessionId ?? '', ...query });
   }
 
+
+  // ======================================= 输出与回调 =======================================
   /** 记录渠道提供的文本。 */
   EmitCustomLine({ scopeId, line }: busTypes.BusCustomLineParams): void {
     if (!this.IsActive()) return;
     const id = scopeId || this.context.getStore()?.sessionId || '';
     this.尝试记录(() => this.writeRecord({ kind: 'CUSTOM', scopeId: id, line }));
   }
+
 
   /** 写入日志，隔离观察回调异常。 */
   WriteDirectLine({ line, targetFile }: busTypes.BusDirectLineParams): void {
@@ -128,6 +143,8 @@ export class Tracer {
     if (!this.sessions.writeRecord(record)) this.WriteDirectLine({ line: record.line, targetFile: this.logFilePath });
   }
 
+
+  // ======================================= 插件调用和事件记录 =======================================
   /** 记录插件装配结果。 */
   RecordMount(info: 记录位置 & { module: string; startMs: number; error?: string }): void {
     if (!this.IsActive()) return;
@@ -137,6 +154,7 @@ export class Tracer {
       this.WriteDirectLine({ line, targetFile: this.logFilePath });
     });
   }
+
 
   /** 方法返回后补全新建会话的归属。 */
   RecordCall(p: 记录位置 & 节点 & {
@@ -162,6 +180,7 @@ export class Tracer {
     });
   }
 
+
   /** 记录只读访问。 */
   RecordRead(p: 记录位置 & { from: string; plugin: string; key: string; value: unknown }): void {
     this.尝试记录(() => {
@@ -171,6 +190,7 @@ export class Tracer {
         scopeId: this.context.getStore()?.sessionId ?? '', summary: '值 -> ' + valSummary });
     });
   }
+
 
   /** 记录事件与派发方式。 */
   RecordEmit(p: 记录位置 & 节点 & { from: string; event: BusEventName; mode: EventDispatchMode; payload: unknown }): void {
@@ -183,6 +203,7 @@ export class Tracer {
       this.writeRecord({ ...p, kind: 'EMIT', member: p.event, scopeId, line, summary });
     });
   }
+
 
   /** 记录响应者、耗时和错误。 */
   RecordHandle(p: 记录位置 & 节点 & {

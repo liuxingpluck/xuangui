@@ -1,5 +1,5 @@
 /**
- * 积木 AI 原生局域网开放目录 API（`ShareRoutes.ts`）全链路离线回归探针（`srcChecks/ShareRoutesProbes.ts`）：
+ * 积木 AI 原生局域网开放目录 API（`ShareRoutes.ts`）全链路离线回归探针（`scripts/checks/ShareRoutesProbes.ts`）：
  * 1. 验证 `GET/PUT /api/settings/shares` 原子落盘 `config.yaml` 与热重载持久化；
  * 2. 验证私网局域网免令牌直连、公网未鉴权 401、关闭免令牌后 Bearer 鉴权切换与零宿主机路径泄漏；
  * 3. 验证 `/api/shares/:id/{list,stat,read,search,write,mkdir,delete}`、Range 206 流式读取、PUT 流式上传、
@@ -10,8 +10,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type * as fastify from 'fastify';
-import * as mainEntry from '../src/Flow_A1_Main.ts';
-import * as recordUtils from '../src/utils/RecordUtils.ts';
+import * as mainEntry from '../../src/Flow_A1_Main.ts';
+import * as recordUtils from '../../src/utils/RecordUtils.ts';
 import * as h from './ProbeHarness.ts';
 
 //==========================================================

@@ -9,9 +9,10 @@
     "bun": ">=1.3.14"
   },
   "scripts": {
-    "check": "bun srcChecks/Check_App.ts && bun test srcChecks/SessionFlow.test.ts",
+    "count": "bun scripts/Count_Pure_Code.ts",
+    "check": "bun scripts/checks/Check_App.ts && bun test scripts/checks/SessionFlow.test.ts",
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json",
-    "typecheck:checks": "node node_modules/typescript/bin/tsc --noEmit -p srcChecks/tsconfig.json",
+    "typecheck:checks": "node node_modules/typescript/bin/tsc --noEmit -p scripts/checks/tsconfig.json",
     "typecheck:web": "node node_modules/typescript/bin/tsc --noEmit -p web/tsconfig.web.json",
     "typecheck:mobile": "node node_modules/typescript/bin/tsc --noEmit -p web/tsconfig.web.json",
     "lint:web": "node node_modules/eslint/bin/eslint.js --no-error-on-unmatched-pattern -c web/eslint.config.mjs \"web/**/*.ts\" \"web/**/*.tsx\"",

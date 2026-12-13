@@ -5,9 +5,9 @@
 - 所有自定义编码与架构硬规则均已落盘为标准 **ESLint 10 + typescript-eslint 8** 插件（`ztools/eslint-plugin-jimubots/` + `eslint.config.mjs` + `web/eslint.config.mjs`）。
 - **强制动作**：每次新增或修改代码后，必须运行全部门禁且 **0 errors** 方可提交：
   - `bun run typecheck`、`bun run typecheck:checks`、`bun run typecheck:web`
-  - `bun x eslint "src/**/*.ts" "src/**/*.js" "srcChecks/**/*.ts"` 与 `bun run lint:web`
+  - `bun x eslint "src/**/*.ts" "src/**/*.js" "scripts/checks/**/*.ts"` 与 `bun run lint:web`
   - `bun ztools/check-rules/Check_Skeleton.ts`（四件套纯代码 ≤ 600 行）
-  - `bun srcChecks/Check_App.ts`（全仓静态扫描 + 25 项离线端到端回归探针）
+  - `bun scripts/checks/Check_App.ts`（全仓静态扫描 + 25 项离线端到端回归探针）
 
 ## 2. 架构、独立性与锁定技术栈铁律
 1. **必用 `Cordis 4` + `Bus` 显式总线**：核心服务与 12 个内置插件一律基于 `cordis@4.0.0-rc.12`；所有跨插件调用、属性读取与事件派发必须经 `src/Bus.ts`（`Mount` / `CallFn` / `ReadVal` / `Emit` / `On` 等首字母大写公开方法），受 O(1) `Map` 清单白名单与精确 `src/` 相对 `file:line` 追踪保护（`src/trace/CallSiteResolver.ts` + 编译期 `__loc` 插件）。

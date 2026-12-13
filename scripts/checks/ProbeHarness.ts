@@ -1,5 +1,5 @@
 /**
- * 积木 AI 离线自检探针共享底座（`srcChecks/ProbeHarness.ts`）：
+ * 积木 AI 离线自检探针共享底座（`scripts/checks/ProbeHarness.ts`）：
  * 1. 统一封装临时目录托管、隔离 `createApp` 启动/停机回收、Fastify `inject` JSON 请求与本地临时 HTTP 桩服务；
  * 2. 提供通用断言（`check` / `mkOk` / `assertNoHostPathLeak`）、总线简写（`busCall` / `busRead`）与确定性模型钩子（`onModel` / `onReply`）；
  * 3. 核心导出：`DEMO_PROV`、`DEFAULT_PROBE_YAML`、`LEGACY_SESSIONS_DDL`、`withTempDir`、`withProbeApp`、
@@ -11,13 +11,13 @@ import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type * as fastify from 'fastify';
-import type { JimuApp } from '../src/Bus.ts';
-import * as mainEntry from '../src/Flow_A1_Main.ts';
+import type { JimuApp } from '../../src/Bus.ts';
+import * as mainEntry from '../../src/Flow_A1_Main.ts';
 import type {
   BusServiceMap, ChatRequest, CreateAppOptions, ServiceFnKey, ServiceMethod,
   ServiceKey, ServiceValKey, SessionInstance, ToolCall, ToolOutcome, WebApiMountConfig,
-} from '../src/types/Types.ts';
-import * as recordUtils from '../src/utils/RecordUtils.ts';
+} from '../../src/types/Types.ts';
+import * as recordUtils from '../../src/utils/RecordUtils.ts';
 
 //==========================================================
 //  1. 共享配置模板、老库建表夹具与类型契约

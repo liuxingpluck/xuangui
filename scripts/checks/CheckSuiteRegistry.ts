@@ -1,29 +1,29 @@
 /**
- * 积木 AI 自检门禁插件清单注册表与运行时探针总调度器（`srcChecks/CheckSuiteRegistry.ts`）：
+ * 积木 AI 自检门禁插件清单注册表与运行时探针总调度器（`scripts/checks/CheckSuiteRegistry.ts`）：
  * 1. 集中登记全仓 16 个服务/插件的 `ModuleManifest` 与按文件声明的 `fileEmits` 对账映射；
  * 2. 维护禁止裸访问的服务键表（`BARE_SERVICE_NAMES`）与默认必装核心插件清单（`EXPECTED_CORE_MANIFEST_NAMES`）；
  * 3. 核心导出：`buildStaticCheckCatalog`、`runAllProbeSuites`（串联全部 5 大探针套件 26 项全链路离线回归）。
- * 上游调用方：`srcChecks/Check_App.ts`；下游依赖：全仓插件入口与 5 个 `*Probes.ts` 套件。
+ * 上游调用方：`scripts/checks/Check_App.ts`；下游依赖：全仓插件入口与 5 个 `*Probes.ts` 套件。
  */
 import type * as fastify from 'fastify';
-import * as mainEntry from '../src/Flow_A1_Main.ts';
-import * as botsPlugin from '../src/plugins/bots/Index.ts';
-import * as builtinToolsPlugin from '../src/plugins/builtin-tools/Index.ts';
-import * as externalFlows from '../src/plugins/ExternalFlows.ts';
-import * as feishuPlugin from '../src/plugins/ch_feishu/Index.ts';
-import * as webApiPlugin from '../src/plugins/ch_web_api/Index.ts';
-import * as checklistPlugin from '../src/plugins/checklist/Index.ts';
-import * as decisionPlugin from '../src/plugins/decision/Index.ts';
-import * as modelRunnerPlugin from '../src/plugins/model-runner/Index.ts';
-import * as modelTreePlugin from '../src/plugins/model-tree/Index.ts';
-import * as schedulerPlugin from '../src/plugins/scheduler/Index.ts';
-import * as sessionStorePlugin from '../src/plugins/session-store/Index.ts';
-import * as storePlugin from '../src/plugins/store/Index.ts';
-import * as workspacesPlugin from '../src/plugins/workspaces/Index.ts';
-import * as resourcesPlugin from '../src/Resources.ts';
-import * as sessionsPlugin from '../src/Sessions.ts';
-import * as toolsPlugin from '../src/Tools.ts';
-import type { ModuleManifest } from '../src/types/Types.ts';
+import * as mainEntry from '../../src/Flow_A1_Main.ts';
+import * as botsPlugin from '../../src/plugins/bots/Index.ts';
+import * as builtinToolsPlugin from '../../src/plugins/builtin-tools/Index.ts';
+import * as externalFlows from '../../src/plugins/ExternalFlows.ts';
+import * as feishuPlugin from '../../src/plugins/ch_feishu/Index.ts';
+import * as webApiPlugin from '../../src/plugins/ch_web_api/Index.ts';
+import * as checklistPlugin from '../../src/plugins/checklist/Index.ts';
+import * as decisionPlugin from '../../src/plugins/decision/Index.ts';
+import * as modelRunnerPlugin from '../../src/plugins/model-runner/Index.ts';
+import * as modelTreePlugin from '../../src/plugins/model-tree/Index.ts';
+import * as schedulerPlugin from '../../src/plugins/scheduler/Index.ts';
+import * as sessionStorePlugin from '../../src/plugins/session-store/Index.ts';
+import * as storePlugin from '../../src/plugins/store/Index.ts';
+import * as workspacesPlugin from '../../src/plugins/workspaces/Index.ts';
+import * as resourcesPlugin from '../../src/Resources.ts';
+import * as sessionsPlugin from '../../src/Sessions.ts';
+import * as toolsPlugin from '../../src/Tools.ts';
+import type { ModuleManifest } from '../../src/types/Types.ts';
 import * as coreProbes from './CoreRuntimeProbes.ts';
 import * as feishuAuditProbes from './FeishuAndAuditProbes.ts';
 import * as shareRoutesProbes from './ShareRoutesProbes.ts';

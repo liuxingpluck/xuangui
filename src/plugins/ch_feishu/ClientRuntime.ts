@@ -6,7 +6,7 @@
  * 4. 核心导出：`parseFeishuConfig`、`maskAppId`、`sanitizeSecretText`、`maskFeishuConfig`、`createSafeSdkLogger`、
  *    `buildWsClientOptions`、`FeishuClientRuntime`、`parseMessageContent`、`parseInboundEvent`、
  *    `resolveInboundContent`、`splitReplyChunks`、`sendReply`。
- * 上游调用方：`ch_feishu/Index.ts`、`srcChecks/FeishuAndAuditProbes.ts`；
+ * 上游调用方：`ch_feishu/Index.ts`、`scripts/checks/FeishuAndAuditProbes.ts`；
  * 下游依赖：`@larksuiteoapi/node-sdk`、`trace/Tracer.ts`、`utils/RecordUtils.ts`。
  */
 import * as fs from 'node:fs';

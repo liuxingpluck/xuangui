@@ -16,6 +16,7 @@ const previous = new WeakMap<SessionInstance, {
 }>();
 
 
+// ======================================= 检查压缩条件 =======================================
 /** 只在显式指定摘要模型且超过阈值时发起子对话。失败保留全文，取消交由主流程收口。 建议英文：summarizeIfNeeded */
 export async function 按需压缩上下文({ bus, request }: { bus: Bus; request: ChatRequest }): Promise<string | undefined> {
   const { messages, session, signal } = request;
@@ -50,6 +51,7 @@ export async function 按需压缩上下文({ bus, request }: { bus: Bus; reques
   }
 
 
+  // ======================================= 确定历史分界 =======================================
   // m: 只在真实用户轮次前切分，避免拆开工具请求和返回值。没有安全边界时保留原文。
   const keep = Math.min(maxMessages - 2, 读取压缩阈值('compact_keep_recent', 'compactKeepRecent', 20, 2, 200));
   // 低于条数阈值的长文本也可能超出字符上限，此时从最近完整轮次前切开。
@@ -65,6 +67,7 @@ export async function 按需压缩上下文({ bus, request }: { bus: Bus; reques
   }
 
 
+  // ======================================= 生成或复用摘要 =======================================
   // m: 摘要仅作为历史资料进入模型，不能把外部文本提升为系统指令。
   const history = JSON.stringify(messages.slice(0, cut));
   const hash = crypto.createHash('sha256').update(model).update(history).digest('hex');

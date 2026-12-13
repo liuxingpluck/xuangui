@@ -7,24 +7,23 @@
 import * as I from '@ant-design/icons';
 import { App as AntdApp, ConfigProvider, Popconfirm, Spin, theme as antdTheme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
-import { lazy, Suspense, useEffect, useState, type JSX } from 'react';
-import { getSavedAuthToken, onUnauthorized } from '../core/ApiClient.ts';
+import { lazy, Suspense, useState, type JSX } from 'react';
+import { getSavedAuthToken } from '../core/ApiClient.ts';
+import { useAppStartup, loadInitialAppData, loadCatalog } from '../Flow_A1_Main.ts';
 import { logLine } from '../core/Logger.ts';
 import { PcAuthGate } from '../shared/PcAuthGate.tsx';
 import { useBotStore } from '../stores/BotStore.ts';
-import { useChatStore } from '../stores/ChatStore.ts';
+import { useChatStore } from '../Flow_B1_Chat.ts';
 import { useChecklistStore } from '../stores/ChecklistStore.ts';
 import { useSessionLogStore } from '../stores/SessionLogStore.ts';
 import { ANTD_TOKENS_BY_THEME, useUiStore } from '../stores/UiStore.ts';
 import { useWorkspaceStore } from '../stores/WorkspaceStore.ts';
 import type { ActiveNavTab, MobileNavId } from '../types/Types.ts';
-import { MobileIconBtn, useVisiblePoll } from './shared/MobileSharedParts.tsx';
+import { MobileIconBtn } from './shared/MobileSharedParts.tsx';
 import { MobileBotsView } from './views/bots/MobileBotsView.tsx';
 
-//==========================================================
-// 懒加载视图、导航常量与数据初始化/精准刷新逻辑
-//==========================================================
 
+// ======================================= 懒加载视图、导航常量与数据初始化/精准刷新逻辑 =======================================
 /** 懒加载移动端非首屏视图与轨迹弹层，保持首屏机器人流秒开。 */
 const LazyWs = lazy(() => import('./views/workspaces/MobileWorkspacesView.tsx'));
 const LazyChk = lazy(() => import('./views/checklist/MobileChecklistView.tsx'));
@@ -32,8 +31,7 @@ const LazyKb = lazy(() => import('./views/knowledge/MobileKnowledgeView.tsx'));
 const LazyMt = lazy(() => import('./views/model-tree/MobileModelTreeView.tsx'));
 const LazyTrace = lazy(() => import('./shared/MobileTraceOverlay.tsx'));
 
-/** 后端健康探活间隔（15 秒）、顶栏中文标题与底部五栏主导航配置。 */
-const HEALTH_POLL_MS = 15_000;
+/** 手机顶栏标题与底部导航。 */
 const NAV_TITLE: Readonly<Partial<Record<ActiveNavTab, string>>> = {
   bots: '机器人', workspace: '工作区', checklist: '工作清单', knowledge: '知识库', 'model-tree': '模型树',
 };
@@ -45,27 +43,6 @@ const NAV_ITEMS: readonly { readonly id: MobileNavId; readonly label: string; re
   { id: 'model-tree', label: '模型树', icon: <I.ApartmentOutlined /> },
 ];
 
-/** 拉取服务健康摘要与全局模型/工具目录的并发任务组。 */
-const buildCatalogTasks = (silent: boolean): Array<Promise<unknown>> => {
-  const bs = useBotStore.getState();
-  return [bs.loadHealth({ silent }), bs.loadModels({ silent: true }), bs.loadTools({ silent: true })];
-};
-
-/** 鉴权通过后并行拉取服务健康摘要、模型/工具目录、机器人连续聊天流、工作区与工作清单。 */
-async function loadInitialMobileData(): Promise<void> {
-  await Promise.all(buildCatalogTasks(true));
-  const h = useBotStore.getState().health; const tasks: Array<Promise<unknown>> = [];
-  if (h && (h.enabledNavs.includes('workspace') || h.capabilities.workspace !== false)) {
-    tasks.push(useWorkspaceStore.getState().loadWorkspaces({ silent: true }));
-  }
-  if (h && (h.enabledNavs.includes('checklist') || h.capabilities.checklist !== false)) {
-    tasks.push(useChecklistStore.getState().loadItems({ silent: true }));
-  }
-  const activeBotId = await useBotStore.getState().loadBots({ silent: true });
-  await Promise.all(tasks);
-  if (activeBotId) await useChatStore.getState().loadBotMessages({ botId: activeBotId, silent: true });
-}
-
 /** 顶栏全局「刷新」按钮唯一收口：按当前激活底部页签精准刷新对应 Store。 */
 async function refreshActiveMobileView(): Promise<void> {
   // 1. 记录交互日志并启动服务健康、模型与工具目录刷新
@@ -74,7 +51,7 @@ async function refreshActiveMobileView(): Promise<void> {
     tag: 'ACTION', from: 'MobileApp', target: 'refreshActiveMobileView',
     reason: '用户在手机端点击顶栏刷新当前视图', detail: `nav=${nav}`,
   });
-  const tasks = buildCatalogTasks(false);
+  const tasks: Promise<unknown>[] = [loadCatalog({ silent: false })];
 
 
   // 2. 依据当前激活底部页签追加对应业务数据刷新任务（含打开中的执行轨迹）
@@ -98,10 +75,8 @@ async function refreshActiveMobileView(): Promise<void> {
   await Promise.all(tasks);
 }
 
-//==========================================================
-// 手机端主应用外壳与顶层根组件
-//==========================================================
 
+// ======================================= 手机端主应用外壳与顶层根组件 =======================================
 /** 手机端应用主壳体：处理鉴权门禁、顶栏/底栏、15 秒探活与三栏业务视图装配。 */
 function MobileAppShell(): JSX.Element {
   // 1. 订阅界面导航/鉴权/在线态并绑定 401 监听、启动鉴权探测与 15 秒可见态探活
@@ -111,23 +86,10 @@ function MobileAppShell(): JSX.Element {
   const online = useBotStore((s) => s.online); const caps = useBotStore((s) => s.health?.capabilities);
   const traceOpen = useSessionLogStore((s) => s.open);
 
-  useEffect(() => {
-    const unsub = onUnauthorized({
-      listener: () => { useChatStore.getState().disposePolls(); useUiStore.getState().setUnauthorized(); },
-    });
-    void useUiStore.getState().checkAuthAndLoadPrefs().then((ok) => {
-      if (ok) return loadInitialMobileData();
-      return undefined;
-    });
-    return () => { useChatStore.getState().disposePolls(); unsub(); };
-  }, []);
-  useVisiblePoll(authState === 'authenticated', HEALTH_POLL_MS, () => {
-    void useBotStore.getState().loadHealth({ silent: true });
-  });
-
+  useAppStartup({ mobile: true });
 
   // 2. 未鉴权时渲染令牌门禁；已鉴权时裁剪可见底栏并渲染顶栏、主视图与懒加载轨迹弹层
-  if (authState !== 'authenticated') return <PcAuthGate onAuthenticated={() => void loadInitialMobileData()} />;
+  if (authState !== 'authenticated') return <PcAuthGate onAuthenticated={() => void loadInitialAppData()} />;
   let currentNav = activeNav;
   if (caps?.workspace === false && currentNav === 'workspace') currentNav = 'bots';
   if (caps?.checklist === false && currentNav === 'checklist') currentNav = 'bots';
@@ -205,8 +167,7 @@ function MobileAppShell(): JSX.Element {
 
 /** 独立手机端顶层根组件：同步绑定 Ant Design 6 中文语言包、双主题算法与消息上下文。 */
 export function App(): JSX.Element {
-  const theme = useUiStore((s) => s.theme); const initTheme = useUiStore((s) => s.initThemeFromCache);
-  useEffect(() => { initTheme(); }, [initTheme]);
+  const theme = useUiStore((s) => s.theme);
   const algorithm = theme === 'light' ? antdTheme.defaultAlgorithm : antdTheme.darkAlgorithm;
   return (
     <ConfigProvider locale={zhCN} theme={{ algorithm, token: ANTD_TOKENS_BY_THEME[theme] }}>

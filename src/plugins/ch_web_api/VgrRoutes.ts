@@ -4,7 +4,7 @@
  * 2. 安全隔离：独立 `assertVgrAuthorized` 校验 `vgr.api_key` 或 `server.token`，彻底剥离 `runtime`/`pid`/`rssMb` 与宿主机路径；
  * 3. 只读 SQLite 查询支持 `/vgr/api/docs` 与 `/vgr/api/graph`，库缺失或未初始化时返回空数组不报错；
  * 4. 核心导出：`assertVgrAuthorized`、`registerVgrRoutes`。
- * 上游调用方：`ch_web_api/Index.ts`、`srcChecks/WebVgrAndExtProbes.ts`；
+ * 上游调用方：`ch_web_api/Index.ts`、`scripts/checks/WebVgrAndExtProbes.ts`；
  * 下游依赖：`HttpCore.ts`、`vgr-page.html`、`bun:sqlite`、`utils/RecordUtils.ts`。
  */
 import * as fs from 'node:fs';
@@ -326,33 +326,37 @@ function buildTemporalRelationBody(rawBody: unknown, requireNewObj: boolean): Re
   if (!recordUtils.isPlainObject(rawBody)) {
     throw httpCore.createRouteError({ statusCode: 400, message: '请求体必须为 JSON 对象' });
   }
-  const subj = httpCore.readOptionalBodyString({ body: rawBody, keys: ['subj', 'subject'], label: 'subj', trimNonEmpty: true, maxLength: 256 });
-  const pred = httpCore.readOptionalBodyString({ body: rawBody, keys: ['pred', 'predicate'], label: 'pred', trimNonEmpty: true, maxLength: 256 });
+  const field = { body: rawBody, trimNonEmpty: true, maxLength: 256 };
+  const subj = httpCore.readOptionalBodyString({ ...field, keys: ['subj', 'subject'], label: 'subj' });
+  const pred = httpCore.readOptionalBodyString({ ...field, keys: ['pred', 'predicate'], label: 'pred' });
   if (subj === undefined || pred === undefined) {
     throw httpCore.createRouteError({ statusCode: 400, message: '参数 subj 与 pred 均不能为空' });
   }
-  let space = httpCore.readOptionalBodyString({ body: rawBody, keys: ['space'], label: 'space', trimNonEmpty: true, maxLength: 256 });
+  let space = httpCore.readOptionalBodyString({ ...field, keys: ['space'], label: 'space' });
   if (space === undefined) {
-    const scope = httpCore.readOptionalBodyString({ body: rawBody, keys: ['scope'], label: 'scope', trimNonEmpty: true, maxLength: 32 }) ?? 'history';
-    const customer = httpCore.readOptionalBodyString({ body: rawBody, keys: ['customer'], label: 'customer', trimNonEmpty: true, maxLength: 256 }) ?? '';
-    const bot = httpCore.readOptionalBodyString({ body: rawBody, keys: ['bot'], label: 'bot', trimNonEmpty: true, maxLength: 128 }) ?? '';
-    space = scope === 'knowledge' ? `k:${bot}` : (customer.length > 0 ? `h:${customer}` : '');
+    const scope = httpCore.readOptionalBodyString({ ...field, keys: ['scope'], label: 'scope', maxLength: 32 });
+    const customer = httpCore.readOptionalBodyString({ ...field, keys: ['customer'], label: 'customer' }) ?? '';
+    const bot = httpCore.readOptionalBodyString({ ...field, keys: ['bot'], label: 'bot', maxLength: 128 }) ?? '';
+    space = customer.length > 0 ? 'h:' + customer : '';
+    if (scope === 'knowledge') space = 'k:' + bot;
   }
   if (space.length === 0) throw httpCore.createRouteError({ statusCode: 400, message: '必须提供 space 或 customer/scope' });
 
   const out: Record<string, unknown> = { space, subj, pred };
   if (requireNewObj) {
-    const newObj = httpCore.readOptionalBodyString({ body: rawBody, keys: ['newObj', 'new_obj', 'object'], label: 'newObj', trimNonEmpty: true, maxLength: 256 });
+    const newObj = httpCore.readOptionalBodyString({
+      ...field, keys: ['newObj', 'new_obj', 'object'], label: 'newObj',
+    });
     if (newObj === undefined) throw httpCore.createRouteError({ statusCode: 400, message: '参数 newObj 不能为空' });
     out.newObj = newObj;
-    const oldObj = httpCore.readOptionalBodyString({ body: rawBody, keys: ['oldObj', 'old_obj'], label: 'oldObj', trimNonEmpty: true, maxLength: 256 });
+    const oldObj = httpCore.readOptionalBodyString({ ...field, keys: ['oldObj', 'old_obj'], label: 'oldObj' });
     if (oldObj !== undefined) out.oldObj = oldObj;
     const at = vgrMemorySync.parseAsOfMs(rawBody.at);
     if (at !== undefined) out.at = at;
     const rawDocId = rawBody.docId ?? rawBody.doc_id;
     if (typeof rawDocId === 'number' && Number.isInteger(rawDocId) && rawDocId > 0) out.docId = rawDocId;
   } else {
-    const obj = httpCore.readOptionalBodyString({ body: rawBody, keys: ['obj', 'object'], label: 'obj', trimNonEmpty: true, maxLength: 256 });
+    const obj = httpCore.readOptionalBodyString({ ...field, keys: ['obj', 'object'], label: 'obj' });
     if (obj !== undefined) out.obj = obj;
     const endedAt = vgrMemorySync.parseAsOfMs(rawBody.endedAt ?? rawBody.ended_at);
     if (endedAt !== undefined) out.endedAt = endedAt;
@@ -467,7 +471,8 @@ function queryVgrGraph(dbPath: string, space: string, limit: number, includeExpi
     const relWhere = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
     const entWhere = space.length > 0 ? 'WHERE space = ?' : '';
     const temporalCols = hasTemporal ? ', pred, valid_from, valid_to, superseded_by' : '';
-    const relSql = `SELECT id, space, text, subj, obj${temporalCols} FROM relations ${relWhere} ORDER BY id DESC LIMIT ?`;
+    const relSql = `SELECT id, space, text, subj, obj${temporalCols}`
+      + ` FROM relations ${relWhere} ORDER BY id DESC LIMIT ?`;
     const entSql = `SELECT id, space, name FROM entities ${entWhere} ORDER BY id DESC`;
     const relRows = runReadonlyQuery(db, relSql, [...spaceParams, limit]);
     const entRows = runReadonlyQuery(db, entSql, spaceParams);
@@ -494,10 +499,12 @@ function queryVgrGraph(dbPath: string, space: string, limit: number, includeExpi
       };
       if (hasTemporal) {
         const pred = colText(row, 'pred');
-        if (pred.length > 0) edge.pred = pred;
-        edge.validFrom = colNum(row, 'valid_from');
-        if (row.valid_to !== null && row.valid_to !== undefined) edge.validTo = colNum(row, 'valid_to');
-        if (row.superseded_by !== null && row.superseded_by !== undefined) edge.supersededBy = colNum(row, 'superseded_by');
+        Object.assign(edge, {
+          pred: pred || undefined,
+          validFrom: colNum(row, 'valid_from'),
+          validTo: row.valid_to == null ? undefined : colNum(row, 'valid_to'),
+          supersededBy: row.superseded_by == null ? undefined : colNum(row, 'superseded_by'),
+        });
       }
       edges.push(edge);
       degreeMap.set(source, (degreeMap.get(source) ?? 0) + 1);
@@ -629,11 +636,13 @@ export function registerVgrRoutes(deps: {
     return { ...upstream, ok: true };
   }));
   app.post('/vgr/api/relations/supersede', guard(async (req, gw) => {
-    const upstream = await callVgrUpstream(gw, 'POST', '/relations/supersede', buildTemporalRelationBody(req.body, true));
+    const body = buildTemporalRelationBody(req.body, true);
+    const upstream = await callVgrUpstream(gw, 'POST', '/relations/supersede', body);
     return { ...upstream, ok: true };
   }));
   app.post('/vgr/api/relations/invalidate', guard(async (req, gw) => {
-    const upstream = await callVgrUpstream(gw, 'POST', '/relations/invalidate', buildTemporalRelationBody(req.body, false));
+    const body = buildTemporalRelationBody(req.body, false);
+    const upstream = await callVgrUpstream(gw, 'POST', '/relations/invalidate', body);
     return { ...upstream, ok: true };
   }));
   app.get('/vgr/api/docs', guard(async (req) => {
@@ -652,7 +661,8 @@ export function registerVgrRoutes(deps: {
     const rawLimit = httpCore.readScalarQueryString({ query: q, key: 'limit', maxLength: 16 });
     const limit = resolveBoundedPosInt(rawLimit, 'limit', 120, MAX_GRAPH_LIMIT);
     const space = (httpCore.readScalarQueryString({ query: q, key: 'space', maxLength: 256 }) ?? '').trim();
-    const rawExpired = (httpCore.readScalarQueryString({ query: q, key: 'includeExpired', maxLength: 16 }) ?? '').trim().toLowerCase();
+    const expired = httpCore.readScalarQueryString({ query: q, key: 'includeExpired', maxLength: 16 });
+    const rawExpired = expired?.trim().toLowerCase();
     const includeExpired = rawExpired === 'true' || rawExpired === '1';
     const res = queryVgrGraph(resolveVgrDbPath(bus), space, limit, includeExpired);
     return { ok: true, spaces: res.spaces, nodes: res.nodes, edges: res.edges };

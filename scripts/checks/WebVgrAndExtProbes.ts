@@ -13,17 +13,17 @@ import * as zlib from 'node:zlib';
 import * as sqlite from 'bun:sqlite';
 import * as fastifyPkg from 'fastify';
 import type * as fastify from 'fastify';
-import * as browserAdapter from '../extensions/aobb/Index.ts';
-import * as mainEntry from '../src/Flow_A1_Main.ts';
-import * as harnessPrompt from '../src/plugins/bots/HarnessPrompt.ts';
-import * as httpTrace from '../src/plugins/ch_web_api/HttpCore.ts';
-import * as staticServe from '../src/plugins/ch_web_api/StaticServe.ts';
-import * as serveEntry from '../src/Serve.js';
-import * as callSiteResolver from '../src/trace/CallSiteResolver.ts';
-import type { ThinkingEffort } from '../src/types/Types.ts';
-import * as agyQuotaProbe from '../src/utils/AgyQuotaProbe.ts';
-import * as configParser from '../src/utils/ConfigUtils.ts';
-import * as docTextUtils from '../src/utils/DocTextUtils.ts';
+import * as browserAdapter from '../../extensions/aobb/Index.ts';
+import * as mainEntry from '../../src/Flow_A1_Main.ts';
+import * as harnessPrompt from '../../src/plugins/bots/HarnessPrompt.ts';
+import * as httpTrace from '../../src/plugins/ch_web_api/HttpCore.ts';
+import * as staticServe from '../../src/plugins/ch_web_api/StaticServe.ts';
+import * as serveEntry from '../../src/Serve.js';
+import * as callSiteResolver from '../../src/trace/CallSiteResolver.ts';
+import type { ThinkingEffort } from '../../src/types/Types.ts';
+import * as agyQuotaProbe from '../../src/utils/AgyQuotaProbe.ts';
+import * as configParser from '../../src/utils/ConfigUtils.ts';
+import * as docTextUtils from '../../src/utils/DocTextUtils.ts';
 import * as coreProbes from './CoreRuntimeProbes.ts';
 import * as h from './ProbeHarness.ts';
 
@@ -32,7 +32,7 @@ import * as h from './ProbeHarness.ts';
 //==========================================================
 
 /** 仓库根目录绝对路径（用于 dev.source_dir 探针与零路径泄漏核对）。 */
-const REPO_ROOT = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '..');
+const REPO_ROOT = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '../..');
 /** 业务源码 `src/` 目录绝对路径。 */
 const SRC_ROOT = path.join(REPO_ROOT, 'src');
 /** 站内附件编号 `att_YYYYMMDD_<12位hex>` 校验正则。 */

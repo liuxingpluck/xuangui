@@ -1,5 +1,5 @@
 /**
- * 积木 AI 架构与边界自检门禁总入口（纯 Bun 运行时直跑：`bun srcChecks/Check_App.ts`）：
+ * 积木 AI 架构与边界自检门禁总入口（纯 Bun 运行时直跑：`bun scripts/checks/Check_App.ts`）：
  * 1. 静态门禁：扫描 `src/` 全部 `.ts`/`.js` 零假桩词、全仓 `ModuleManifest` 合法性、目录隔离与禁裸 `ctx.*` 拦截；
  * 2. 总线对账：核验 `bus.CallFn` / `bus.ReadVal` / `bus.Emit` 仅访问已声明成员/事件且遵守首字母大写命名规范；
  * 3. 运行时校验：实测 20 位 ID、Bus 越权拦截、`first` 短路、按天日志落盘，并驱动 `CheckSuiteRegistry` 全量探针；
@@ -11,14 +11,14 @@ import * as path from 'node:path';
 import * as url from 'node:url';
 import * as cordis from 'cordis';
 import type * as fastify from 'fastify';
-import * as busService from '../src/Bus.ts';
-import type * as webApiPlugin from '../src/plugins/ch_web_api/Index.ts';
-import * as modelRunnerPlugin from '../src/plugins/model-runner/Index.ts';
-import * as resourcesPlugin from '../src/Resources.ts';
-import * as tracing from '../src/trace/Tracer.ts';
-import * as sessionsPlugin from '../src/Sessions.ts';
-import * as toolsPlugin from '../src/Tools.ts';
-import type { EventDispatchMode, ModuleManifest, SessionMessage } from '../src/types/Types.ts';
+import * as busService from '../../src/Bus.ts';
+import type * as webApiPlugin from '../../src/plugins/ch_web_api/Index.ts';
+import * as modelRunnerPlugin from '../../src/plugins/model-runner/Index.ts';
+import * as resourcesPlugin from '../../src/Resources.ts';
+import * as tracing from '../../src/trace/Tracer.ts';
+import * as sessionsPlugin from '../../src/Sessions.ts';
+import * as toolsPlugin from '../../src/Tools.ts';
+import type { EventDispatchMode, ModuleManifest, SessionMessage } from '../../src/types/Types.ts';
 import * as checkSuiteRegistry from './CheckSuiteRegistry.ts';
 import * as h from './ProbeHarness.ts';
 
@@ -33,7 +33,7 @@ const VALID_DISPATCH_MODES = new Set<EventDispatchMode>(['serial', 'first', 'emi
 const VALID_EXPORT_KINDS = new Set<string>(['method', 'readonly']);
 
 /** 动态定位应用源码根目录绝对路径。 */
-const APP_DIR = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '..', 'src');
+const APP_DIR = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '../..', 'src');
 
 /** 允许直接使用底层 ctx 原语的基础设施文件白名单。 */
 const RAW_CTX_EXEMPT_FILES = new Set<string>([
@@ -160,7 +160,7 @@ function runStaticScans(
       errors.push('[会话推进越界] ' + relPath + ' 只能反馈给 Flow_B3_Turn');
     }
     if (/\b(?:from\s+|import\s*\(\s*)['"](?:[^'"]*\/)?(?:srcChecks|checks)\//u.test(cleanText)) {
-      errors.push(`[目录隔离违例] 运行期源码 ${relPath} 禁止导入离线探针目录 srcChecks/`);
+      errors.push(`[目录隔离违例] 运行期源码 ${relPath} 禁止导入离线探针目录 scripts/checks/`);
     }
     cleanText.split(/\r?\n/u).forEach((lineText, idx) => {
       const ln = String(idx + 1);

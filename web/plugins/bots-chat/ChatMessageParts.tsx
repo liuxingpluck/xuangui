@@ -9,7 +9,7 @@ import * as antd from 'antd';
 import * as react from 'react';
 import * as apiClient from '../../core/ApiClient.ts';
 import * as chatTurnCards from '../../shared/ChatTurnCards.tsx';
-import type * as chatStoreMod from '../../stores/ChatStore.ts';
+import type * as chatStoreMod from '../../Flow_B1_Chat.ts';
 import type * as types from '../../types/Types.ts';
 import * as commonUtils from '../../utils/CommonUtils.ts';
 import * as domainUtils from '../../utils/DomainUtils.ts';

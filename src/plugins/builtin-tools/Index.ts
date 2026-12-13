@@ -4,7 +4,7 @@
  * 2. 涵盖工作区文件读写删搜、受控 CLI 命令执行、`create_work_session` 工作子会话派生、记忆陪伴、飞书发送与聚焦画布；
  * 3. 核心导出：`构造内建工具清单`、`BuiltinTools`（向 Web 路由暴露工具清单与 CLI 审核卡片查询/裁决接口）。
  * 上游调用方：`src/Flow_A1_Main.ts`（插件装配）、`src/plugins/ch_web_api/`（工具审核路由）；
- * 下游依赖：`CompanionOps.ts`、`FileAndCmdOps.ts`、`ch_web_api/HttpCore.ts`、`utils/RecordUtils.ts`。
+ * 下游依赖：`CompanionOps.ts`、`FileAndCmdOps.ts`、`utils/RecordUtils.ts`。
  */
 import * as cordis from 'cordis';
 import type { Bus } from '../../Bus.ts';

@@ -6,6 +6,7 @@
  *    Bus 原语入参拆分在 `src/types/BusTypes.ts`；
  * 3. 上游引用方：被 `src/Bus.ts`、三大骨架服务（`Resources` / `Tools` / `Sessions`）及全部内置插件共享。
  */
+import type { FeishuSdkFactory } from '../plugins/ch_feishu/ClientRuntime.ts';
 import type * as cordis from 'cordis';
 import type * as bunDrizzle from 'drizzle-orm/bun-sqlite';
 import type * as sqliteCore from 'drizzle-orm/sqlite-core';
@@ -382,7 +383,7 @@ export interface SessionStoreApi {
   updateSessionMapMeta(input: UpdateSessionMapMetaInput): Promise<UpdateSessionMapMetaResult>;            /** 地图元信息 */
   findActiveCustomerSession(query: FindCustomerSessionQuery): Promise<string | undefined>;                /** 查找客户会话 */
   deleteSession(input: DeleteSessionInput): Promise<DeleteSessionResult>;                                 /** 物理删除会话 */
-  deleteBotMessage(input: DeleteBotMessageInput): Promise<DeleteBotMessageResult>;                        /** 物理删除单条聊天 */
+  deleteBotMessage(input: DeleteBotMessageInput): Promise<DeleteBotMessageResult>;                        /** 删除单条聊天 */
 }
 
 /** Resources 对外暴露的服务接口（与 manifest.exports 严格一致）。 */
@@ -478,27 +479,27 @@ export type ModelTreeNodeKind = 'tree' | 'model';
 
 /** 单个模型树节点持久化记录结构。 */
 export interface ModelTreeNodeRecord {
-  readonly id: string;                       /** 节点唯一编号 */
-  readonly treeId: string;                   /** 所属顶层树 ID（顶层树自身为空串） */
-  readonly parentId: string;                 /** 直接父节点 ID（顶层树自身为空串） */
-  readonly nodeKind: ModelTreeNodeKind;      /** 节点类别（tree / model） */
-  readonly title: string;                    /** 节点标题 */
-  readonly causalRole: ModelTreeCausalRole;  /** 因果语义角色 */
-  readonly truthState: ModelTreeTruthState;  /** 证真/掌握状态 */
-  readonly content: string;                  /** Markdown 因果推导与存量案例正文 */
-  readonly collapsed: boolean;               /** 画布子树是否折叠 */
-  readonly sortOrder: number;                /** 同级排序权重 */
-  readonly createdAt: number;                /** 创建毫秒时间戳 */
-  readonly updatedAt: number;                /** 更新毫秒时间戳 */
+  readonly id: string;                         /** 节点唯一编号 */
+  readonly treeId: string;                     /** 所属顶层树 ID（顶层树自身为空串） */
+  readonly parentId: string;                   /** 直接父节点 ID（顶层树自身为空串） */
+  readonly nodeKind: ModelTreeNodeKind;        /** 节点类别（tree / model） */
+  readonly title: string;                      /** 节点标题 */
+  readonly causalRole: ModelTreeCausalRole;    /** 因果语义角色 */
+  readonly truthState: ModelTreeTruthState;    /** 证真/掌握状态 */
+  readonly content: string;                    /** Markdown 因果推导与存量案例正文 */
+  readonly collapsed: boolean;                 /** 画布子树是否折叠 */
+  readonly sortOrder: number;                  /** 同级排序权重 */
+  readonly createdAt: number;                  /** 创建毫秒时间戳 */
+  readonly updatedAt: number;                  /** 更新毫秒时间戳 */
 }
 
 /** 模型树中转台碎片/经典句子记录结构。 */
 export interface ModelTreeTransferClip {
-  readonly id: string;         /** 碎片唯一编号 */
-  readonly treeId: string;     /** 所属顶层树 ID */
-  readonly text: string;       /** 原文金句或碎片内容 */
-  readonly concept: string;    /** 概念标记短词 */
-  readonly createdAt: number;  /** 创建毫秒时间戳 */
+  readonly id: string;           /** 碎片唯一编号 */
+  readonly treeId: string;       /** 所属顶层树 ID */
+  readonly text: string;         /** 原文金句或碎片内容 */
+  readonly concept: string;      /** 概念标记短词 */
+  readonly createdAt: number;    /** 创建毫秒时间戳 */
 }
 
 /** 查询模型树快照可选过滤入参。 */
@@ -508,9 +509,9 @@ export interface ModelTreeSnapshotQuery {
 
 /** 模型树全量或单树快照返回载荷。 */
 export interface ModelTreeSnapshotResult {
-  readonly trees: readonly ModelTreeNodeRecord[];     /** 全部顶层树列表 */
-  readonly nodes: readonly ModelTreeNodeRecord[];     /** 模型节点列表 */
-  readonly clips: readonly ModelTreeTransferClip[];   /** 中转台碎片列表 */
+  readonly trees: readonly ModelTreeNodeRecord[];      /** 全部顶层树列表 */
+  readonly nodes: readonly ModelTreeNodeRecord[];      /** 模型节点列表 */
+  readonly clips: readonly ModelTreeTransferClip[];    /** 中转台碎片列表 */
   readonly stats: {
     readonly treeCount: number;                       /** 顶层树总数 */
     readonly modelCount: number;                      /** 模型节点总数 */
@@ -522,16 +523,16 @@ export interface ModelTreeSnapshotResult {
 
 /** 新建或局部更新模型树节点单对象入参。 */
 export interface ModelTreeUpsertInput {
-  readonly id?: string;                      /** 传入则更新已有节点，省略则新建 */
-  readonly treeId?: string;                  /** 新建模型节点时所属顶层树 ID */
-  readonly parentId?: string;                /** 可选父节点 ID */
-  readonly nodeKind?: ModelTreeNodeKind;     /** 可选节点类别（tree / model） */
-  readonly title?: string;                   /** 可选标题 */
-  readonly causalRole?: ModelTreeCausalRole; /** 可选因果角色 */
-  readonly truthState?: ModelTreeTruthState; /** 可选证真状态 */
-  readonly content?: string;                 /** 可选正文 */
-  readonly collapsed?: boolean;              /** 可选折叠状态 */
-  readonly sortOrder?: number;               /** 可选同级排序号 */
+  readonly id?: string;                         /** 传入则更新已有节点，省略则新建 */
+  readonly treeId?: string;                     /** 新建模型节点时所属顶层树 ID */
+  readonly parentId?: string;                   /** 可选父节点 ID */
+  readonly nodeKind?: ModelTreeNodeKind;        /** 可选节点类别（tree / model） */
+  readonly title?: string;                      /** 可选标题 */
+  readonly causalRole?: ModelTreeCausalRole;    /** 可选因果角色 */
+  readonly truthState?: ModelTreeTruthState;    /** 可选证真状态 */
+  readonly content?: string;                    /** 可选正文 */
+  readonly collapsed?: boolean;                 /** 可选折叠状态 */
+  readonly sortOrder?: number;                  /** 可选同级排序号 */
 }
 
 /** 删除模型树节点结果。 */
@@ -542,24 +543,24 @@ export interface ModelTreeDeleteResult {
 
 /** 新增中转台碎片入参。 */
 export interface ModelTreeAddClipInput {
-  readonly treeId: string;     /** 所属顶层树 ID */
-  readonly text: string;       /** 经典句子或碎片正文 */
-  readonly concept?: string;   /** 可选概念标记 */
+  readonly treeId: string;      /** 所属顶层树 ID */
+  readonly text: string;        /** 经典句子或碎片正文 */
+  readonly concept?: string;    /** 可选概念标记 */
 }
 
 /** 将中转台碎片提炼升格为模型节点入参。 */
 export interface ModelTreePromoteClipInput {
-  readonly clipId: string;                   /** 中转台碎片 ID */
-  readonly parentId: string;                 /** 挂载的目标父节点 ID */
-  readonly title?: string;                   /** 可选提炼后的节点短标题 */
-  readonly causalRole?: ModelTreeCausalRole; /** 可选因果角色（默认 cause_pos） */
+  readonly clipId: string;                      /** 中转台碎片 ID */
+  readonly parentId: string;                    /** 挂载的目标父节点 ID */
+  readonly title?: string;                      /** 可选提炼后的节点短标题 */
+  readonly causalRole?: ModelTreeCausalRole;    /** 可选因果角色（默认 cause_pos） */
 }
 
 /** 从现有知识库只读导入生成一棵模型树入参。 */
 export interface ModelTreeImportKbInput {
-  readonly parentKbId?: string; /** 可选指定知识库根节点 ID（省略导入顶层概览） */
-  readonly treeTitle?: string;  /** 可选新模型树名称 */
-  readonly maxNodes?: number;   /** 可选最大导入节点上限（默认 40） */
+  readonly parentKbId?: string;    /** 可选指定知识库根节点 ID（省略导入顶层概览） */
+  readonly treeTitle?: string;     /** 可选新模型树名称 */
+  readonly maxNodes?: number;      /** 可选最大导入节点上限（默认 40） */
 }
 
 /** 模型树独立插件对外暴露的服务接口（与 manifest.exports 严格一致）。 */
@@ -571,28 +572,28 @@ export interface ModelTreeApi {
   deleteClip(input: { readonly id: string }): { readonly deleted: boolean };            /** 删除中转台碎片 */
   promoteClipToNode(input: ModelTreePromoteClipInput): ModelTreeNodeRecord;             /** 将中转碎片一键提炼为模型子因 */
   importFromKnowledgeBase(input?: ModelTreeImportKbInput): {
-    readonly tree: ModelTreeNodeRecord;
-    readonly importedCount: number;
+    readonly tree: ModelTreeNodeRecord;    /** 导入生成的模型树 */
+    readonly importedCount: number;        /** 导入条数 */
   };                                                                                    /** 只读从现有知识库复制导入模型树 */
 }
 
 /** 总线强类型服务键名到服务接口的映射表。 */
 export interface BusServiceMap {
-  readonly resources: ResourcesApi;          /** 资源骨架服务 */
-  readonly tools: ToolsApi;                  /** 工具骨架服务 */
-  readonly sessions: SessionsApi;            /** 会话骨架服务 */
-  readonly builtinTools: BuiltinToolsApi;    /** 内建文件与工作子会话工具插件服务 */
-  readonly store: StoreApi;                  /** Drizzle + bun:sqlite 存储底座服务 */
-  readonly sessionStore: SessionStoreApi;    /** 会话消息自动落盘服务 */
-  readonly model: ModelRunnerApi;            /** 模型运行服务 */
-  readonly bots: BotsApi;                    /** 机器人提示词与连发合并服务 */
-  readonly decision: DecisionApi;            /** 实时语音与地图神经生长决策服务 */
-  readonly workspaces: WorkspacesApi;        /** 多工作区登记、文件清单与树形会话服务 */
-  readonly checklist: ChecklistApi;          /** 极简工作清单任务与记录块持久化服务 */
-  readonly scheduler: SchedulerApi;          /** 极简后台定时扫描与自动任务触发服务 */
-  readonly modelTree: ModelTreeApi;          /** 独立可插拔模型树因果认知工作台服务 */
-  readonly webApi: WebApiApi;                /** HTTP 渠道与前端托管服务 */
-  readonly feishu: FeishuApi;                /** 飞书多应用长连接渠道服务 */
+  readonly resources: ResourcesApi;                      /** 资源骨架服务 */
+  readonly tools: ToolsApi;                              /** 工具骨架服务 */
+  readonly sessions: SessionsApi;                        /** 会话骨架服务 */
+  readonly builtinTools: BuiltinToolsApi;                /** 内建文件与工作子会话工具插件服务 */
+  readonly store: StoreApi;                              /** Drizzle + bun:sqlite 存储底座服务 */
+  readonly sessionStore: SessionStoreApi;                /** 会话消息自动落盘服务 */
+  readonly model: ModelRunnerApi;                        /** 模型运行服务 */
+  readonly bots: BotsApi;                                /** 机器人提示词与连发合并服务 */
+  readonly decision: DecisionApi;                        /** 实时语音与地图神经生长决策服务 */
+  readonly workspaces: WorkspacesApi;                    /** 多工作区登记、文件清单与树形会话服务 */
+  readonly checklist: ChecklistApi;                      /** 极简工作清单任务与记录块持久化服务 */
+  readonly scheduler: SchedulerApi;                      /** 极简后台定时扫描与自动任务触发服务 */
+  readonly modelTree: ModelTreeApi;                      /** 独立可插拔模型树因果认知工作台服务 */
+  readonly webApi: Omit<WebApiApi, 'startListening'>;    /** HTTP 渠道与前端托管服务 */
+  readonly feishu: Omit<FeishuApi, 'startAll'>;          /** 飞书多应用长连接渠道服务 */
 }
 
 /** 总线强类型服务键名联合类型。 */
@@ -767,9 +768,9 @@ export interface WebApiMountConfig {
 
 /** 可选飞书渠道插件（ch_feishu）挂载参数。 */
 export interface FeishuMountConfig {
-  readonly enabled?: boolean;        /** false 禁用，挂载需要 channels.feishu.enabled 为 true */
-  readonly autoConnect?: boolean;    /** 是否立即启动长连接（默认 true，离线测试可传 false） */
-  readonly sdkFactory?: unknown;     /** 可选离线 SDK 客户端工厂（仅用于离线探针，不连外网） */
+  readonly enabled?: boolean;                /** false 禁用，挂载需要 channels.feishu.enabled 为 true */
+  readonly autoConnect?: boolean;            /** 是否立即启动长连接（默认 true，离线测试可传 false） */
+  readonly sdkFactory?: FeishuSdkFactory;    /** 离线自检用的 SDK 工厂 */
 }
 
 /** HTTP 渠道插件（ch_web_api）对外暴露的服务接口。 */
@@ -897,7 +898,7 @@ export interface FeishuSendCardResult {
 
 /** 飞书渠道插件（ch_feishu）对外暴露的服务接口。 */
 export interface FeishuApi {
-  startAll(): Promise<void>;    /** 在全部插件装配后启动连接 */
+  startAll(): Promise<void>;                                                  /** 在全部插件装配后启动连接 */
   status(): FeishuStatusSnapshot;                                             /** 查询脱敏连接状态快照 */
   reconnect(input?: FeishuReconnectInput): Promise<FeishuReconnectResult>;    /** 触发指定或全部应用长连接重连 */
   sendText(input: FeishuSendTextInput): Promise<FeishuSendTextResult>;        /** 发送并自动分片纯文本消息 */

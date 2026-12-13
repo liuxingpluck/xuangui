@@ -32,7 +32,7 @@ import type {
 } from '../../types/Types.ts';
 import * as pathGuard from '../../utils/PathGuard.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
-import * as modelCapabilities from '../ch_web_api/HttpCore.ts';
+import * as modelCapabilities from '../../utils/ModelCapabilities.ts';
 
 //==========================================================
 // 一、工作区常量与 workspaces Drizzle Schema
@@ -493,17 +493,9 @@ export class Workspaces extends cordis.Service {
     });
     let cleanSender = 'user';
     if (typeof input.sender === 'string' && input.sender.trim().length > 0) cleanSender = input.sender.trim();
-    let thinkingEffort = recordUtils.normalizeThinkingEffort({ value: input.thinkingEffort });
-    if (thinkingEffort === 'default') {
-      const cfg = this.bus.ReadVal({
-        from: 'workspaces', plugin: 'resources', key: 'config', reason: '读取配置快照按目标模型解析工作区会话默认次高思考强度',
-      });
-      const resolvedDefault = modelCapabilities.resolveCachedDefaultThinkingLevel({
-        config: cfg, fullModel: bot.model,
-      });
-      if (resolvedDefault !== '') thinkingEffort = resolvedDefault;
-    }
-
+    const thinkingEffort = modelCapabilities.解析思考档位({
+      bus: this.bus, from: 'workspaces', model: bot.model, requested: input.thinkingEffort,
+    });
 
     // 3. 创建 20 位并发会话、写入首条用户消息并触发异步运行
     const meta: Record<string, unknown> = {

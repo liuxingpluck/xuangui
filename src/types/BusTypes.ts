@@ -31,14 +31,15 @@ export interface BusOptions {
   readonly onLog?: (line: string) => void;    /** 可选日志行观察回调（测试用） */
 }
 
-/** bus.Mount 挂载插件入参结构。 */
-export interface MountParams<TConfig = undefined> {
-  readonly plugin: cordis.Plugin<TConfig>;    /** Cordis 插件类或应用函数 */
-  readonly config?: TConfig;                  /** 传递给插件的配置对象 */
-  readonly manifest: ModuleManifest;          /** 插件自声明能力清单 */
-  readonly reason: string;                    /** 挂载该插件的业务理由 */
-  readonly __loc?: string;                    /** 可选编译期注入的相对 src/ 源码位置 */
-}
+/** 类插件直接使用静态清单。没有清单的函数插件必须在调用时提供。 */
+export type MountParams<TConfig = undefined> = {
+  readonly config?: TConfig;    /** 传递给插件的配置对象 */
+  readonly reason: string;      /** 挂载该插件的业务理由 */
+  readonly __loc?: string;      /** 编译期注入的调用位置 */
+} & (
+  | { plugin: cordis.Plugin<TConfig> & { manifest: ModuleManifest } }
+  | { plugin: cordis.Plugin<TConfig>; manifest: ModuleManifest }
+);
 
 /** bus.CallFn 跨插件调用方法入参结构。 */
 export interface CallFnParams<P extends ServiceKey, K extends ServiceFnKey<P>> {

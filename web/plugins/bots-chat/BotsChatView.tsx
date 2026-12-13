@@ -12,7 +12,7 @@ import type * as apiClient from '../../core/ApiClient.ts';
 import * as i18nStore from '../../i18n/I18nStore.ts';
 import * as paneResize from '../../shared/PaneResizeHook.ts';
 import * as botStoreMod from '../../stores/BotStore.ts';
-import * as chatStoreMod from '../../stores/ChatStore.ts';
+import * as chatStoreMod from '../../Flow_B1_Chat.ts';
 import * as botModals from './BotModals.tsx';
 import * as chatPane from './ChatPane.tsx';
 import * as focusHelpers from './FocusStageHelpers.ts';

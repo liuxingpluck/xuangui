@@ -198,7 +198,7 @@ channels:
 # ------------------------------------------------------------------------------
 # 11. 安全底线与风控策略（security）
 # ------------------------------------------------------------------------------
-# 对应 rules/SECURITY_INVARIANTS.md：SEC-01 ~ SEC-05 为刚性安全底线，严禁在生产环境弱化。
+# 对应 docs/rules/SECURITY_INVARIANTS.md：SEC-01 ~ SEC-05 为刚性安全底线，严禁在生产环境弱化。
 security:
   # SEC-01：高危审批动作必须经身份核验（仅 boss_admin 可审批，worker_relay 严禁自审批）
   require_verified_for_approval: true

@@ -6,7 +6,6 @@
 node_modules/
 dist/
 coverage/
-srcTools/output/
 apps/shell/src-tauri/gen/
 *.tsbuildinfo
 apps/shell/src-tauri/target/

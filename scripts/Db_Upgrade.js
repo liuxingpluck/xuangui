@@ -5,7 +5,7 @@
  * 2. 历史库缺列补齐（`ext_json` / 多 Bot 三列 / `workspace_id`）、索引补建与 `workspace_id` 幂等回填统一收口至本脚本；
  * 3. 支持 `--dry-run` 只读预览变更计划，并内置目录穿越与受保护历史目录护栏；
  * 4. 核心导出：`parseDbUpgradeArgs`、`runDbUpgrade`、`runDbUpgradeCli`。
- * 上游调用方：`npm run db:upgrade`、`srcChecks/WorkspaceFeatureProbes.ts`、`srcChecks/FeishuAndAuditProbes.ts`。
+ * 上游调用方：`npm run db:upgrade`、`scripts/checks/WorkspaceFeatureProbes.ts`、`scripts/checks/FeishuAndAuditProbes.ts`。
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
