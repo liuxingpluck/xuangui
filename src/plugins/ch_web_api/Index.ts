@@ -175,6 +175,13 @@ export class WebApiChannel extends cordis.Service {
             clearTimeout(timer);
             if (chunk[0] !== 0x16) {
               const head = chunk.toString('latin1');
+              if (/^x-forwarded-proto:\s*https\b/imu.test(head)) {
+                sock.pause();
+                this.app.server.emit('connection', sock);
+                sock.unshift(chunk);
+                sock.resume();
+                return;
+              }
               const reqPath = (/^([A-Z]+)\s+(\/\S*)/u.exec(head)?.[2] ?? '/').replace(/[\r\n]/gu, '');
               const rawHost = /^host:\s*([^\r\n]+)/imu.exec(head)?.[1]?.trim() || `${httpsHost}:${String(httpsPort)}`;
               const hostHdr = rawHost.replace(/[\r\n]/gu, '');
