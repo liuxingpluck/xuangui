@@ -2,24 +2,18 @@
 import { App } from 'antd';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-
 interface VoiceOptions {
-  botId: string;                                        /** 当前机器人 */
-  hotwords?: readonly string[];                         /** 画布热词 */
-  onText: (result: { text: string; final: boolean }) => void; /** 当前一句的临时或最终文本 */
+  botId: string; hotwords?: readonly string[];
+  onText: (result: { text: string; final: boolean }) => void;
 }
-
-
 interface Recording {
-  socket: WebSocket;                  /** 本次听写连接 */
-  stream?: MediaStream;               /** 麦克风授权成功后赋值 */
-  audio?: AudioContext;               /** 采集设备的音频上下文 */
-  processor?: ScriptProcessorNode;     /** 单声道采集节点 */
-  closing?: boolean;                  /** 已停麦，正在等待尾句 */
+  socket: WebSocket; stream?: MediaStream; audio?: AudioContext;
+  processor?: ScriptProcessorNode; closing?: boolean;
 }
 
 
 // ======================================= 语音连接与当前页面 =======================================
+
 /** 开麦、接收识别结果、停麦。换机器人或退出画面时立即丢弃旧连接的迟到消息。 */
 export function useVoiceInput(options: VoiceOptions) {
   const { message } = App.useApp();
@@ -30,7 +24,6 @@ export function useVoiceInput(options: VoiceOptions) {
   const latest = useRef(options);
   latest.current = options;
 
-
   useLayoutEffect(() => () => stop({ flush: false }), [options.botId]);
   useEffect(() => {
     const socket = current.current?.socket;
@@ -39,25 +32,16 @@ export function useVoiceInput(options: VoiceOptions) {
     }
   }, [options.botId, options.hotwords]);
 
-
-  // ======================================= 打开语音连接 =======================================
   async function start(): Promise<void> {
     if (current.current && !current.current.closing) return;
-    if (!navigator.mediaDevices?.getUserMedia) {
-      void message.warning('当前环境不支持麦克风采集');
-      return;
-    }
+    if (!navigator.mediaDevices?.getUserMedia) { void message.warning('当前环境不支持麦克风采集'); return; }
     stop({ flush: false });
     setMissingRuntime(false);
     setPhase('connecting');
     let socket: WebSocket;
-    try {
-      socket = new WebSocket(buildDictateWsUrl(options.botId));
-    } catch {
-      setPhase('idle');
-      void message.warning('无法连接离线语音服务');
-      return;
-    }
+    try { socket = new WebSocket(buildDictateWsUrl(options.botId)); }
+    catch { setPhase('idle'); void message.warning('无法连接离线语音服务'); return; }
+
     const recording: Recording = { socket };
     current.current = recording;
     socket.onopen = () => {
@@ -65,9 +49,6 @@ export function useVoiceInput(options: VoiceOptions) {
       if (hotwords) socket.send(JSON.stringify({ type: 'context', botId, hotwords }));
     };
     socket.onclose = () => { if (current.current === recording) stop({ flush: false }); };
-
-
-    // ======================================= 接收识别结果 =======================================
     socket.onmessage = (event) => {
       if (current.current !== recording || typeof event.data !== 'string') return;
       let data: Record<string, unknown>;
@@ -75,7 +56,7 @@ export function useVoiceInput(options: VoiceOptions) {
       if (!data || (recording.closing && data.type !== 'final')) return;
       if (data.type === 'ready' && data.asrAvailable !== true) {
         setMissingRuntime(true);
-        void message.warning(typeof data.asrReason === 'string' && data.asrReason || '离线语音引擎未就绪');
+        void message.warning((typeof data.asrReason === 'string' && data.asrReason) || '离线语音引擎未就绪');
         stop({ flush: false });
       } else if (data.type === 'vad') {
         setSpeaking(data.speaking === true);
@@ -85,8 +66,6 @@ export function useVoiceInput(options: VoiceOptions) {
       }
     };
 
-
-    // ======================================= 采集单声道音频 =======================================
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (current.current !== recording || recording.closing) {
@@ -100,8 +79,7 @@ export function useVoiceInput(options: VoiceOptions) {
       recording.processor = processor;
       processor.onaudioprocess = ({ inputBuffer }) => {
         if (socket.readyState !== WebSocket.OPEN || recording.closing) return;
-        const samples = inputBuffer.getChannelData(0);
-        socket.send(resampleTo16k({ samples, sourceRate: audio.sampleRate }));
+        socket.send(resampleTo16k(inputBuffer.getChannelData(0), audio.sampleRate));
       };
       audio.createMediaStreamSource(stream).connect(processor);
       processor.connect(audio.destination);
@@ -113,8 +91,6 @@ export function useVoiceInput(options: VoiceOptions) {
     }
   }
 
-
-  // ======================================= 停麦与尾句处理 =======================================
   function stop({ flush }: { flush: boolean }): void {
     const recording = current.current;
     if (!recording) return;
@@ -136,21 +112,17 @@ export function useVoiceInput(options: VoiceOptions) {
     }
   }
 
-
   return {
-    listening: phase === 'listening', connecting: phase === 'connecting', speaking, missingRuntime,
-    start, stop: () => stop({ flush: true }),
+    listening: phase === 'listening', connecting: phase === 'connecting',
+    speaking, missingRuntime, start, stop: () => stop({ flush: true }),
   };
 }
 
 
 // ======================================= 听写地址与采样率转换 =======================================
+
 const TARGET_SAMPLE_RATE = 16_000;
-/**
- * 构造纯流式听写模式（mode=dictate）的 WebSocket 地址。
- * @param botId 当前选中机器人 ID。
- * @returns 完整 ws:// 或 wss:// 流地址。
- */
+
 function buildDictateWsUrl(botId: string): string {
   const customServer: unknown = Reflect.get(window, '__JIMUBOTS_SERVER__');
   let baseOrigin = window.location.origin;
@@ -159,16 +131,11 @@ function buildDictateWsUrl(botId: string): string {
   }
   const wsOrigin = baseOrigin.replace(/^http:/u, 'ws:').replace(/^https:/u, 'wss:');
   const params = new URLSearchParams({ mode: 'dictate' });
-  if (botId.length > 0) params.set('botId', botId);
+  if (botId) params.set('botId', botId);
   return `${wsOrigin}/api/voice/stream?${params.toString()}`;
 }
 
-
-/**
- * 将浏览器原始采样率的单声道 Float32 PCM 线性重采样为 16kHz。
- * @returns 16kHz 单声道 Float32Array。
- */
-function resampleTo16k({ samples, sourceRate }: { samples: Float32Array; sourceRate: number }): Float32Array {
+function resampleTo16k(samples: Float32Array, sourceRate: number): Float32Array {
   if (sourceRate === TARGET_SAMPLE_RATE || samples.length === 0) return samples;
   const ratio = sourceRate / TARGET_SAMPLE_RATE;
   const outLength = Math.max(1, Math.floor(samples.length / ratio));

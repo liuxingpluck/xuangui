@@ -15,20 +15,10 @@ import type { BunSQLiteDatabase } from 'drizzle-orm/bun-sqlite';
 import * as sqliteCore from 'drizzle-orm/sqlite-core';
 import type * as busService from '../../Bus.ts';
 import type {
-  ConfigSnapshot,
-  CreateWorkspaceInput,
-  ModuleManifest,
-  UpdateWorkspaceApiConfigInput,
-  WorkspaceApiConfig,
-  WorkspaceFileEntry,
-  WorkspaceFilesQuery,
-  WorkspaceFilesResult,
-  WorkspaceRecord,
-  WorkspaceSessionInput,
-  WorkspaceSessionMapQuery,
-  WorkspaceSessionMapResult,
-  WorkspaceSessionStartResult,
-  WorkspaceSummary,
+  ConfigSnapshot, CreateWorkspaceInput, ModuleManifest, ToolSpec, UpdateWorkspaceApiConfigInput,
+  WorkspaceApiConfig, WorkspaceFileEntry, WorkspaceFilesQuery, WorkspaceFilesResult, WorkspaceRecord,
+  WorkspaceSessionInput, WorkspaceSessionMapQuery, WorkspaceSessionMapResult,
+  WorkspaceSessionStartResult, WorkspaceSummary,
 } from '../../types/Types.ts';
 import * as pathGuard from '../../utils/PathGuard.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
@@ -36,24 +26,28 @@ import * as recordUtils from '../../utils/RecordUtils.ts';
 
 // ======================================= 一、工作区常量与 workspaces Drizzle Schema =======================================
 
-/** 系统默认工作区短标识。 */
+/** 系统默认工作区短标识与中文显示名。 */
 const DEFAULT_WORKSPACE_ID = 'default';
-/** 系统默认工作区中文显示名。 */
 const DEFAULT_WORKSPACE_NAME = '默认工作区';
 /** 工作区 AI 工具允许调用的会话类型列表。 */
 const WORKSPACE_TOOL_SESSION_KINDS = ['front', 'work'] as const;
-/** 仅传中文/英文名称建区时自动生成 slug ID 的最大字符长度。 */
+/** 建区 slug 上限、目录列举深度与条数上限、工作区地图默认/最大返回上限。 */
 const MAX_AUTO_SLUG_CHARS = 32;
-/** 工作区相对子目录列举允许的最大嵌套层深。 */
 const MAX_SUBPATH_DEPTH = 10;
-/** 单次工作区目录列举最多返回的条目总数（超出标记 `truncated: true`）。 */
 const MAX_FILE_ENTRIES = 200;
-/** 工作区会话地图默认节点返回上限。 */
 const DEFAULT_WORKSPACE_MAP_LIMIT = 200;
-/** 工作区会话地图单次查询允许的最大节点数上限。 */
 const MAX_WORKSPACE_MAP_LIMIT = 400;
 /** 工作区会话允许创建的合法会话类型白名单。 */
 const VALID_SESSION_KINDS = new Set(['front', 'work']);
+
+/** 配置文件中解析出的单条工作区声明。 */
+interface ConfiguredWorkspaceEntry {
+  readonly id: string;               /** 工作区短标识 */
+  readonly name: string;             /** 显示名称 */
+  readonly description: string;      /** 用途说明 */
+  readonly defaultBotId: string;     /** 默认关联机器人 ID */
+  readonly explicitMeta: boolean;    /** 是否在配置中显式声明元信息 */
+}
 
 /** 工作区登记表 Drizzle Schema（全仓唯一建表真相源）。 */
 export const workspacesTable = sqliteCore.sqliteTable('workspaces', {
@@ -82,11 +76,16 @@ function createWorkspaceError(statusCode: number, message: string): Error & { st
   return err;
 }
 
+/** 判断短标识是否符合工作区安全单段规则。 */
+function isSafeWorkspaceId(id: string): boolean {
+  return pathGuard.SAFE_WORKSPACE_ID_RE.test(id) && !pathGuard.RESERVED_DEVICE_RE.test(id);
+}
+
 /** 严格校验工作区标识安全性（拦截空串、路径分隔符、..、盘符、保留设备名与超长字符）。 */
 function assertSafeWorkspaceId(rawId: unknown): string {
   if (typeof rawId !== 'string') throw createWorkspaceError(400, '非法工作区 ID：必须为字符串');
   const clean = rawId.trim();
-  if (!pathGuard.SAFE_WORKSPACE_ID_RE.test(clean) || pathGuard.RESERVED_DEVICE_RE.test(clean)) {
+  if (!isSafeWorkspaceId(clean)) {
     throw createWorkspaceError(400, `非法工作区 ID（仅允许 1-48 位字母/数字/_/-）：${clean}`);
   }
   return clean;
@@ -109,23 +108,18 @@ function parseWorkspaceApiConfig(rawExtJson: string): WorkspaceApiConfig | undef
     const ext = recordUtils.toPlainObject(JSON.parse(rawExtJson) as unknown);
     if (!recordUtils.isPlainObject(ext.apiConfig)) return undefined;
     const raw = ext.apiConfig;
-    const model = recordUtils.readStringField({ record: raw, keys: ['model'] });
-    const decisionModel = recordUtils.readStringField({ record: raw, keys: ['decisionModel', 'decision_model'] });
-    const systemPrompt = recordUtils.readStringField({ record: raw, keys: ['systemPrompt', 'system_prompt'] });
+    const str = (keys: readonly string[]): string => recordUtils.readStringField({ record: raw, keys });
+    const [model, decisionModel, systemPrompt] = [
+      str(['model']), str(['decisionModel', 'decision_model']), str(['systemPrompt', 'system_prompt']),
+    ];
     const rawSteps = Number(raw.maxSteps);
     const maxSteps = Number.isInteger(rawSteps) && rawSteps >= 2 ? Math.min(rawSteps, 16) : undefined;
-    if (model.length === 0 && decisionModel.length === 0 && systemPrompt.length === 0 && maxSteps === undefined) {
-      return undefined;
-    }
+    if (!model && !decisionModel && !systemPrompt && maxSteps === undefined) return undefined;
     return {
-      ...(model.length > 0 ? { model } : {}),
-      ...(decisionModel.length > 0 ? { decisionModel } : {}),
-      ...(systemPrompt.length > 0 ? { systemPrompt } : {}),
-      ...(maxSteps !== undefined ? { maxSteps } : {}),
+      ...(model ? { model } : {}), ...(decisionModel ? { decisionModel } : {}),
+      ...(systemPrompt ? { systemPrompt } : {}), ...(maxSteps !== undefined ? { maxSteps } : {}),
     };
-  } catch {
-    return undefined;
-  }
+  } catch { return undefined; }
 }
 
 /** 将 Drizzle 查询行转换为对外安全工作区记录。 */
@@ -144,61 +138,40 @@ function resolveToolWorkspaceId(id: string, name: string): string {
   if (id.length > 0) return id;
   if (name.length === 0) throw new Error('参数 id 与 name 不能同时为空');
   const slug = name.toLowerCase().replace(/[^a-z0-9_-]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, MAX_AUTO_SLUG_CHARS);
-  return slug.length > 0 ? slug : `ws-${String(Date.now())}`;
+  return slug || `ws-${String(Date.now())}`;
 }
 
 /** 解析 config.yaml 中的 workspaces 声明列表并强制保证 default 存在。 */
-function parseConfiguredWorkspaces(config: ConfigSnapshot): Array<{
-  readonly id: string;               /** 工作区短标识 */
-  readonly name: string;             /** 显示名称 */
-  readonly description: string;      /** 用途说明 */
-  readonly defaultBotId: string;     /** 默认关联机器人 ID */
-  readonly explicitMeta: boolean;    /** 是否在配置中显式声明元信息 */
-}> {
-  // 1. 初始化去重映射表与单条工作区配置解析辅助闭包
-  const itemsById = new Map<string, {
-    readonly id: string;               /** 工作区短标识 */
-    readonly name: string;             /** 显示名称 */
-    readonly description: string;      /** 用途说明 */
-    readonly defaultBotId: string;     /** 默认关联机器人 ID */
-    readonly explicitMeta: boolean;    /** 是否在配置中显式声明元信息 */
-  }>();
+function parseConfiguredWorkspaces(config: ConfigSnapshot): ConfiguredWorkspaceEntry[] {
+  const itemsById = new Map<string, ConfiguredWorkspaceEntry>();
   const seenLower = new Set<string>();
-
   const tryAdd = (id: unknown, entry: unknown): void => {
     if (typeof id !== 'string') return;
     const cleanId = id.trim();
-    if (recordUtils.RESERVED_PROTO_KEYS.has(cleanId)) return;
-    if (!pathGuard.SAFE_WORKSPACE_ID_RE.test(cleanId) || pathGuard.RESERVED_DEVICE_RE.test(cleanId)) return;
+    if (recordUtils.RESERVED_PROTO_KEYS.has(cleanId) || !isSafeWorkspaceId(cleanId)) return;
     const lowerId = cleanId.toLowerCase();
     if (seenLower.has(lowerId)) return;
     seenLower.add(lowerId);
 
-    let displayName = cleanId === DEFAULT_WORKSPACE_ID ? DEFAULT_WORKSPACE_NAME : cleanId;
+    let name = cleanId === DEFAULT_WORKSPACE_ID ? DEFAULT_WORKSPACE_NAME : cleanId;
     let description = '';
     let defaultBotId = '';
     let explicitMeta = false;
     if (recordUtils.isPlainObject(entry)) {
       const cfgName = recordUtils.readStringField({ record: entry, keys: ['name', 'title'] });
-      if (cfgName.length > 0) {
-        displayName = cfgName;
-        explicitMeta = true;
-      }
+      if (cfgName.length > 0) { name = cfgName; explicitMeta = true; }
       description = recordUtils.readStringField({ record: entry, keys: ['description', 'desc'] });
       defaultBotId = recordUtils.readStringField({ record: entry, keys: ['defaultBotId', 'default_bot_id'] });
       if (description.length > 0 || defaultBotId.length > 0) explicitMeta = true;
     }
-    itemsById.set(cleanId, { id: cleanId, name: displayName, description, defaultBotId, explicitMeta });
+    itemsById.set(cleanId, { id: cleanId, name, description, defaultBotId, explicitMeta });
   };
 
-
-  // 2. 兼容对象映射与数组两种 YAML 写法遍历解析，并兜底确保 default 工作区存在
   const rawWs = config.raw.workspaces;
   if (recordUtils.isPlainObject(rawWs)) {
     for (const [key, val] of Object.entries(rawWs)) tryAdd(key, val);
   }
-  const rawWsArray = Array.isArray(rawWs) ? rawWs : [];
-  for (const entry of rawWsArray) {
+  for (const entry of Array.isArray(rawWs) ? rawWs : []) {
     if (typeof entry === 'string') tryAdd(entry, undefined);
     else if (recordUtils.isPlainObject(entry)) tryAdd(entry.id, entry);
   }
@@ -231,12 +204,9 @@ export class Workspaces extends cordis.Service {
 
   /** 插件自声明能力清单：暴露全部多工作区查询、安全创建、文件列举与会话分叉方法白名单。 */
   static manifest: ModuleManifest = {
-    name: 'workspaces',
-    serviceKey: 'workspaces',
+    name: 'workspaces', serviceKey: 'workspaces',
     summary: '管理受控多工作区登记、AI 工作区工具、安全文件清单、工作区内多级树形分叉会话与地图快照',
-    inject: ['resources', 'sessions', 'store', 'sessionStore', 'tools'],
-    emits: [],
-    listens: [],
+    inject: ['resources', 'sessions', 'store', 'sessionStore', 'tools'], emits: [], listens: [],
     exports: [
       { name: 'listWorkspaces', kind: 'method', description: '列出工作区及关联会话统计（零宿主机路径）' },
       { name: 'hasWorkspace', kind: 'method', description: 'O(1) 主键点查工作区是否存在' },
@@ -249,9 +219,7 @@ export class Workspaces extends cordis.Service {
     ],
   };
 
-  /** 强类型总线门面引用。 */
   private readonly bus: busService.Bus;
-  /** 共享 Drizzle SQLite 数据库连接实例。 */
   private readonly db: BunSQLiteDatabase;
 
   /** 构造 Workspaces 服务：按 Drizzle 单源建表、同步配置工作区并登记 AI 工具。 */
@@ -263,7 +231,6 @@ export class Workspaces extends cordis.Service {
       args: [{ plugin: 'workspaces', table: workspacesTable, indexes: WORKSPACES_INDEXES_SQL }],
       reason: '初始化：按 Drizzle Schema 单源注册 workspaces 工作区登记表',
     });
-
     const dupCase = this.bus.CallFn({
       from: 'workspaces', plugin: 'store', fn: 'queryOne',
       args: [{ sql: 'SELECT LOWER(id) AS low_id FROM workspaces GROUP BY LOWER(id) HAVING COUNT(*) > 1 LIMIT 1;' }],
@@ -276,7 +243,6 @@ export class Workspaces extends cordis.Service {
         reason: '确保工作区 ID 大小写不敏感唯一性以防 Windows 同目录别名冲突',
       });
     }
-
     this.db = this.bus.ReadVal({
       from: 'workspaces', plugin: 'store', key: 'db', reason: '初始化：获取共享 Drizzle ORM 实例操作 workspaces 表',
     });
@@ -296,10 +262,8 @@ export class Workspaces extends cordis.Service {
       const rec = rowToWorkspaceRecord(wsRow);
       const stat = statsByWs[rec.id];
       return {
-        ...rec,
-        sessionCount: stat?.sessionCount ?? 0,
-        runningCount: stat?.runningCount ?? 0,
-        lastActiveAt: stat?.lastActiveAt ?? 0,
+        ...rec, sessionCount: stat?.sessionCount ?? 0,
+        runningCount: stat?.runningCount ?? 0, lastActiveAt: stat?.lastActiveAt ?? 0,
       };
     });
   }
@@ -308,15 +272,14 @@ export class Workspaces extends cordis.Service {
   hasWorkspace(workspaceId: string): boolean {
     if (typeof workspaceId !== 'string') return false;
     const clean = workspaceId.trim();
-    if (!pathGuard.SAFE_WORKSPACE_ID_RE.test(clean) || pathGuard.RESERVED_DEVICE_RE.test(clean)) return false;
-    return this.getWorkspaceRecord(clean) !== undefined;
+    return isSafeWorkspaceId(clean) && this.getWorkspaceRecord(clean) !== undefined;
   }
 
   /** O(1) 读取单条工作区配置记录（含可选 apiConfig）。 */
   getWorkspace(workspaceId: string): WorkspaceRecord | undefined {
     if (typeof workspaceId !== 'string') return undefined;
     const clean = workspaceId.trim();
-    if (!pathGuard.SAFE_WORKSPACE_ID_RE.test(clean) || pathGuard.RESERVED_DEVICE_RE.test(clean)) return undefined;
+    if (!isSafeWorkspaceId(clean)) return undefined;
     const row = this.findByCaseInsensitiveId(clean);
     return row !== undefined ? rowToWorkspaceRecord(row) : undefined;
   }
@@ -326,18 +289,18 @@ export class Workspaces extends cordis.Service {
     const safeId = assertSafeWorkspaceId(input.workspaceId);
     const existing = this.findByCaseInsensitiveId(safeId);
     if (existing === undefined) throw createWorkspaceError(404, `工作区不存在：${safeId}`);
-    const ext = (() => {
-      try { return recordUtils.toPlainObject(JSON.parse(existing.extJson) as unknown); } catch { return {}; }
-    })();
+    let ext: Record<string, unknown>;
+    try { ext = recordUtils.toPlainObject(JSON.parse(existing.extJson) as unknown); } catch { ext = {}; }
+
     const nextCfg: Record<string, unknown> = {};
     const cfg = input.apiConfig;
-    if (typeof cfg.model === 'string' && cfg.model.trim().length > 0) nextCfg.model = cfg.model.trim();
-    if (typeof cfg.decisionModel === 'string' && cfg.decisionModel.trim().length > 0) {
-      nextCfg.decisionModel = cfg.decisionModel.trim();
-    }
-    if (typeof cfg.systemPrompt === 'string' && cfg.systemPrompt.trim().length > 0) {
-      nextCfg.systemPrompt = cfg.systemPrompt.trim().slice(0, 8000);
-    }
+    const putStr = (k: string, val: unknown, maxLen?: number): void => {
+      if (typeof val !== 'string' || !val.trim()) return;
+      nextCfg[k] = maxLen !== undefined ? val.trim().slice(0, maxLen) : val.trim();
+    };
+    putStr('model', cfg.model);
+    putStr('decisionModel', cfg.decisionModel);
+    putStr('systemPrompt', cfg.systemPrompt, 8000);
     if (typeof cfg.maxSteps === 'number' && Number.isInteger(cfg.maxSteps) && cfg.maxSteps >= 2) {
       nextCfg.maxSteps = Math.min(cfg.maxSteps, 16);
     }
@@ -352,15 +315,10 @@ export class Workspaces extends cordis.Service {
 
   /** 安全校验 ID 并在受控目录创建工作区及持久化入库。 */
   createWorkspace(input: CreateWorkspaceInput): Promise<WorkspaceSummary> {
-    if (typeof input !== 'object' || input === null) {
-      throw createWorkspaceError(400, '创建工作区请求体必须为对象');
-    }
+    if (typeof input !== 'object' || input === null) throw createWorkspaceError(400, '创建工作区请求体必须为对象');
     const safeId = assertSafeWorkspaceId(input.id);
-    if (this.findByCaseInsensitiveId(safeId) !== undefined) {
-      throw createWorkspaceError(409, `工作区已存在：${safeId}`);
-    }
-    let displayName = safeId;
-    if (typeof input.name === 'string' && input.name.trim().length > 0) displayName = input.name.trim();
+    if (this.findByCaseInsensitiveId(safeId) !== undefined) throw createWorkspaceError(409, `工作区已存在：${safeId}`);
+    const displayName = (typeof input.name === 'string' ? input.name.trim() : '') || safeId;
     const description = typeof input.description === 'string' ? input.description.trim() : '';
     const defaultBotId = typeof input.defaultBotId === 'string' ? input.defaultBotId.trim() : '';
 
@@ -383,7 +341,6 @@ export class Workspaces extends cordis.Service {
 
   /** 安全列出工作区内相对文件与目录（过滤敏感目录、符号链接与深度/条数上限保护）。 */
   async listWorkspaceFiles(input: WorkspaceFilesQuery): Promise<WorkspaceFilesResult> {
-    // 1. 校验工作区存在性及相对子路径合法性（拦截超深目录与敏感目录名）
     const safeId = assertSafeWorkspaceId(input.workspaceId);
     const record = this.getWorkspaceRecord(safeId);
     if (record === undefined) throw createWorkspaceError(404, `工作区不存在：${safeId}`);
@@ -404,32 +361,23 @@ export class Workspaces extends cordis.Service {
     const realRoot = this.resolveWorkspaceDiskDir(record.rootRelPath, false);
     if (realRoot === undefined) return { workspaceId: safeId, path: relBase, entries: [], truncated: false };
 
-
-    // 2. 解析目标目录真实路径并执行目录越界与符号链接逃逸拦截
     const targetCandidate = path.resolve(realRoot, ...segments);
     const allowRoot = segments.length === 0;
     if (!pathGuard.严格位于目录内({ rootPath: realRoot, targetPath: targetCandidate, allowRoot })) {
       throw createWorkspaceError(400, `路径越界拦截：${relBase}`);
     }
     let realTarget: string;
-    try {
-      realTarget = fs.realpathSync.native(targetCandidate);
-    } catch (fsErr: unknown) {
+    try { realTarget = fs.realpathSync.native(targetCandidate); } catch (fsErr: unknown) {
       throw mapFsError(fsErr, relBase);
     }
     if (!pathGuard.严格位于目录内({ rootPath: realRoot, targetPath: realTarget, allowRoot })) {
       throw createWorkspaceError(400, `符号链接逃逸拦截：${relBase}`);
     }
 
-
-    // 3. 枚举目录条目、过滤敏感/临时项并按目录优先排序截断返回
     let dirents: fs.Dirent[];
-    try {
-      dirents = await fs.promises.readdir(realTarget, { withFileTypes: true });
-    } catch (fsErr: unknown) {
+    try { dirents = await fs.promises.readdir(realTarget, { withFileTypes: true }); } catch (fsErr: unknown) {
       throw mapFsError(fsErr, relBase);
     }
-
     const dirs: WorkspaceFileEntry[] = [];
     const files: WorkspaceFileEntry[] = [];
     for (const entry of dirents) {
@@ -456,10 +404,7 @@ export class Workspaces extends cordis.Service {
 
   /** 在指定工作区内新开根会话或从任意同工作区节点分叉新并发会话并异步运行。 */
   async startOrForkSession(input: WorkspaceSessionInput): Promise<WorkspaceSessionStartResult> {
-    // 1. 校验工作区、消息正文、会话类型与可选分叉父会话同工作区约束
-    if (typeof input !== 'object' || input === null) {
-      throw createWorkspaceError(400, '发起工作区会话入参必须为对象');
-    }
+    if (typeof input !== 'object' || input === null) throw createWorkspaceError(400, '发起工作区会话入参必须为对象');
     const safeWsId = assertSafeWorkspaceId(input.workspaceId);
     const workspace = this.getWorkspaceRecord(safeWsId);
     if (workspace === undefined) throw createWorkspaceError(404, `工作区不存在：${safeWsId}`);
@@ -476,7 +421,6 @@ export class Workspaces extends cordis.Service {
   async buildWorkspaceSessionMap(input: WorkspaceSessionMapQuery): Promise<WorkspaceSessionMapResult> {
     const safeWsId = assertSafeWorkspaceId(input.workspaceId);
     if (this.getWorkspaceRecord(safeWsId) === undefined) throw createWorkspaceError(404, `工作区不存在：${safeWsId}`);
-
     let limit = DEFAULT_WORKSPACE_MAP_LIMIT;
     if (typeof input.limit === 'number' && Number.isInteger(input.limit) && input.limit > 0) {
       limit = Math.min(input.limit, MAX_WORKSPACE_MAP_LIMIT);
@@ -508,43 +452,30 @@ export class Workspaces extends cordis.Service {
 
   /** 解析并校验工作区对应的受控磁盘目录 `<dataDir>/channels/ws_<id>`（严格防符号链接逃逸）。 */
   private resolveWorkspaceDiskDir(safeId: string, createIfMissing: boolean): string | undefined {
-    // 1. 解析 channels 根目录真实路径并校验候选子目录未越界
     const cleanId = assertSafeWorkspaceId(safeId);
     const channelsRoot = this.bus.CallFn({
       from: 'workspaces', plugin: 'resources', fn: 'getRuntimeDir', args: ['channels'],
       reason: '获取并确保 channels 统一根目录存在（工作区统一归入 channels/ws_<id>）',
     });
     let realRoot: string;
-    try {
-      realRoot = fs.realpathSync.native(channelsRoot);
-    } catch {
-      throw createWorkspaceError(500, '工作区根目录访问失败，请检查目录权限');
-    }
+    try { realRoot = fs.realpathSync.native(channelsRoot); }
+    catch { throw createWorkspaceError(500, '工作区根目录访问失败，请检查目录权限'); }
     const candidateDir = path.resolve(realRoot, `ws_${cleanId}`);
     if (!pathGuard.严格位于目录内({ rootPath: realRoot, targetPath: candidateDir, allowRoot: false })) {
       throw createWorkspaceError(400, `工作区目录越界：${cleanId}`);
     }
-
-
-    // 2. 拦截符号链接或同名文件，按需创建缺失目录后再次做 realpath 逃逸校验
     const stat = pathGuard.安全读取链接状态({ targetPath: candidateDir });
     if (stat !== undefined) {
       if (stat.isSymbolicLink()) throw createWorkspaceError(400, `非法工作区目录：禁止符号链接 ${cleanId}`);
       if (!stat.isDirectory()) throw createWorkspaceError(400, `工作区路径不是目录：${cleanId}`);
     } else {
       if (!createIfMissing) return undefined;
-      try {
-        fs.mkdirSync(candidateDir, { recursive: true });
-      } catch {
-        throw createWorkspaceError(500, `创建工作区目录失败：${cleanId}`);
-      }
+      try { fs.mkdirSync(candidateDir, { recursive: true }); }
+      catch { throw createWorkspaceError(500, `创建工作区目录失败：${cleanId}`); }
     }
     let realWsDir: string;
-    try {
-      realWsDir = fs.realpathSync.native(candidateDir);
-    } catch {
-      throw createWorkspaceError(500, `工作区目录访问失败：${cleanId}`);
-    }
+    try { realWsDir = fs.realpathSync.native(candidateDir); }
+    catch { throw createWorkspaceError(500, `工作区目录访问失败：${cleanId}`); }
     if (!pathGuard.严格位于目录内({ rootPath: realRoot, targetPath: realWsDir, allowRoot: false })) {
       throw createWorkspaceError(400, `工作区目录逃逸拦截：${cleanId}`);
     }
@@ -598,60 +529,45 @@ export class Workspaces extends cordis.Service {
 
   /** 向 `tools` 骨架服务登记 `create_workspace` 与 `list_workspaces` 两个工作区 AI 工具。 */
   private registerTools(): void {
-    // 1. 登记 create_workspace 工具，允许 AI 在受控数据目录创建新工作区
-    this.bus.CallFn({
-      from: 'workspaces', plugin: 'tools', fn: 'register',
-      args: [{
-        name: 'create_workspace', owner: 'workspaces',
-        description: '在受控数据目录内新建工作区，仅返回相对路径与基础信息（支持传 id 或仅传 name 自动生成目录 id）。',
-        parameters: {
-          type: 'object',
-          properties: {
-            id: { type: 'string', description: '可选：工作区安全短标识（1-48 位字母/数字/_/-），缺省时按 name 生成' },
-            name: { type: 'string', description: '可选：工作区显示名称（仅传 name 时自动生成安全目录 id）' },
-            description: { type: 'string', description: '可选：工作区用途说明' },
-          },
-          required: [],
-        },
-        sessionKinds: [...WORKSPACE_TOOL_SESSION_KINDS],
-        run: async (toolInput) => {
-          const rawId = recordUtils.readStringField({ record: toolInput.args, keys: ['id'] });
-          const rawName = recordUtils.readStringField({ record: toolInput.args, keys: ['name'] });
-          const rawDesc = recordUtils.readStringField({ record: toolInput.args, keys: ['description'] });
-          const created = await this.createWorkspace({
-            id: resolveToolWorkspaceId(rawId, rawName), name: rawName, description: rawDesc,
-          });
-          return JSON.stringify({
-            ok: true,
-            workspace: {
-              id: created.id, name: created.name, rootRelPath: created.rootRelPath, description: created.description,
-            },
-          });
-        },
-      }],
-      reason: '初始化：登记 create_workspace 工具供 AI 在受控目录自建工作区',
-    });
+    const { objSchema, pStr, readStringField } = recordUtils;
+    const addTool = (spec: Omit<ToolSpec, 'owner' | 'sessionKinds'>, reason: string): void => {
+      this.bus.CallFn({
+        from: 'workspaces', plugin: 'tools', fn: 'register',
+        args: [{ ...spec, owner: 'workspaces', sessionKinds: [...WORKSPACE_TOOL_SESSION_KINDS] }],
+        reason,
+      });
+    };
+    const pickBrief = (w: WorkspaceSummary): Record<string, string> => (
+      { id: w.id, name: w.name, rootRelPath: w.rootRelPath, description: w.description }
+    );
 
+    addTool({
+      name: 'create_workspace',
+      description: '在受控数据目录内新建工作区，仅返回相对路径与基础信息（支持传 id 或仅传 name 自动生成目录 id）。',
+      parameters: objSchema({
+        id: pStr('可选：工作区安全短标识（1-48 位字母/数字/_/-），缺省时按 name 生成'),
+        name: pStr('可选：工作区显示名称（仅传 name 时自动生成安全目录 id）'),
+        description: pStr('可选：工作区用途说明'),
+      }),
+      run: async (toolInput) => {
+        const rawId = readStringField({ record: toolInput.args, keys: ['id'] });
+        const rawName = readStringField({ record: toolInput.args, keys: ['name'] });
+        const rawDesc = readStringField({ record: toolInput.args, keys: ['description'] });
+        const created = await this.createWorkspace({
+          id: resolveToolWorkspaceId(rawId, rawName), name: rawName, description: rawDesc,
+        });
+        return JSON.stringify({ ok: true, workspace: pickBrief(created) });
+      },
+    }, '初始化：登记 create_workspace 工具供 AI 在受控目录自建工作区');
 
-    // 2. 登记 list_workspaces 工具，返回脱敏精简工作区列表
-    this.bus.CallFn({
-      from: 'workspaces', plugin: 'tools', fn: 'register',
-      args: [{
-        name: 'list_workspaces', owner: 'workspaces',
-        description: '列出当前已登记的工作区精简清单（含 id、name、rootRelPath、description，零宿主机绝对路径）。',
-        parameters: { type: 'object', properties: {}, required: [] },
-        sessionKinds: [...WORKSPACE_TOOL_SESSION_KINDS],
-        run: async () => {
-          const rows = await this.listWorkspaces();
-          return JSON.stringify({
-            ok: true,
-            workspaces: rows.map((item) => ({
-              id: item.id, name: item.name, rootRelPath: item.rootRelPath, description: item.description,
-            })),
-          });
-        },
-      }],
-      reason: '初始化：登记 list_workspaces 工具供 AI 查询已有工作区清单',
-    });
+    addTool({
+      name: 'list_workspaces',
+      description: '列出当前已登记的工作区精简清单（含 id、name、rootRelPath、description，零宿主机绝对路径）。',
+      parameters: objSchema({}),
+      run: async () => {
+        const rows = await this.listWorkspaces();
+        return JSON.stringify({ ok: true, workspaces: rows.map(pickBrief) });
+      },
+    }, '初始化：登记 list_workspaces 工具供 AI 查询已有工作区清单');
   }
 }

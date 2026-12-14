@@ -73,10 +73,7 @@
 .jb-trace-entry-hop { padding: 1px 6px; border-radius: 5px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-elevated); color: var(--jb-text-primary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; }
 .jb-trace-entry-arrow { color: var(--jb-cyan); font-weight: 700; font-size: 12px; }
 .ant-btn.jb-trace-payload-btn { padding: 0; height: auto; font-size: 12px; }
-@media (max-width: 960px) {
-  .jb-trace-pane { position: absolute; top: 0; right: 0; bottom: 0; z-index: 25; box-shadow: -12px 0 36px rgba(0, 0, 0, 0.36); }
-  .jb-trace-pane--open { max-width: 100%; }
-}
+@media (max-width: 960px) { .jb-trace-pane { position: absolute; top: 0; right: 0; bottom: 0; z-index: 25; box-shadow: -12px 0 36px rgba(0, 0, 0, 0.36); } .jb-trace-pane--open { max-width: 100%; } }
 
 /**
  * 积木 AI 执行轨迹「插件 × 步骤」二维矩阵表样式（纯语义 Sass，适配暗色科技风与极简浅色双主题）。

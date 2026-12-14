@@ -5,56 +5,37 @@
  * 2. 架构边界：纯内存与正则原语，零文件系统、零 Bus、零插件耦合，可被任意骨架与插件安全导入；
  * 3. 核心导出：`generateId20`、`scrubSecretText`、`isPlainObject`、`readStringField`、`observeExecution` 等。
  */
+import type { ThinkingEffort } from '../types/SessionTypes.ts';
 
 
 // ======================================= 0. 共享类型、正则常量与思考强度权重表 =======================================
-import type { ThinkingEffort } from '../types/SessionTypes.ts';
 
 /** 非默认思考强度档位联合类型。 */
 export type NonDefaultThinkingEffort = Exclude<ThinkingEffort, 'default'>;
-
-/** 防止原型链污染的保留键名集合。 */
+/** 防止原型链污染的保留键名集合、20 位编号与合法会话编号正则。 */
 export const RESERVED_PROTO_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
-
-/** 20 位纯数字时间有序编号校验正则（全仓唯一真源）。 */
 export const ID20_RE = /^\d{20}$/u;
-
-/** 合法会话编号安全白名单正则（6-64 位字母/数字/下划线/短横线，统一拦截路径穿越与短词误匹配）。 */
 export const SAFE_SESSION_ID_RE = /^[A-Za-z0-9_-]{6,64}$/u;
-
-/** 允许的模型思考强度档位有序常量列表（缺省为 default）。 */
+/** 允许的模型思考强度档位常量列表与非默认升序白名单。 */
 export const THINKING_EFFORT_VALUES = [
   'default', 'none', 'off', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra',
 ] as const;
-
-/** 支持按序排列的非默认思考强度档位升序白名单（用于过滤去重与次高档推导）。 */
 export const ORDERED_THINKING_LEVELS = [
   'none', 'off', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra',
 ] as const;
 
-/** 非默认思考强度档位升序权重映射表（none 与 off 同属最低关闭档）。 */
 const THINKING_LEVEL_RANK = new Map<NonDefaultThinkingEffort, number>([
   ['none', 0], ['off', 0], ['low', 1], ['medium', 2],
   ['high', 3], ['xhigh', 4], ['max', 5], ['ultra', 6],
 ]);
-
-/** 匹配行内 Bearer 令牌凭据正则。 */
 const BEARER_TOKEN_RE = /\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/giu;
-
-/** 匹配 OpenAI 等上游 sk-* 密钥正则。 */
 const SK_KEY_RE = /\bsk-[A-Za-z0-9._-]{6,}\b/gu;
-
-/** 匹配 URL 中 scheme://userinfo@ 的凭据片段（不跨越路径、查询或锚点分隔符）。 */
 const URL_USERINFO_RE = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/?#\s,"'@]+)@/gu;
-
-/** 匹配文本中内联敏感键值赋值片段（如 app_secret=... / api_key="..." / token: xxx）。 */
 const INLINE_SECRET_KV_RE = new RegExp(
   '(["\']?(?:app_secret|appSecret|encrypt_key|encryptKey|api_key|apiKey|token|secret)["\']?\\s*[:=]\\s*)'
     + '(?:"([^"\\r\\n]*)"|\'([^\'\\r\\n]*)\'|([^\\s,;}\\]\\r\\n]+))',
   'giu',
 );
-
-/** 进程内最近一次签发的 20 位数字编号（保证同毫秒连续生成严格递增且零碰撞）。 */
 let lastIssuedId20 = 0n;
 
 
@@ -62,14 +43,11 @@ let lastIssuedId20 = 0n;
 
 /** 生成 20 位按时间有序的唯一编号（17 位本地毫秒时间戳 + 3 位毫秒内单调尾号）。 */
 export function generateId20(now: Date = new Date()): string {
-  const yyyy = String(now.getFullYear());
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
-  const hh = String(now.getHours()).padStart(2, '0');
-  const mi = String(now.getMinutes()).padStart(2, '0');
-  const ss = String(now.getSeconds()).padStart(2, '0');
+  const p2 = (n: number): string => String(n).padStart(2, '0');
   const ms = String(now.getMilliseconds()).padStart(3, '0');
-  let candidate = BigInt(`${yyyy}${mm}${dd}${hh}${mi}${ss}${ms}000`);
+  const stamp = `${String(now.getFullYear())}${p2(now.getMonth() + 1)}${p2(now.getDate())}`
+    + `${p2(now.getHours())}${p2(now.getMinutes())}${p2(now.getSeconds())}${ms}000`;
+  let candidate = BigInt(stamp);
   if (candidate <= lastIssuedId20) candidate = lastIssuedId20 + 1n;
   lastIssuedId20 = candidate;
   return candidate.toString().padStart(20, '0');
@@ -81,8 +59,7 @@ export function clipSingleLine(input: {
   readonly maxChars: number;    /** 最大保留字符数 */
 }): string {
   const flat = input.text.replace(/\s+/gu, ' ').trim();
-  if (flat.length <= input.maxChars) return flat;
-  return `${flat.slice(0, input.maxChars)}…`;
+  return flat.length <= input.maxChars ? flat : `${flat.slice(0, input.maxChars)}…`;
 }
 
 /** 统一擦除文本中的显式密钥、Bearer 令牌、sk-* 密钥、URL 凭据与行内敏感键值赋值。 */
@@ -90,20 +67,14 @@ export function scrubSecretText(input: {
   readonly text: string;                        /** 待脱敏原始文本 */
   readonly extraSecrets?: readonly string[];    /** 可选显式已知密钥列表 */
 }): string {
-  // 1. 优先替换调用方显式传入的已知密钥明文
   if (input.text.length === 0) return '';
   let sanitized = input.text;
   for (const secret of input.extraSecrets ?? []) {
     if (secret.length > 0) sanitized = sanitized.replaceAll(secret, '***');
   }
-
-
-  // 2. 依次擦除 Bearer / sk-* / URL 凭据与行内敏感键值对
   return sanitized
-    .replace(BEARER_TOKEN_RE, '$1 ***')
-    .replace(SK_KEY_RE, 'sk-***')
-    .replace(URL_USERINFO_RE, '$1***@')
-    .replace(INLINE_SECRET_KV_RE, '$1***');
+    .replace(BEARER_TOKEN_RE, '$1 ***').replace(SK_KEY_RE, 'sk-***')
+    .replace(URL_USERINFO_RE, '$1***@').replace(INLINE_SECRET_KV_RE, '$1***');
 }
 
 
@@ -146,9 +117,7 @@ export function readTextWithFallback(input: {
   readonly keys: readonly string[];            /** 候选键名列表 */
   readonly fallback?: string;                  /** 可选兜底文本 */
 }): string {
-  const val = readStringField({ record: input.record, keys: input.keys });
-  if (val.length > 0) return val;
-  return input.fallback ?? '';
+  return readStringField({ record: input.record, keys: input.keys }) || (input.fallback ?? '');
 }
 
 /** 从对象记录安全读取可选字符串字段（默认裁剪空白并过滤空串）。 */
@@ -160,9 +129,7 @@ export function readOptionalText(input: {
 }): string | undefined {
   const raw = input.record[input.key];
   if (typeof raw !== 'string') return undefined;
-  if (input.allowEmpty === true) {
-    return input.trim === true ? raw.trim() : raw;
-  }
+  if (input.allowEmpty === true) return input.trim === true ? raw.trim() : raw;
   const trimmed = raw.trim();
   if (trimmed.length === 0) return undefined;
   return input.trim === false ? raw : trimmed;
@@ -171,11 +138,8 @@ export function readOptionalText(input: {
 /** 从未知数组字段中提取非空字符串列表（忽略非字符串或空白项）。 */
 export function readStringList(rawList: unknown): string[] {
   if (!Array.isArray(rawList)) return [];
-  const items: string[] = [];
-  for (const item of rawList) {
-    if (typeof item === 'string' && item.trim().length > 0) items.push(item.trim());
-  }
-  return items;
+  return rawList.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    .map((item) => item.trim());
 }
 
 /** 将未知列表规整为去重保序的非空字符串数组，并可追加必含标识项。 */
@@ -183,23 +147,8 @@ export function 规整去重标识列表(input: {
   readonly rawList: unknown;                 /** 原始待规整列表 */
   readonly ensureIds?: readonly string[];    /** 可选必含标识数组 */
 }): string[] {
-  const result: string[] = [];
-  const seen = new Set<string>();
-  const append = (raw: unknown): void => {
-    if (typeof raw !== 'string') return;
-    const clean = raw.trim();
-    if (clean.length > 0 && !seen.has(clean)) {
-      seen.add(clean);
-      result.push(clean);
-    }
-  };
-  if (Array.isArray(input.rawList)) {
-    for (const item of input.rawList) append(item);
-  }
-  if (input.ensureIds !== undefined) {
-    for (const id of input.ensureIds) append(id);
-  }
-  return result;
+  const merged = [...readStringList(input.rawList), ...readStringList(input.ensureIds)];
+  return [...new Set(merged)];
 }
 
 /** 规整模型思考强度白名单（支持 default 及 none/off/low/medium/high/xhigh/max/ultra）。 */
@@ -211,17 +160,12 @@ export function normalizeThinkingEffort(input: {
   const fallback: ThinkingEffort = input.fallback ?? 'default';
   if (typeof input.value !== 'string') return fallback;
   const clean = input.value.trim().toLowerCase();
-  if (clean.length === 0) return fallback;
-  if (clean === 'default' && input.allowDefault === false) return fallback;
-  for (const candidate of THINKING_EFFORT_VALUES) {
-    if (clean === candidate) return candidate;
-  }
-  return fallback;
+  if (clean.length === 0 || (clean === 'default' && input.allowDefault === false)) return fallback;
+  return THINKING_EFFORT_VALUES.find((c) => c === clean) ?? fallback;
 }
 
 /** 将未知思考档位列表按白名单过滤、去重并按强弱升序排列（忽略 default 与非法取值）。 */
 export function normalizeThinkingLevelList(rawLevels: unknown): NonDefaultThinkingEffort[] {
-  // 1. 经 O(1) 权重映射表过滤合法档位并去重
   if (!Array.isArray(rawLevels)) return [];
   const seen = new Set<NonDefaultThinkingEffort>();
   for (const item of rawLevels) {
@@ -229,19 +173,12 @@ export function normalizeThinkingLevelList(rawLevels: unknown): NonDefaultThinki
     const clean = item.trim().toLowerCase() as NonDefaultThinkingEffort;
     if (THINKING_LEVEL_RANK.has(clean)) seen.add(clean);
   }
-
-
-  // 2. 按预设强弱权重升序排列返回
-  return [...seen].sort((left, right) => {
-    const leftVal = THINKING_LEVEL_RANK.get(left) ?? 0;
-    const rightVal = THINKING_LEVEL_RANK.get(right) ?? 0;
-    return leftVal - rightVal;
-  });
+  return [...seen].sort((l, r) => (THINKING_LEVEL_RANK.get(l) ?? 0) - (THINKING_LEVEL_RANK.get(r) ?? 0));
 }
 
 /** 计算支持档位清单的默认思考强度（锁定最高档之下的第二档 / 次高档）。 */
 export function computeSecondHighestThinkingLevel(input: {
-  readonly levels: readonly string[];  /** 经白名单过滤去重后的思考档位数组 */
+  readonly levels: readonly string[];    /** 经白名单过滤去重后的思考档位数组 */
 }): NonDefaultThinkingEffort | '' {
   if (!isPlainObject(input)) return '';
   const levels = normalizeThinkingLevelList(input.levels);
@@ -253,6 +190,16 @@ export function computeSecondHighestThinkingLevel(input: {
 
 
 // ======================================= 3. 异常摘要提取与同步/异步执行观察包装 =======================================
+
+/** 有界写入 Map，超上限时按插入顺序淘汰最旧键。 */
+export function setBoundedMap<V>(map: Map<string, V>, key: string, value: V, maxSize: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  if (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (typeof oldest === 'string') map.delete(oldest);
+  }
+}
 
 /** 从未知异常对象中提取可读错误描述文本。 */
 export function getErrorMessage(error: unknown): string {
@@ -271,26 +218,35 @@ export function pNum(description: string, integer = false): Record<string, unkno
 }
 
 /** 生成紧凑布尔属性 JSON Schema。 */
-export function pBool(description: string): Record<string, unknown> {
-  return { type: 'boolean', description };
-}
+export function pBool(description: string): Record<string, unknown> { return { type: 'boolean', description }; }
 
 /** 生成紧凑数组属性 JSON Schema（默认元素为 string）。 */
 export function pArr(
-  description: string,
-  items: Record<string, unknown> = { type: 'string' },
-): Record<string, unknown> {
-  return { type: 'array', description, items };
-}
+  description: string, items: Record<string, unknown> = { type: 'string' },
+): Record<string, unknown> { return { type: 'array', description, items }; }
 
 /** 生成紧凑对象根 JSON Schema（自动附加 required 字段，兼容 OpenAI/Anthropic 工具规范）。 */
 export function objSchema(
-  properties: Record<string, Record<string, unknown>>,
-  required?: readonly string[],
+  properties: Record<string, Record<string, unknown>>, required?: readonly string[],
 ): Record<string, unknown> {
   const base: Record<string, unknown> = { type: 'object', properties };
   if (required !== undefined && required.length > 0) base.required = [...required];
   return base;
+}
+
+/** 剥离宿主残留代理环境变量后，按配置注入专属 HTTP(S) 代理或 `AGY_DIRECT_PROXY=1`。 */
+export function buildProxyChildEnv(proxyUrl: string | undefined, directWhenUnset = false): NodeJS.ProcessEnv {
+  const nextEnv: NodeJS.ProcessEnv = { ...process.env };
+  const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'AGY_DIRECT_PROXY'];
+  for (const k of keys) delete nextEnv[k];
+  if (proxyUrl !== undefined) {
+    nextEnv.HTTP_PROXY = proxyUrl;
+    nextEnv.HTTPS_PROXY = proxyUrl;
+    nextEnv.NO_PROXY = 'localhost,127.0.0.1';
+  } else if (directWhenUnset) {
+    nextEnv.AGY_DIRECT_PROXY = '1';
+  }
+  return nextEnv;
 }
 
 /** 统一观察同步或 PromiseLike 异步执行结果并回调结束钩子，原样透传返回值与异常。 */
@@ -298,31 +254,16 @@ export function observeExecution<T>(input: {
   readonly runner: () => T;                                       /** 待执行动作回调 */
   readonly onDone: (result?: unknown, error?: string) => void;    /** 结束观察钩子 */
 }): T {
-  // 1. 执行业务回调并检测返回值是否为 PromiseLike（异步结果需延后结算）
   try {
     const raw = input.runner();
-    const isAsyncResult = raw !== null
-      && (typeof raw === 'object' || typeof raw === 'function')
+    const isAsync = raw !== null && (typeof raw === 'object' || typeof raw === 'function')
       && typeof Reflect.get(raw, 'then') === 'function';
-    if (!isAsyncResult) {
-      input.onDone(raw);
-      return raw;
-    }
-
-
-    // 2. 挂载成功/失败链式观察回调，并在原样透传异常的同时通知观察钩子
+    if (!isAsync) { input.onDone(raw); return raw; }
     const promiseLike = raw as unknown as PromiseLike<unknown>;
-    const observed = promiseLike.then(
-      (resolved) => {
-        input.onDone(resolved);
-        return resolved;
-      },
-      (err: unknown) => {
-        input.onDone(undefined, getErrorMessage(err));
-        throw err;
-      },
-    );
-    return observed as unknown as T;
+    return promiseLike.then(
+      (resolved) => { input.onDone(resolved); return resolved; },
+      (err: unknown) => { input.onDone(undefined, getErrorMessage(err)); throw err; },
+    ) as unknown as T;
   } catch (syncError) {
     input.onDone(undefined, getErrorMessage(syncError));
     throw syncError;

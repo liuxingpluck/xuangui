@@ -12,7 +12,8 @@ export function scanDueJobs(input: {
   readonly nowMs?: number;          /** 可选当前毫秒时间戳 */
 }): SchedulerScanResult {
   const { scheduler } = input;
-  const baseMs = typeof input.nowMs === 'number' && Number.isFinite(input.nowMs) ? Math.trunc(input.nowMs) : Date.now();
+  let baseMs = Date.now();
+  if (typeof input.nowMs === 'number' && Number.isFinite(input.nowMs)) baseMs = Math.trunc(input.nowMs);
   const enabledRows = scheduler.listEnabledJobs();
   const triggered: SchedulerTriggerResult[] = [];
   for (const row of enabledRows) {
@@ -53,8 +54,8 @@ export function triggerJobNow(input: {
     reason: `触发定时任务 ${job.id} 前统一解析目标机器人与生效模型`,
   });
   const workspaceId = job.workspaceId.trim() || resolved.workspace.trim() || 'default';
-  const hasNow = typeof input.nowMs === 'number' && Number.isFinite(input.nowMs);
-  const triggerAt = hasNow ? Math.trunc(input.nowMs!) : Date.now();
+  let triggerAt = Date.now();
+  if (typeof input.nowMs === 'number' && Number.isFinite(input.nowMs)) triggerAt = Math.trunc(input.nowMs);
 
   const session = createFlowSession({
     bus: scheduler.bus, from: 'scheduler', kind: 'work', model: resolved.model,

@@ -12,12 +12,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Bus } from '../../Bus.ts';
 import type {
-  DecideApprovalInput,
-  DecideApprovalResponse,
-  ListPendingApprovalsInput,
-  SessionInstance,
-  ToolApprovalDecisionResult,
-  ToolApprovalItem,
+  DecideApprovalInput, DecideApprovalResponse, ListPendingApprovalsInput,
+  SessionInstance, ToolApprovalDecisionResult, ToolApprovalItem,
 } from '../../types/Types.ts';
 import * as boardRoomUtils from '../../utils/BoardAndRoomUtils.ts';
 import * as docTextUtils from '../../utils/DocTextUtils.ts';
@@ -109,6 +105,19 @@ export function 解析会话工作区根目录(input: {
   return { workspaceName: safeWsName, realRoot: fs.realpathSync.native(wsCandidate) };
 }
 
+/** 校验目标路径及其已存在时的真实磁盘路径均严格位于指定根目录内。 */
+function assertInsideRoot(rootPath: string, targetPath: string, relPath: string): void {
+  if (!pathGuard.严格位于目录内({ rootPath, targetPath, allowRoot: false })) {
+    throw new Error(`路径越界拦截：${relPath}`);
+  }
+  if (fs.existsSync(targetPath)) {
+    const realTarget = fs.realpathSync.native(targetPath);
+    if (!pathGuard.严格位于目录内({ rootPath, targetPath: realTarget, allowRoot: false })) {
+      throw new Error(`符号链接逃逸拦截：${relPath}`);
+    }
+  }
+}
+
 /**
  * 解析并校验工作区内部安全路径：防 `..` 逃逸、防符号链接越界并拦截敏感密钥文件。
  * 调用方：本文件 6 大文件工具及 `执行命令`（校验 `cwd`）。
@@ -120,32 +129,17 @@ export function 解析工作区安全路径(input: {
   readonly allowRoot?: boolean;            /** 是否允许工作区根目录 */
   readonly checkSensitive?: boolean;       /** 是否校验敏感文件名 */
 }): SafeWorkspacePathResult {
-  // 1. 解析工作区根目录并拆分规范相对路径段
   const ws = 解析会话工作区根目录({ bus: input.bus, session: input.session });
   const segments = pathGuard.校验相对路径段({ rawPath: input.rawPath, allowRoot: input.allowRoot === true });
   if (segments.length === 0) {
     return { workspaceName: ws.workspaceName, realRoot: ws.realRoot, resolvedPath: ws.realRoot, relPath: '.' };
   }
-
-
-  // 2. 拦截敏感文件名与词法路径越界
   const relPath = segments.join('/');
   if (input.checkSensitive !== false && segments.some((seg) => pathGuard.是否敏感文件名({ fileName: seg }))) {
     throw new Error(`禁止读写敏感文件：${relPath}`);
   }
   const resolvedPath = path.resolve(ws.realRoot, ...segments);
-  if (!pathGuard.严格位于目录内({ rootPath: ws.realRoot, targetPath: resolvedPath, allowRoot: false })) {
-    throw new Error(`路径越界拦截：${relPath}`);
-  }
-
-
-  // 3. 若目标已存在，通过真实磁盘路径复核符号链接未逃逸工作区
-  if (fs.existsSync(resolvedPath)) {
-    const realTarget = fs.realpathSync.native(resolvedPath);
-    if (!pathGuard.严格位于目录内({ rootPath: ws.realRoot, targetPath: realTarget, allowRoot: false })) {
-      throw new Error(`符号链接逃逸拦截：${relPath}`);
-    }
-  }
+  assertInsideRoot(ws.realRoot, resolvedPath, relPath);
   return { workspaceName: ws.workspaceName, realRoot: ws.realRoot, resolvedPath, relPath };
 }
 
@@ -212,30 +206,32 @@ function parseOptionalPosInt(value: unknown, name: string): number | undefined {
   return value;
 }
 
-/** 按 UTF-8（文本附件兼容 GB18030）读取纯文本，或对 Office/PDF 文档零脚本提取纯文本正文。 */
-function readTextOrExtractedDoc(filePath: string, relPath: string, d3RuntimeRoot?: string): string {
+/** 读取并校验目标路径为普通文件（禁止符号链接与目录）。 */
+function requireRegularFileStat(filePath: string, relPath: string, linkMsg: string, dirMsg: string): fs.Stats {
   const stat = pathGuard.安全读取链接状态({ targetPath: filePath });
   if (stat === undefined) throw new Error(`文件不存在：${relPath}`);
-  if (stat.isSymbolicLink()) throw new Error(`禁止访问符号链接：${relPath}`);
-  if (!stat.isFile()) throw new Error(`目标不是普通文件：${relPath}`);
+  if (stat.isSymbolicLink()) throw new Error(`${linkMsg}：${relPath}`);
+  if (!stat.isFile()) throw new Error(`${dirMsg}：${relPath}`);
+  return stat;
+}
+
+/** 按 UTF-8（文本附件兼容 GB18030）读取纯文本，或对 Office/PDF 文档零脚本提取纯文本正文。 */
+function readTextOrExtractedDoc(filePath: string, relPath: string, d3RuntimeRoot?: string): string {
+  const stat = requireRegularFileStat(filePath, relPath, '禁止访问符号链接', '目标不是普通文件');
   if (docTextUtils.isOfficeOrPdfFileName(filePath)) {
     if (stat.size > docTextUtils.MAX_DOC_RAW_BYTES) throw new Error(`文档超过 20MB 读取上限：${relPath}`);
     const extracted = docTextUtils.extractDocTextFromFile({
       filePath, fileName: path.basename(filePath), d3RuntimeRoot,
     });
-    if (extracted === undefined) {
-      throw new Error(`无法从文档中提取可读文本（可能是纯扫描图片或加密文档）：${relPath}`);
-    }
+    if (extracted === undefined) throw new Error(`无法从文档中提取可读文本（可能是纯扫描图片或加密文档）：${relPath}`);
     return extracted.text;
   }
   if (stat.size > MAX_FILE_BYTES) throw new Error(`文件超过 1MB 读取上限：${relPath}`);
   const bytes = fs.readFileSync(filePath);
   if (bytes.includes(0)) throw new Error(`拒绝读取二进制文件：${relPath}`);
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  } catch {
-    const ext = path.extname(filePath).toLowerCase();
-    if (['.txt', '.csv', '.tsv', '.md', '.log'].includes(ext)) {
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  catch {
+    if (['.txt', '.csv', '.tsv', '.md', '.log'].includes(path.extname(filePath).toLowerCase())) {
       return new TextDecoder('gb18030', { fatal: false }).decode(bytes);
     }
     throw new Error(`拒绝读取非 UTF-8 二进制文件：${relPath}`);
@@ -244,24 +240,16 @@ function readTextOrExtractedDoc(filePath: string, relPath: string, d3RuntimeRoot
 
 /** 仅供 `read_file` 使用的安全路径解析：支持工作区路径与本会话专属 `channels/<ch>/YYYY-MM-DD/attachments/<file>` 只读访问。 */
 function resolveReadableTargetPath(input: FileOpInput): SafeWorkspacePathResult {
-  const rawPath = readRequiredText(input.args, 'path', false);
-  const segments = pathGuard.校验相对路径段({ rawPath, allowRoot: false });
+  const segments = pathGuard.校验相对路径段({ rawPath: readRequiredText(input.args, 'path', false), allowRoot: false });
   if (segments[0] !== 'channels') return resolveToolPath(input, false);
   const relPath = segments.join('/');
-  if (
-    segments.length !== 5
-    || !/^\d{4}-\d{2}-\d{2}$/u.test(segments[2] ?? '')
-    || segments[3] !== 'attachments'
-  ) {
+  if (segments.length !== 5 || !/^\d{4}-\d{2}-\d{2}$/u.test(segments[2] ?? '') || segments[3] !== 'attachments') {
     throw new Error(`路径越界拦截：仅允许读取渠道附件目录 ${relPath}`);
   }
-  if (segments.some((seg) => pathGuard.是否敏感文件名({ fileName: seg }))) {
-    throw new Error(`禁止读写敏感文件：${relPath}`);
-  }
+  if (segments.some((seg) => pathGuard.是否敏感文件名({ fileName: seg }))) throw new Error(`禁止读写敏感文件：${relPath}`);
   const ws = 解析会话工作区根目录({ bus: input.bus, session: input.session });
   const rawBotId = recordUtils.readNonEmptyText({
-    value: input.session.读取扩展数据('botId') ?? input.session.row.currentBotId,
-    fallback: 'default',
+    value: input.session.读取扩展数据('botId') ?? input.session.row.currentBotId, fallback: 'default',
   });
   const config = input.bus.ReadVal({
     from: 'builtin-tools', plugin: 'resources', key: 'config', reason: '按三层权限计算当前会话可读的子机器人渠道附件范围',
@@ -271,25 +259,14 @@ function resolveReadableTargetPath(input: FileOpInput): SafeWorkspacePathResult 
   const allowedDirs = docTextUtils.buildAllowedChannelDirs({
     botId: rawBotId, workspace: ws.workspaceName, extraChildBotIds,
   });
-  const channelDir = segments[1] ?? '';
-  if (!allowedDirs.has(channelDir)) {
-    throw new Error(`路径越界拦截：禁止跨机器人读取渠道附件 ${relPath}`);
-  }
+  if (!allowedDirs.has(segments[1] ?? '')) throw new Error(`路径越界拦截：禁止跨机器人读取渠道附件 ${relPath}`);
   const channelsDir = input.bus.CallFn({
     from: 'builtin-tools', plugin: 'resources', fn: 'getRuntimeDir', args: ['channels'],
     reason: 'read_file 只读定位本会话专属渠道附件目录',
   });
   const realChannelsRoot = fs.realpathSync.native(channelsDir);
   const resolvedPath = path.resolve(realChannelsRoot, ...segments.slice(1));
-  if (!pathGuard.严格位于目录内({ rootPath: realChannelsRoot, targetPath: resolvedPath, allowRoot: false })) {
-    throw new Error(`路径越界拦截：${relPath}`);
-  }
-  if (fs.existsSync(resolvedPath)) {
-    const realTarget = fs.realpathSync.native(resolvedPath);
-    if (!pathGuard.严格位于目录内({ rootPath: realChannelsRoot, targetPath: realTarget, allowRoot: false })) {
-      throw new Error(`符号链接逃逸拦截：${relPath}`);
-    }
-  }
+  assertInsideRoot(realChannelsRoot, resolvedPath, relPath);
   return { workspaceName: ws.workspaceName, realRoot: realChannelsRoot, resolvedPath, relPath };
 }
 
@@ -482,10 +459,8 @@ export async function 执行搜索文件(input: FileOpInput): Promise<string> {
 
   // 3. 汇总命中结果并附带上限/预算截断提示
   if (hits.length === 0) {
-    if (budgetHit) {
-      return `在 ${guard.relPath} 中未找到匹配 "${query}" 的内容（已达 ${String(MAX_SEARCH_ENTRIES)} 项遍历预算上限，请缩小 path 范围）。`;
-    }
-    return `在 ${guard.relPath} 中未找到匹配 "${query}" 的内容。`;
+    const suffix = budgetHit ? `（已达 ${String(MAX_SEARCH_ENTRIES)} 项遍历预算上限，请缩小 path 范围）` : '';
+    return `在 ${guard.relPath} 中未找到匹配 "${query}" 的内容${suffix}。`;
   }
   const out = [`匹配 "${query}" 共 ${String(hits.length)} 处：`, ...hits];
   if (hits.length >= MAX_SEARCH_HITS) out.push(`…（命中已达 ${String(MAX_SEARCH_HITS)} 条上限）`);
@@ -542,10 +517,7 @@ export async function 执行删除文件(input: FileOpInput): Promise<string> {
   assertNotAborted(input.signal, '删除操作已随会话停止而中止');
   const guard = resolveToolPath(input, false);
   return runWithPathLock(guard.resolvedPath, async () => {
-    const stat = pathGuard.安全读取链接状态({ targetPath: guard.resolvedPath });
-    if (stat === undefined) throw new Error(`文件不存在：${guard.relPath}`);
-    if (stat.isSymbolicLink()) throw new Error(`拒绝删除符号链接：${guard.relPath}`);
-    if (stat.isDirectory()) throw new Error(`delete_file 仅支持删除普通文件，不支持删除目录：${guard.relPath}`);
+    requireRegularFileStat(guard.resolvedPath, guard.relPath, '拒绝删除符号链接', 'delete_file 仅支持删除普通文件，不支持删除目录');
     await fs.promises.unlink(guard.resolvedPath);
     return `已删除文件：${guard.relPath}`;
   });
@@ -553,6 +525,13 @@ export async function 执行删除文件(input: FileOpInput): Promise<string> {
 
 
 // ======================================= 3. 桌面壳任务栏闪烁与 CLI 命令审核执行 =======================================
+
+/** 解析合法 TCP 端口号（1~65535，非法返回 0）。 */
+function readValidPort(raw: unknown): number {
+  const num = Number(raw);
+  if (Number.isInteger(num) && num > 0 && num <= 65_535) return num;
+  return 0;
+}
 
 /**
  * 尽最大努力触发桌面壳任务栏窗口闪烁提醒（无桌面壳或离线时静默返回 `false`）。
@@ -562,35 +541,22 @@ export async function 触发桌面任务栏闪烁(input: {
   readonly bus: Bus;                       /** 总线门面 */
   readonly fromModule: string;             /** 调用来源模块名 */
 }): Promise<boolean> {
-  // 1. 解析桌面壳本地控制端口（环境变量优先，回退至配置 ports.shell）
   const config = input.bus.ReadVal({
     from: input.fromModule, plugin: 'resources', key: 'config', reason: '读取桌面壳 ports.shell 控制口以触发任务栏闪烁提醒',
   });
-  let shellPort = 0;
-  const envPort = Number(process.env.JIMUBOTS_SHELL_PORT);
-  if (Number.isInteger(envPort) && envPort > 0 && envPort <= 65_535) shellPort = envPort;
-  if (shellPort === 0 && recordUtils.isPlainObject(config.raw)) {
-    const cfgPort = Number(recordUtils.toPlainObject(config.raw.ports).shell);
-    if (Number.isInteger(cfgPort) && cfgPort > 0 && cfgPort <= 65_535) shellPort = cfgPort;
-  }
+  let cfgPort = 0;
+  if (recordUtils.isPlainObject(config.raw)) cfgPort = readValidPort(recordUtils.toPlainObject(config.raw.ports).shell);
+  const shellPort = readValidPort(process.env.JIMUBOTS_SHELL_PORT) || cfgPort;
   if (shellPort === 0) return false;
-
-
-  // 2. 向本机桌面壳发送带短超时的 attention 通知
   const ac = new AbortController();
   const timerId = setTimeout(() => ac.abort(), SHELL_ATTENTION_TIMEOUT_MS);
   try {
-    const res = await fetch(`http://127.0.0.1:${String(shellPort)}/shell/attention`, {
-      method: 'POST', signal: ac.signal,
-    });
+    const url = `http://127.0.0.1:${String(shellPort)}/shell/attention`;
+    const res = await fetch(url, { method: 'POST', signal: ac.signal });
     if (!res.ok) return false;
     const rawJson: unknown = await res.json().catch(() => ({}));
     return recordUtils.toPlainObject(rawJson).flashed === true;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timerId);
-  }
+  } catch { return false; } finally { clearTimeout(timerId); }
 }
 
 /** 内置工具 CLI 命令审核卡片内存存储与挂起唤醒调度器。 */
@@ -606,14 +572,10 @@ export class CommandApprovalStore {
   private readonly autoApprovedSessions = new Set<string>();
 
   /** 构造命令审核状态机。 */
-  constructor(deps: { readonly bus: Bus }) {
-    this.bus = deps.bus;
-  }
+  constructor(deps: { readonly bus: Bus }) { this.bus = deps.bus; }
 
   /** 判断指定会话是否已切换为本会话自动放行模式。 */
-  isSessionAutoApproved(sessionId: string): boolean {
-    return this.autoApprovedSessions.has(sessionId);
-  }
+  isSessionAutoApproved(sessionId: string): boolean { return this.autoApprovedSessions.has(sessionId); }
 
   /**
    * 登记一条新的 CLI 命令审核卡片并挂起等待用户拍板（支持超时自动拒绝与会话中止级联取消）。
@@ -683,26 +645,17 @@ export class CommandApprovalStore {
     return out;
   }
 
-  /**
-   * 接收前端审核卡片点击结果并唤醒挂起的命令调用（`approve` / `approve_all` / `deny`）。
-   * 调用方：`BuiltinTools.decideApproval`（由 Web 路由转发）。
-   */
+  /** 接收前端审核卡片点击结果并唤醒挂起的命令调用（`approve` / `approve_all` / `deny`）。 */
   decide(input: DecideApprovalInput): DecideApprovalResponse {
     const cleanId = input.id.trim();
     const entry = this.pending.get(cleanId);
     if (entry === undefined) return { ok: false, found: false, id: cleanId, decision: input.decision };
-    const cleanNote = recordUtils.readNonEmptyText({ value: input.note });
-    if (input.decision === 'approve_all') {
-      this.autoApprovedSessions.add(entry.item.sessionId);
-      entry.settle({ approved: true, decision: 'approve_all', note: cleanNote });
-      return { ok: true, found: true, id: cleanId, decision: 'approve_all', sessionId: entry.item.sessionId };
-    }
-    if (input.decision === 'approve') {
-      entry.settle({ approved: true, decision: 'approve', note: cleanNote });
-      return { ok: true, found: true, id: cleanId, decision: 'approve', sessionId: entry.item.sessionId };
-    }
-    entry.settle({ approved: false, decision: 'deny', note: cleanNote });
-    return { ok: true, found: true, id: cleanId, decision: 'deny', sessionId: entry.item.sessionId };
+    const note = recordUtils.readNonEmptyText({ value: input.note });
+    const decision = input.decision;
+    if (decision === 'approve_all') this.autoApprovedSessions.add(entry.item.sessionId);
+    const approved = decision === 'approve' || decision === 'approve_all';
+    entry.settle({ approved, decision, note });
+    return { ok: true, found: true, id: cleanId, decision, sessionId: entry.item.sessionId };
   }
 
   /** 停机卸载时拒绝并清空全部挂起审核卡片，避免残留未决 Promise。 */
@@ -723,15 +676,8 @@ function clipCmdOutput(text: string): string {
 }
 
 /** 在指定工作目录内安全运行单条 Shell 命令并收集退出码、stdout 与 stderr（支持超时与中止强杀）。 */
-function runShellSubprocess(
-  command: string, cwd: string, timeoutMs: number, signal: AbortSignal,
-): Promise<{
-  readonly exitCode: number;               /** 退出码 */
-  readonly stdout: string;                 /** 标准输出 */
-  readonly stderr: string;                 /** 标准错误 */
-  readonly timedOut: boolean;              /** 是否超时 */
-}> {
-  return new Promise((resolve, reject) => {
+function runShellSubprocess(command: string, cwd: string, timeoutMs: number, signal: AbortSignal) {
+  return new Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }>((resolve, reject) => {
     // 1. 按当前操作系统选择 Shell 解释器并拉起无窗口子进程
     const isWin = process.platform === 'win32';
     const shellBin = isWin ? 'powershell.exe' : 'bash';
@@ -740,42 +686,32 @@ function runShellSubprocess(
       cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
     });
 
-
     // 2. 绑定超时定时器、AbortSignal 强杀回调与幂等收尾函数
     let stdoutBuf = '';
     let stderrBuf = '';
     let timedOut = false;
     let settled = false;
-    const killChild = (): void => {
-      try { child.kill('SIGTERM'); } catch { /* 忽略已退出进程异常 */ }
-    };
-    const onAbort = (): void => { killChild(); };
-    signal.addEventListener('abort', onAbort, { once: true });
+    const killChild = (): void => { try { child.kill('SIGTERM'); } catch { /* 忽略已退出进程异常 */ } };
+    signal.addEventListener('abort', killChild, { once: true });
     const timerId = setTimeout(() => { timedOut = true; killChild(); }, timeoutMs);
     const finish = (cb: () => void): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timerId);
-      signal.removeEventListener('abort', onAbort);
+      signal.removeEventListener('abort', killChild);
       cb();
     };
 
-
     // 3. 限流采集输出缓冲并在进程退出/出错时兑现结果
-    child.stdout.on('data', (chunk: Uint8Array) => {
-      if (stdoutBuf.length <= MAX_OUTPUT_CHARS + 512) stdoutBuf += String(chunk);
-    });
-    child.stderr.on('data', (chunk: Uint8Array) => {
-      if (stderrBuf.length <= MAX_OUTPUT_CHARS + 512) stderrBuf += String(chunk);
-    });
+    const maxBuf = MAX_OUTPUT_CHARS + 512;
+    child.stdout.on('data', (chunk: Uint8Array) => { if (stdoutBuf.length <= maxBuf) stdoutBuf += String(chunk); });
+    child.stderr.on('data', (chunk: Uint8Array) => { if (stderrBuf.length <= maxBuf) stderrBuf += String(chunk); });
     child.on('error', (err) => { finish(() => { reject(err); }); });
     child.on('close', (code) => {
       finish(() => {
         resolve({
-          exitCode: typeof code === 'number' ? code : 0,
-          stdout: clipCmdOutput(stdoutBuf.trimEnd()),
-          stderr: clipCmdOutput(stderrBuf.trimEnd()),
-          timedOut,
+          exitCode: typeof code === 'number' ? code : 0, timedOut,
+          stdout: clipCmdOutput(stdoutBuf.trimEnd()), stderr: clipCmdOutput(stderrBuf.trimEnd()),
         });
       });
     });

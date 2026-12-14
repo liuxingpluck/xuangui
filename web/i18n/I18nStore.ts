@@ -1,8 +1,6 @@
 /**
  * 玄圭AI 前端统一国际化模块（Zustand 5 + 4 语种对照词典 + 零外部 i18n 依赖）。
- * 1. 语种管理：支持 `zh-CN` / `zh-TW` / `en-US` / `ja-JP` 切换，自动持久化至 localStorage 并同步 `<html lang>`。
- * 2. 词典真源：以 `[zh-CN, zh-TW, en-US, ja-JP]` 四元组单一真源维护全站多语言词条，缺失时自动回退简体中文。
- * 3. 导出与调用：提供 `useI18n()` Hook、非 React `translate()` 及 `SETTINGS_CATEGORY_KEY_MAP`，供 `App.tsx` 与设置页等全站视图复用。
+ * 支持 zh-CN / zh-TW / en-US / ja-JP 实时切换与 localStorage 持久化。
  */
 import * as react from 'react';
 import * as zustand from 'zustand';
@@ -11,32 +9,19 @@ import * as storageUtils from '../utils/CommonUtils.ts';
 
 // ======================================= 语种常量、下拉选项与四语种词典真源 =======================================
 
-/** 前端支持的应用区域语言联合类型。 */
 export type AppLocale = 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP';
-
-/** 浏览器 localStorage 持久化当前界面语言的固定键名。 */
-export const LOCALE_STORAGE_KEY = 'jb:ui:locale:v1';
-
-/** 缺省默认语言（简体中文）。 */
-export const DEFAULT_LOCALE: AppLocale = 'zh-CN';
-
-/** 语种代码到四元组下标的固定映射。 */
+const LOCALE_STORAGE_KEY = 'jb:ui:locale:v1';
+const DEFAULT_LOCALE: AppLocale = 'zh-CN';
 const LOCALE_INDEX: Readonly<Record<AppLocale, 0 | 1 | 2 | 3>> = { 'zh-CN': 0, 'zh-TW': 1, 'en-US': 2, 'ja-JP': 3 };
 
-/** 单条界面语言下拉选项描述结构。 */
-export interface LocaleOptionItem {
-  readonly value: AppLocale;    /** 标准 BCP 47 区域语言代码 */
-  readonly label: string;       /** 原生语言显示名称 */
-}
-
 /** 设置页与全站语言切换器统一使用的 4 语种选项清单。 */
-export const LOCALE_OPTIONS: readonly LocaleOptionItem[] = [
+export const LOCALE_OPTIONS: readonly { readonly value: AppLocale; readonly label: string }[] = [
   { value: 'zh-CN', label: '简体中文' }, { value: 'zh-TW', label: '繁體中文' },
   { value: 'en-US', label: 'English' }, { value: 'ja-JP', label: '日本語' },
 ];
 
-/** 四语种对照词典真源：元组顺序固定为 `[zh-CN, zh-TW, en-US, ja-JP]`。 */
-export const I18N_DICT = {
+/** 四语种对照词典真源：[zh-CN, zh-TW, en-US, ja-JP]。 */
+const I18N_DICT = {
   'brand.name': ['玄圭AI', '玄圭AI', 'XuanGui AI', '玄圭AI'],
   'brand.titlePattern': ['{brand}{version} · {health}', '{brand}{version} · {health}', '{brand}{version} · {health}',
     '{brand}{version} · {health}'],
@@ -67,12 +52,9 @@ export const I18N_DICT = {
   'nav.knowledge': ['知识库', '知識庫', 'Knowledge', 'ナレッジ'],
   'nav.knowledgeTooltip': ['知识库正文沉淀与双链管理', '知識庫正文沉澱與雙鏈管理', 'Knowledge vault and backlink graph', 'ナレッジベースと双方向リンク管理'],
   'nav.modelTree': ['模型树', '模型樹', 'Model Tree', 'モデルツリー'],
-  'nav.modelTreeTooltip': [
-    '模型树因果画布、中转台提炼与第一性原理工作台（独立可插拔插件）',
-    '模型樹因果畫布、中轉台提煉與第一性原理工作台（獨立可插拔外掛）',
+  'nav.modelTreeTooltip': ['模型树因果画布、中转台提炼与第一性原理工作台（独立可插拔插件）', '模型樹因果畫布、中轉台提煉與第一性原理工作台（獨立可插拔外掛）',
     'Causal Model Tree canvas, transfer desk, and first-principles workbench (pluggable)',
-    '因果モデルツリー・キャンバス＆中継ノート（独立プラグイン）',
-  ],
+    '因果モデルツリー・キャンバス＆中継ノート（独立プラグイン）'],
   'nav.refresh': ['刷新', '重整', 'Refresh', '更新'],
   'nav.refreshAria': ['刷新并重载', '重新整理並重新載入', 'Refresh and reload', '更新して再読み込み'],
   'nav.refreshTooltip': ['刷新服务端配置、运行状态并重载页面', '重新整理服務端設定、運行狀態並重新載入頁面',
@@ -101,8 +83,8 @@ export const I18N_DICT = {
   'settings.sync.synced': ['已同步 config.yaml', '已同步 config.yaml', 'Synced config.yaml', 'config.yaml 同期済み'],
   'settings.sync.reconnecting': ['重连同步流...', '重連同步流...', 'Reconnecting sync…', '再接続中…'],
   'settings.sync.tooltip': ['配置版本 rev #{revision} · 外部编辑 config.yaml 自动同步',
-    '設定版本 rev #{revision} · 外部編輯 config.yaml 自動同步', 'Config rev #{revision} · Auto-syncs external edits to config.yaml',
-    '設定 rev #{revision} · config.yaml 外部変更同期'],
+    '設定版本 rev #{revision} · 外部編輯 config.yaml 自動同步',
+    'Config rev #{revision} · Auto-syncs external edits to config.yaml', '設定 rev #{revision} · config.yaml 外部変更同期'],
   'settings.reloadTooltip': ['手动重载 config.yaml', '手動重新載入 config.yaml', 'Reload config.yaml manually',
     'config.yaml を手動再読み込み'],
   'settings.cat.general.label': ['常规', '一般', 'General', '一般'],
@@ -114,18 +96,14 @@ export const I18N_DICT = {
     'general language theme appearance dark light green default model token',
     '一般 言語 language テーマ ダーク グリーン 既定モデル トークン token'],
   'settings.cat.providers.label': ['供应商', '供應商', 'Providers', 'プロバイダー'],
-  'settings.cat.providers.desc': [
-    '查看 Antigravity（ACP / CLI）多账号 Claude 与 Gemini 实时额度及全部上游供应商。',
+  'settings.cat.providers.desc': ['查看 Antigravity（ACP / CLI）多账号 Claude 与 Gemini 实时额度及全部上游供应商。',
     '檢視 Antigravity（ACP / CLI）多帳號 Claude 與 Gemini 即時額度及全部上游供應商。',
     'Inspect Antigravity (ACP / CLI) multi-account Claude & Gemini live quotas and upstream providers.',
-    'Antigravity（ACP / CLI）の Claude・Gemini リアルタイム枠と全プロバイダーを確認します。',
-  ],
-  'settings.cat.providers.kw': [
-    '供应商 provider antigravity agy acp cli 额度 quota claude gemini 百炼 magpie',
+    'Antigravity（ACP / CLI）の Claude・Gemini リアルタイム枠と全プロバイダーを確認します。'],
+  'settings.cat.providers.kw': ['供应商 provider antigravity agy acp cli 额度 quota claude gemini 百炼 magpie',
     '供應商 provider antigravity agy acp cli 額度 quota claude gemini 百煉 magpie',
     'providers antigravity agy acp cli quota claude gemini magpie',
-    'プロバイダー provider antigravity agy acp cli 枠 quota claude gemini',
-  ],
+    'プロバイダー provider antigravity agy acp cli 枠 quota claude gemini'],
   'settings.cat.models.label': ['模型', '模型', 'Models', 'モデル'],
   'settings.cat.models.desc': ['切换全局默认模型，查看供应商与思考档位支持。', '切換全域預設模型，檢視供應商與思考檔位支援。',
     'Switch the global default model and inspect providers and reasoning tiers.', '既定モデルの切り替えやプロバイダー・推論レベルを確認します。'],
@@ -159,8 +137,9 @@ export const I18N_DICT = {
   'settings.cat.storage.desc': ['查看 6 大核心数据目录、SQLite 数据库与三轨日志路径。', '檢視 6 大核心資料目錄、SQLite 資料庫與三軌日誌路徑。',
     'Inspect the 6 core data directories, SQLite database, and 3-track log paths.',
     '6つの主要データディレクトリ、SQLite DB、3系統ログのパスを確認します。'],
-  'settings.cat.storage.kw': ['存储 目录 channels memory logs storage sqlite', '儲存 目錄 channels memory logs storage sqlite',
-    'storage directories channels memory logs sqlite', 'ストレージ ディレクトリ channels memory logs sqlite'],
+  'settings.cat.storage.kw': ['存储 目录 channels memory logs storage sqlite',
+    '儲存 目錄 channels memory logs storage sqlite', 'storage directories channels memory logs sqlite',
+    'ストレージ ディレクトリ channels memory logs sqlite'],
   'settings.cat.dev.label': ['开发', '開發', 'Developer', '開発'],
   'settings.cat.dev.desc': ['配置本机源码根目录与编辑器命令，保存即写回 config.yaml。', '設定本機原始碼根目錄與編輯器命令，儲存即寫回 config.yaml。',
     'Configure local source root directory and editor command; saves to config.yaml.',
@@ -184,7 +163,8 @@ export const I18N_DICT = {
   'settings.msg.jobEnabled': ['已启用', '已啟用', 'enabled', '有効化しました'],
   'settings.msg.jobStateChanged': ['定时任务「{name}」{state}', '排程任務「{name}」{state}', 'Scheduled job "{name}" {state}',
     '定期ジョブ「{name}」を{state}'],
-  'settings.msg.jobToggleFailed': ['切换定时任务状态失败', '切換排程任務狀態失敗', 'Failed to toggle scheduled job', '定期ジョブ状態の切り替えに失敗しました'],
+  'settings.msg.jobToggleFailed': ['切换定时任务状态失败', '切換排程任務狀態失敗', 'Failed to toggle scheduled job',
+    '定期ジョブ状態の切り替えに失敗しました'],
   'settings.msg.jobIntervalUpdated': ['「{name}」间隔已更新为每 {minutes} 分钟', '「{name}」間隔已更新為每 {minutes} 分鐘',
     'Updated "{name}" interval to every {minutes} min', '「{name}」の間隔を {minutes} 分ごとに更新しました'],
   'settings.msg.jobIntervalFailed': ['修改定时任务间隔失败', '修改排程任務間隔失敗', 'Failed to update job interval', 'ジョブ間隔の更新に失敗しました'],
@@ -273,8 +253,7 @@ export const I18N_DICT = {
   'settings.bots.wsDesc': ['工具读写与命令执行默认绑定的授权工作区', '工具讀寫與命令執行預設綁定的授權工作區',
     'Authorized workspace bound to tool file access and command execution', 'ツール入出力やコマンド実行に割り当てる承認済みワークスペース'],
   'settings.bots.parentTitle': ['归属父级机器人', '歸屬父級機器人', 'Parent Bot', '親ボット'],
-  'settings.bots.parentDesc': ['单层子会话归属：主人经父级机器人可审计其记录，非主人仍严格隔离',
-    '單層子工作階段歸屬：主人經父級機器人可稽核其記錄，非主人仍嚴格隔離',
+  'settings.bots.parentDesc': ['单层子会话归属：主人经父级机器人可审计其记录，非主人仍严格隔离', '單層子工作階段歸屬：主人經父級機器人可稽核其記錄，非主人仍嚴格隔離',
     'Single-level child session: Master may audit via parent bot while guests stay isolated',
     '単層子セッション：マスターのみ親ボットから監査可能、外部ユーザーは完全隔離'],
   'settings.bots.parentNone': ['顶级独立机器人（无父级）', '頂級獨立機器人（無父級）', 'Top-level Bot (None)', 'トップレベル（親なし）'],
@@ -332,8 +311,7 @@ export const I18N_DICT = {
   'settings.scheduler.runNow': ['立即运行', '立即運行', 'Run Now', '今すぐ実行'],
   'settings.plugins.externalTitle': ['外部插件服务', '外部外掛服務', 'External Plugin Services', '外部プラグインサービス'],
   'settings.plugins.externalHint': ['已探活 {online} / {total} 项外部能力服务（Magpie / VGR）',
-    '已探活 {online} / {total} 項外部能力服務（Magpie / VGR）',
-    'Probed {online} / {total} external services (Magpie / VGR)',
+    '已探活 {online} / {total} 項外部能力服務（Magpie / VGR）', 'Probed {online} / {total} external services (Magpie / VGR)',
     '疎通確認 {online} / {total} 外部サービス（Magpie / VGR）'],
   'settings.plugins.reprobe': ['重新探活', '重新探活', 'Re-probe', '再疎通確認'],
   'settings.plugins.noSummary': ['未返回探活说明', '未傳回探活說明', 'No probe summary returned', '説明なし'],
@@ -389,7 +367,8 @@ export const I18N_DICT = {
     '有効なソース検出時、トレース内の src/ パスをエディタで直接開けます（prompts/ は常時プレビュー可）'],
   'settings.dev.statusTitle': ['映射状态', '映射狀態', 'Mapping Status', 'マッピング状態'],
   'settings.dev.statusDesc': ['由服务端实时探测 dev.source_dir 下是否存在有效源码', '由服務端即時偵測 dev.source_dir 下是否存在有效原始碼',
-    'Server probes whether valid source files exist under dev.source_dir', 'dev.source_dir 配下の有効なソースをサーバーがリアルタイム検証します'],
+    'Server probes whether valid source files exist under dev.source_dir',
+    'dev.source_dir 配下の有効なソースをサーバーがリアルタイム検証します'],
   'settings.dev.statusUnmapped': ['未映射源码', '未映射原始碼', 'Unmapped', '未マッピング'],
   'settings.dev.statusMapped': ['源码已激活', '原始碼已啟用', 'Source Active', 'ソース有効'],
   'settings.dev.sourceDirTitle': ['源码根目录', '原始碼根目錄', 'Source Root Directory', 'ソースルートディレクトリ'],
@@ -412,41 +391,22 @@ export const I18N_DICT = {
 
 // ======================================= 翻译键类型、设置分类映射与 Zustand Store =======================================
 
-/** 全部受控的国际化翻译键名联合类型。 */
 export type I18nKey = keyof typeof I18N_DICT;
+type I18nVars = Readonly<Record<string, string | number>>;
+type SettingsCatId =
+  | 'general' | 'providers' | 'models' | 'bots' | 'channels' | 'scheduler' | 'plugins' | 'storage' | 'dev';
+type CatKeyTriple = { readonly label: I18nKey; readonly desc: I18nKey; readonly kw: I18nKey };
+const catKeys = <K extends SettingsCatId>(k: K): CatKeyTriple => ({
+  label: `settings.cat.${k}.label` as I18nKey, desc: `settings.cat.${k}.desc` as I18nKey,
+  kw: `settings.cat.${k}.kw` as I18nKey,
+});
 
-/** 翻译变量插值键值对字典类型。 */
-export type I18nVars = Readonly<Record<string, string | number>>;
-
-/** 设置页 8 大分类 ID 到国际化词条键的三元组映射表。 */
-export const SETTINGS_CATEGORY_KEY_MAP: Readonly<
-  Record<
-    'general' | 'providers' | 'models' | 'bots' | 'channels' | 'scheduler' | 'plugins' | 'storage' | 'dev',
-    { readonly label: I18nKey; readonly desc: I18nKey; readonly kw: I18nKey }
-  >
-> = {
-  general: { label: 'settings.cat.general.label', desc: 'settings.cat.general.desc', kw: 'settings.cat.general.kw' },
-  providers: {
-    label: 'settings.cat.providers.label', desc: 'settings.cat.providers.desc', kw: 'settings.cat.providers.kw',
-  },
-  models: { label: 'settings.cat.models.label', desc: 'settings.cat.models.desc', kw: 'settings.cat.models.kw' },
-  bots: { label: 'settings.cat.bots.label', desc: 'settings.cat.bots.desc', kw: 'settings.cat.bots.kw' },
-  channels: {
-    label: 'settings.cat.channels.label', desc: 'settings.cat.channels.desc', kw: 'settings.cat.channels.kw',
-  },
-  scheduler: {
-    label: 'settings.cat.scheduler.label', desc: 'settings.cat.scheduler.desc', kw: 'settings.cat.scheduler.kw',
-  },
-  plugins: { label: 'settings.cat.plugins.label', desc: 'settings.cat.plugins.desc', kw: 'settings.cat.plugins.kw' },
-  storage: { label: 'settings.cat.storage.label', desc: 'settings.cat.storage.desc', kw: 'settings.cat.storage.kw' },
-  dev: { label: 'settings.cat.dev.label', desc: 'settings.cat.dev.desc', kw: 'settings.cat.dev.kw' },
+/** 设置页分类 ID 到国际化词条键的三元组映射表。 */
+export const SETTINGS_CATEGORY_KEY_MAP: Readonly<Record<SettingsCatId, CatKeyTriple>> = {
+  general: catKeys('general'), providers: catKeys('providers'), models: catKeys('models'),
+  bots: catKeys('bots'), channels: catKeys('channels'), scheduler: catKeys('scheduler'),
+  plugins: catKeys('plugins'), storage: catKeys('storage'), dev: catKeys('dev'),
 };
-
-/** 国际化全局状态切片契约。 */
-export interface I18nStoreState {
-  readonly locale: AppLocale;                          /** 当前激活的区域语言代码 */
-  readonly setLocale: (nextLocale: AppLocale) => void; /** 切换界面语言并持久化 */
-}
 
 /** 将未知来源的语言值规整为合法 AppLocale，不合法时回落简体中文。 */
 export function normalizeAppLocale(raw: unknown): AppLocale {
@@ -454,12 +414,10 @@ export function normalizeAppLocale(raw: unknown): AppLocale {
   return DEFAULT_LOCALE;
 }
 
-/** 同步更新 HTML 根元素的 lang 属性，保障无障碍朗读与排版策略一致。 */
 function applyLocaleToDom(locale: AppLocale): void {
-  if (typeof document !== 'undefined' && document.documentElement !== null) document.documentElement.lang = locale;
+  if (typeof document !== 'undefined' && document.documentElement) document.documentElement.lang = locale;
 }
 
-/** 启动期读取本地持久化语言偏好并立即应用到根 DOM。 */
 function loadInitialLocale(): AppLocale {
   const cached = storageUtils.readStorageString({ key: LOCALE_STORAGE_KEY, fallback: DEFAULT_LOCALE });
   const resolved = normalizeAppLocale(cached);
@@ -467,8 +425,7 @@ function loadInitialLocale(): AppLocale {
   return resolved;
 }
 
-/** 按指定语种查找词条并执行 `{name}` 占位符插值，缺失时安全回退简体中文。 */
-export function translateForLocale(locale: AppLocale, key: I18nKey, vars?: I18nVars): string {
+function translateForLocale(locale: AppLocale, key: I18nKey, vars?: I18nVars): string {
   const row = I18N_DICT[key];
   const template: string = row[LOCALE_INDEX[locale]] || row[0];
   if (vars === undefined) return template;
@@ -478,10 +435,9 @@ export function translateForLocale(locale: AppLocale, key: I18nKey, vars?: I18nV
   });
 }
 
-/** 全局国际化 Zustand 5 Store 实例。 */
-export const useI18nStore = zustand.create<I18nStoreState>((set, get) => ({
+type I18nStoreState = { readonly locale: AppLocale; readonly setLocale: (next: AppLocale) => void };
+const useI18nStore = zustand.create<I18nStoreState>((set, get) => ({
   locale: loadInitialLocale(),
-  /** 切换当前界面语言，同步更新 localStorage 与根元素 lang 属性。 */
   setLocale(nextLocale): void {
     const resolved = normalizeAppLocale(nextLocale);
     if (get().locale === resolved) return;
@@ -491,21 +447,17 @@ export const useI18nStore = zustand.create<I18nStoreState>((set, get) => ({
   },
 }));
 
-/** 非 React 模块（Store / 工具函数）直接读取当前语言并执行词条翻译。 */
-export function translate(key: I18nKey, vars?: I18nVars): string {
-  return translateForLocale(useI18nStore.getState().locale, key, vars);
-}
+/** 非 React 模块直接读取当前语言并执行词条翻译。 */
+export const translate = (key: I18nKey, vars?: I18nVars): string =>
+  translateForLocale(useI18nStore.getState().locale, key, vars);
 
 /** React 组件多语言消费 Hook：订阅当前语言变化并在切换时零刷新重绘界面。 */
 export function useI18n(): {
-  readonly locale: AppLocale;                               /** 当前激活语种 */
-  readonly setLocale: (nextLocale: AppLocale) => void;      /** 切换语种回调 */
-  readonly t: (key: I18nKey, vars?: I18nVars) => string;    /** 词条翻译函数 */
+  readonly locale: AppLocale; readonly setLocale: (nextLocale: AppLocale) => void;
+  readonly t: (key: I18nKey, vars?: I18nVars) => string;
 } {
   const locale = useI18nStore((state) => state.locale);
   const setLocale = useI18nStore((state) => state.setLocale);
-  const t = react.useCallback(
-    (key: I18nKey, vars?: I18nVars): string => translateForLocale(locale, key, vars), [locale],
-  );
+  const t = react.useCallback((k: I18nKey, v?: I18nVars): string => translateForLocale(locale, k, v), [locale]);
   return { locale, setLocale, t };
 }

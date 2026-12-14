@@ -2,9 +2,7 @@
  * 积木 AI 「知识库」右侧宽屏沉浸式 Markdown/TipTap 编辑工作台组件（KnowledgeEditorPane）：
  * 1. 采用 84% 舒适居中阅读列（max-width: 1080px），顶栏支持「← 返回」、复制直达链接、可点父级面包屑与大标题直改；
  * 2. 属性行聚焦「#标签 + 所属上级 + [[关联知识]]」三项核心组织能力，内置 404 兼容回退读写接口与双向链接同步；
- * 3. 主体全尺寸挂载 RichTextEditor 自动保存正文，下方内嵌直属子内容极速拆解区与可折叠历史演进/关联会话底栏；
- * 4. 导出：KnowledgeEditorPane、KnowledgeEditorPaneProps、saveKbNode、deleteKbNode。
- * 挂载方：web/plugins/knowledge/KnowledgeView.tsx。
+ * 3. 主体全尺寸挂载 RichTextEditor 自动保存正文，下方内嵌直属子内容极速拆解区与可折叠历史演进/关联会话底栏。
  */
 import {
   ApartmentOutlined, ArrowLeftOutlined, DeleteOutlined, DownOutlined, FolderOpenOutlined,
@@ -14,6 +12,7 @@ import { App, Button, Input, Popconfirm, Select, Tag, type InputRef } from 'antd
 import * as react from 'react';
 import * as apiClient from '../../core/ApiClient.ts';
 import * as httpBase from '../../core/HttpBase.ts';
+import { useDocAutosave } from '../../shared/AutosaveDocHook.ts';
 import * as hierarchyLayout from '../../shared/knowledge-graph/KnowledgeHierarchyLayout.ts';
 import { KnowledgeMasteryBadge } from '../../shared/knowledge-graph/KnowledgeMasteryWidgets.tsx';
 import { RichTextEditor } from '../../shared/RichTextEditor.tsx';
@@ -22,22 +21,7 @@ import * as utils from '../../utils/CommonUtils.ts';
 import * as sidebarMod from './KnowledgeSidebar.tsx';
 
 
-// ======================================= 1. 常量与知识库读写兼容封装 =======================================
-
-/** 正文停手防抖自动保存延迟（1.2 秒）。 */
-const SUMMARY_AUTOSAVE_MS = 1_200;
-
-/** 当前正在编辑文档的基线元信息（用于切篇与卸载时的脏草稿兜底落盘）。 */
-interface ActiveDocMeta {
-  /** 当前编辑知识文档唯一标识。 */
-  readonly id: string;
-  /** 归属机器人 ID。 */
-  readonly botId: string;
-  /** 最近已落盘的知识文档标题。 */
-  readonly title: string;
-  /** 最近已落盘的正文 Markdown 摘要基线。 */
-  readonly savedSummary: string;
-}
+// ======================================= 1. 知识库读写兼容与双向链接同步 =======================================
 
 /** 优先调用 POST ./api/kb/docs 保存知识文档；仅 404 时兼容回退至思考图写入接口。 */
 export async function saveKbNode(payload: apiClient.UpsertThinkingNodePayload): Promise<mapTypes.ThinkingNodeItem> {
@@ -59,19 +43,15 @@ export async function deleteKbNode(input: { readonly id: string }): Promise<read
   }
 }
 
-/** 批量同步双向链接 [[关联知识]] 增删变更到服务端（顺序提交防并发覆盖）。 */
 async function syncBidirectionalLinks(
   node: mapTypes.ThinkingNodeItem, allNodes: readonly mapTypes.ThinkingNodeItem[],
   prevIds: readonly string[], nextIds: readonly string[],
 ): Promise<boolean> {
-  // 1. 计算新增与移除的双向链接差集，无变化时直接跳过网络提交
   const prevSet = new Set(prevIds); const nextSet = new Set(nextIds);
   const added = nextIds.filter((id) => !prevSet.has(id));
   const removed = prevIds.filter((id) => !nextSet.has(id));
   if (added.length === 0 && removed.length === 0) return false;
 
-
-  // 2. 顺序提交新增关联与解绑请求（解绑时同步清理互为父子的 parentId 关系）
   const nodeById = new Map(allNodes.map((item) => [item.id, item]));
   for (const linkNodeId of added) {
     await saveKbNode({ id: node.id, botId: node.botId, title: node.title, linkNodeId, actor: 'human/manual' });
@@ -96,30 +76,25 @@ async function syncBidirectionalLinks(
 
 // ======================================= 2. 属性契约与内嵌子内容/历史底栏子组件 =======================================
 
-/** 知识库宽屏编辑区组件属性契约。 */
 export interface KnowledgeEditorPaneProps {
-  readonly node: mapTypes.ThinkingNodeItem;                                                     /** 当前选中的知识节点对象 */
-  readonly allNodes: readonly mapTypes.ThinkingNodeItem[];                                      /** 当前全部知识节点列表 */
-  readonly allChecks: readonly mapTypes.ThinkingCheckItem[];                                    /** 关联检查与用法台账 */
-  readonly sessionNodes: readonly mapTypes.SessionMapNode[];                                    /** 同机器人会话目录 */
-  readonly botName?: string;                                                                    /** 可选来源机器人展示名称 */
-  readonly isDrawer?: boolean;                                                                  /** 是否在画布右侧抽屉内紧凑渲染 */
-  readonly backLabel?: string;                                                                  /** 返回按钮自定义中文文案 */
-  readonly onBackToBoard: () => void;                                                           /** 返回卡片墙或收起抽屉回调 */
-  readonly onSelectNode: (input: { readonly nodeId: string }) => void;                          /** 跳转父/子知识文档回调 */
-  /** 点击关联会话项跳回对应机器人会话流回调。 */
+  readonly node: mapTypes.ThinkingNodeItem;
+  readonly allNodes: readonly mapTypes.ThinkingNodeItem[];
+  readonly allChecks: readonly mapTypes.ThinkingCheckItem[];
+  readonly sessionNodes: readonly mapTypes.SessionMapNode[];
+  readonly botName?: string;
+  readonly isDrawer?: boolean;
+  readonly backLabel?: string;
+  readonly onBackToBoard: () => void;
+  readonly onSelectNode: (input: { readonly nodeId: string }) => void;
   readonly onJumpSession: (input: { readonly botId: string; readonly sessionId: string }) => void;
-  /** 删除当前知识条目成功后的列表清理回调。 */
   readonly onDeleted: (input: { readonly deletedIds: readonly string[] }) => void;
-  readonly onGraphMutated: () => void;                                                          /** 修改保存成功后刷新回调 */
+  readonly onGraphMutated: () => void;
 }
 
-/** 内嵌直属子内容管理区（回车极速创建 + 跳转编辑 + 独立加锁级联删除）。 */
 function SubitemsSection(props: {
   readonly node: mapTypes.ThinkingNodeItem; readonly allNodes: readonly mapTypes.ThinkingNodeItem[];
   readonly onSelectNode: (input: { readonly nodeId: string }) => void; readonly onGraphMutated: () => void;
 }): react.JSX.Element {
-  // 1. 维护子内容草稿、创建/删除忙碌态并计算直属子文档排序与后代计数
   const { message: antdMsg } = App.useApp();
   const [titleDraft, setTitleDraft] = react.useState('');
   const [creating, setCreating] = react.useState(false);
@@ -129,7 +104,6 @@ function SubitemsSection(props: {
   react.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   react.useEffect(() => { setTitleDraft(''); }, [props.node.id]);
 
-  // 筛选直属子内容并按 sortOrder 升序、最新更新时间倒序排列
   const directChildren = react.useMemo(() => props.allNodes
     .filter((item) => item.parentId === props.node.id)
     .sort((a, b) => {
@@ -138,9 +112,6 @@ function SubitemsSection(props: {
     }), [props.allNodes, props.node.id]);
   const childCountsMap = react.useMemo(() => sidebarMod.buildKnowChildCounts(props.allNodes), [props.allNodes]);
 
-
-  // 2. 定义回车极速新增直属子内容与按 ID 加锁级联删除操作
-  /** 回车或点击添加后创建直属子文档，并在解锁 disabled 后自动聚焦以支持连续拆解。 */
   const handleAddSubitem = async (): Promise<void> => {
     const clean = titleDraft.trim();
     if (clean.length === 0 || creating) return;
@@ -161,7 +132,6 @@ function SubitemsSection(props: {
     }
   };
 
-  /** 二次确认后级联删除指定子内容，按子项 ID 独立加锁以支持连续操作。 */
   const handleDeleteChild = async (childId: string): Promise<void> => {
     if (busyIds.has(childId)) return;
     setBusyIds((prev) => new Set(prev).add(childId));
@@ -172,8 +142,6 @@ function SubitemsSection(props: {
     finally { if (mountedRef.current) setBusyIds((p) => { const n = new Set(p); n.delete(childId); return n; }); }
   };
 
-
-  // 3. 渲染子内容标题栏、极速添加输入行与直属子内容列表
   return (
     <section className="jb-know-subitems" aria-label="直属子内容管理">
       <div className="jb-know-subitems__head">
@@ -221,19 +189,16 @@ function SubitemsSection(props: {
   );
 }
 
-/** 底部可折叠「历史演进版本 + 关联会话记录」紧凑区块。 */
 function EditorFooterPanel(props: {
   readonly node: mapTypes.ThinkingNodeItem; readonly allChecks: readonly mapTypes.ThinkingCheckItem[];
   readonly sessionNodes: readonly mapTypes.SessionMapNode[];
   readonly onJumpSession: (input: { readonly sessionId: string }) => void;
 }): react.JSX.Element {
-  // 1. 维护底部折叠开关并汇总历史演进版本与关联会话记录
   const [open, setOpen] = react.useState(false);
   const { node } = props;
   const sortedRevisions = [...node.revisions].sort(
     (a, b) => (a.version !== b.version ? b.version - a.version : b.atMs - a.atMs),
   );
-  // 合并节点直连会话与检查台账关联会话，并匹配会话可读标题与用法备注
   const sessionById = new Map(props.sessionNodes.map((s) => [s.id, s]));
   const relatedChecks = props.allChecks.filter((c) => c.nodeId === node.id);
   const sessionIds = new Set<string>(node.sessionIds);
@@ -247,8 +212,6 @@ function EditorFooterPanel(props: {
     return { sessionId: sid, label, check: relatedChecks.find((c) => c.sessionId === sid) };
   });
 
-
-  // 2. 渲染可折叠顶条及双列历史版本/关联会话明细面板
   return (
     <section className="jb-know-editor__footer" aria-label="知识演进历史与关联会话">
       <button type="button" className="jb-know-editor__footer-toggle" aria-expanded={open}
@@ -312,150 +275,37 @@ function EditorFooterPanel(props: {
 
 // ======================================= 3. 知识库宽屏编辑主组件 =======================================
 
-/**
- * 渲染宽屏沉浸式知识正文编辑区（返回与面包屑 + 标签/上级/双链 + 富文本 + 子内容 + 折叠演进）。
- * 挂载方：web/plugins/knowledge/KnowledgeView.tsx。
- */
+/** 渲染宽屏沉浸式知识正文编辑区（返回与面包屑 + 标签/上级/双链 + 富文本 + 子内容 + 折叠演进）。 */
 export function KnowledgeEditorPane(props: KnowledgeEditorPaneProps): react.JSX.Element {
   const { message: antdMsg } = App.useApp();
   const { node } = props;
-
-
-  // 1. 标题/正文草稿、保存状态与防串写引用
-  const [draft, setDraft] = react.useState({ nodeId: node.id, title: node.title, summary: node.summary, tag: '' });
-  const [savingBody, setSavingBody] = react.useState(false);
   const [mutatingMeta, setMutatingMeta] = react.useState(false);
+  const onMutatedRef = react.useRef(props.onGraphMutated);
+  onMutatedRef.current = props.onGraphMutated;
 
-  const r = react.useRef<{
-    mounted: boolean; timer: number | undefined; savingLock: boolean;
-    inFlight: { readonly id: string; readonly summary: string } | null; deletedId: string;
-    prevId: string; savedTitle: string; savedSummary: string;
-    titleDraft: string; summaryDraft: string; meta: ActiveDocMeta; onMutated: () => void;
-  }>({
-    mounted: true, timer: undefined, savingLock: false, inFlight: null, deletedId: '',
-    prevId: node.id, savedTitle: node.title, savedSummary: node.summary,
-    titleDraft: draft.title, summaryDraft: draft.summary, onMutated: props.onGraphMutated,
-    meta: { id: node.id, botId: node.botId, title: node.title, savedSummary: node.summary },
+  const doc = useDocAutosave({
+    docId: node.id, enabled: true, title: node.title, body: node.summary,
+    meta: { botId: node.botId, title: node.title },
+    bodyOkMsg: '已保存知识正文', bodyErrMsg: '保存知识正文失败',
+    titleOkMsg: '已更新知识标题', titleErrMsg: '更新知识标题失败',
+    onSaveBody: async (id, summary, m) => {
+      await saveKbNode({ id, botId: m.botId, title: m.title, summary, actor: 'human/manual' });
+      onMutatedRef.current();
+    },
+    onSaveTitle: async (id, title, m) => {
+      await saveKbNode({ id, botId: m.botId, title, actor: 'human/manual' });
+      onMutatedRef.current();
+    },
   });
-  // 仅当渲染仍停留在当前草稿所属节点时更新活跃元信息，切篇瞬间保留旧节点元数据以便兜底落盘
-  if (r.current.prevId === node.id) {
-    r.current.meta = { id: node.id, botId: node.botId, title: node.title, savedSummary: r.current.savedSummary };
-  }
-  r.current.titleDraft = draft.title;
-  r.current.summaryDraft = draft.summary;
-  r.current.onMutated = props.onGraphMutated;
 
-  const clearTimer = react.useCallback((): void => {
-    if (r.current.timer !== undefined) { window.clearTimeout(r.current.timer); r.current.timer = undefined; }
-  }, []);
-
-  /** 在切换节点或卸载组件前，将尚未触发保存的脏正文草稿静默落盘。 */
-  const flushDirtyBodyOnLeave = react.useCallback((meta: ActiveDocMeta): void => {
-    if (meta.id.length === 0 || r.current.deletedId === meta.id) return;
-    const clean = r.current.summaryDraft.trim();
-    const inFlight = r.current.inFlight;
-    if (clean === meta.savedSummary.trim()) return;
-    if (inFlight !== null && inFlight.id === meta.id && inFlight.summary === clean) return;
-    void saveKbNode({
-      id: meta.id, botId: meta.botId, title: meta.title, summary: clean, actor: 'human/manual',
-    }).then(() => { r.current.onMutated(); }, () => { /* 切篇或卸载阶段静默兜底保存失败不阻断切换 */ });
-  }, []);
-
-  // 切篇时先兜底落盘旧文档脏草稿再重置编辑态；同文档远端更新时仅在本地未改动时同步
-  react.useEffect(() => {
-    const cur = r.current;
-    if (cur.prevId !== node.id) {
-      clearTimer(); flushDirtyBodyOnLeave(cur.meta);
-      cur.prevId = node.id; cur.savedTitle = node.title; cur.savedSummary = node.summary;
-      cur.titleDraft = node.title; cur.summaryDraft = node.summary;
-      cur.meta = { id: node.id, botId: node.botId, title: node.title, savedSummary: node.summary };
-      setDraft({ nodeId: node.id, title: node.title, summary: node.summary, tag: '' });
-      return;
-    }
-    const syncTitle = cur.titleDraft.trim() === cur.savedTitle.trim() && node.title !== cur.savedTitle;
-    const syncBody = cur.summaryDraft.trim() === cur.savedSummary.trim() && node.summary !== cur.savedSummary;
-    if (syncTitle) { cur.savedTitle = node.title; cur.titleDraft = node.title; }
-    if (syncBody) { cur.savedSummary = node.summary; cur.summaryDraft = node.summary; }
-    if (syncTitle || syncBody) {
-      setDraft((prev) => ({
-        ...prev,
-        title: syncTitle ? node.title : prev.title,
-        summary: syncBody ? node.summary : prev.summary,
-      }));
-    }
-  }, [node.id, node.botId, node.title, node.summary, clearTimer, flushDirtyBodyOnLeave]);
-
-  react.useEffect(() => {
-    r.current.mounted = true;
-    return () => { r.current.mounted = false; clearTimer(); flushDirtyBodyOnLeave(r.current.meta); };
-  }, [clearTimer, flushDirtyBodyOnLeave]);
-
-  // 切篇首帧直接透传新节点标题/正文，避免旧节点草稿闪入新 TipTap 实例撤销栈
-  const isFresh = draft.nodeId !== node.id;
-  const renderedTitle = isFresh ? node.title : draft.title;
-  const renderedSummary = isFresh ? node.summary : draft.summary;
-  let hasUnsavedBody = draft.summary.trim() !== r.current.savedSummary.trim();
-  if (isFresh) hasUnsavedBody = false;
-
-
-  // 2. 正文防抖保存、元信息直改、双链同步与删除处理器
   const runMeta = async (errMsg: string, fn: () => Promise<void>): Promise<void> => {
     if (mutatingMeta) return;
     setMutatingMeta(true);
     try { await fn(); } catch (err: unknown) {
       void antdMsg.error(utils.extractErrorMessage({ err, fallback: errMsg }));
-    } finally { if (r.current.mounted) setMutatingMeta(false); }
+    } finally { if (doc.mountedRef.current) setMutatingMeta(false); }
   };
 
-  /** 提交当前知识正文草稿到服务端，防并发重入并在切篇后不覆写新文档基线。 */
-  const commitSummaryDraft = react.useCallback(async (showToast: boolean): Promise<void> => {
-    clearTimer();
-    const cur = r.current; const meta = cur.meta; const clean = cur.summaryDraft.trim();
-    if (cur.deletedId === meta.id || clean === meta.savedSummary.trim() || cur.savingLock) return;
-    cur.savingLock = true; cur.inFlight = { id: meta.id, summary: clean }; setSavingBody(true);
-    try {
-      await saveKbNode({ id: meta.id, botId: meta.botId, title: meta.title, summary: clean, actor: 'human/manual' });
-      if (cur.meta.id === meta.id) cur.savedSummary = clean;
-      if (showToast) void antdMsg.success('已保存知识正文');
-      cur.onMutated();
-    } catch (err: unknown) {
-      void antdMsg.error(utils.extractErrorMessage({ err, fallback: '保存知识正文失败' }));
-    } finally {
-      cur.savingLock = false; cur.inFlight = null;
-      if (cur.mounted) setSavingBody(false);
-    }
-  }, [antdMsg, clearTimer]);
-
-  /** 正文变动时更新本地草稿并重置 1.2 秒防抖自动保存定时器。 */
-  const handleSummaryChange = (nextMd: string): void => {
-    setDraft((prev) => ({ ...prev, summary: nextMd }));
-    r.current.summaryDraft = nextMd;
-    clearTimer();
-    if (nextMd.trim() === r.current.savedSummary.trim()) return;
-    const scheduledId = node.id;
-    r.current.timer = window.setTimeout(() => {
-      r.current.timer = undefined;
-      if (r.current.meta.id === scheduledId) void commitSummaryDraft(false);
-    }, SUMMARY_AUTOSAVE_MS);
-  };
-
-  const handleCommitTitle = async (): Promise<void> => {
-    const clean = draft.title.trim();
-    if (clean.length === 0) { setDraft((prev) => ({ ...prev, title: node.title })); return; }
-    if (clean === node.title) return;
-    await runMeta('更新知识标题失败', async () => {
-      try {
-        await saveKbNode({ id: node.id, botId: node.botId, title: clean, actor: 'human/manual' });
-        if (r.current.meta.id === node.id) r.current.savedTitle = clean;
-        void antdMsg.success('已更新知识标题'); r.current.onMutated();
-      } catch (err: unknown) {
-        if (r.current.mounted) setDraft((prev) => ({ ...prev, title: node.title }));
-        throw err;
-      }
-    });
-  };
-
-  /** 提交父级、分类、标签等元信息补丁更新。 */
   const handleUpdateField = (patch: {
     readonly parentId?: string; readonly tags?: readonly string[]; readonly successMessage?: string;
   }): Promise<void> => runMeta('保存属性修改失败', async () => {
@@ -463,7 +313,8 @@ export function KnowledgeEditorPane(props: KnowledgeEditorPaneProps): react.JSX.
       id: node.id, botId: node.botId, title: node.title,
       parentId: patch.parentId, tags: patch.tags, actor: 'human/manual',
     });
-    if (patch.successMessage) void antdMsg.success(patch.successMessage); r.current.onMutated();
+    if (patch.successMessage) void antdMsg.success(patch.successMessage);
+    onMutatedRef.current();
   });
 
   const handleCopyDocLink = async (): Promise<void> => {
@@ -471,26 +322,18 @@ export function KnowledgeEditorPane(props: KnowledgeEditorPaneProps): react.JSX.
     if (ok) void antdMsg.success('已复制知识直达链接');
   };
 
-  const handleAddTag = async (): Promise<void> => {
-    const incoming = utils.normalizeTagList({ raw: draft.tag.split(/[,，\s;；]+/u) });
-    setDraft((prev) => ({ ...prev, tag: '' }));
-    if (incoming.length === 0) return;
-    const merged = utils.normalizeTagList({ raw: [...node.tags, ...incoming] });
-    if (merged.length !== node.tags.length) await handleUpdateField({ tags: merged });
-  };
-
   const handleDeleteNode = (): Promise<void> => {
-    clearTimer(); r.current.deletedId = node.id;
+    doc.markDeleted(node.id);
     return runMeta('删除知识条目失败', async () => {
       try {
         const deletedIds = await deleteKbNode({ id: node.id });
-        void antdMsg.success('已删除知识条目'); props.onDeleted({ deletedIds }); r.current.onMutated();
-      } catch (err: unknown) { if (r.current.deletedId === node.id) r.current.deletedId = ''; throw err; }
+        void antdMsg.success('已删除知识条目');
+        props.onDeleted({ deletedIds });
+        onMutatedRef.current();
+      } catch (err: unknown) { doc.clearDeleted(node.id); throw err; }
     });
   };
 
-
-  // 3. 计算父级面包屑、所属上级与双向链接下拉选项
   const ancestors = react.useMemo(() => sidebarMod.collectKnowledgeAncestors(
     { allNodes: props.allNodes, targetId: node.id },
   ), [props.allNodes, node.id]);
@@ -504,16 +347,16 @@ export function KnowledgeEditorPane(props: KnowledgeEditorPaneProps): react.JSX.
   const linkSelectOptions = react.useMemo(() => sidebarMod.buildKnowledgeLinkOptions(
     { allNodes: props.allNodes, currentNodeId: node.id },
   ), [props.allNodes, node.id]);
+
   const handleLinksChange = (nextIds: readonly string[]): Promise<void> => runMeta('更新双向链接失败', async () => {
-    if (await syncBidirectionalLinks(node, props.allNodes, linkedIds, nextIds)) r.current.onMutated();
+    const changed = await syncBidirectionalLinks(node, props.allNodes, linkedIds, nextIds);
+    if (changed) onMutatedRef.current();
   });
 
-
-  // 4. 渲染居中 84% 舒适阅读工作区
   let saveStateLabel = '已保存';
   let saveStateClass = 'jb-know-save-pill';
-  if (savingBody) { saveStateLabel = '保存中…'; saveStateClass = 'jb-know-save-pill is-saving'; }
-  else if (hasUnsavedBody) { saveStateLabel = '待保存'; saveStateClass = 'jb-know-save-pill is-dirty'; }
+  if (doc.savingBody) { saveStateLabel = '保存中…'; saveStateClass = 'jb-know-save-pill is-saving'; }
+  else if (doc.hasUnsavedBody) { saveStateLabel = '待保存'; saveStateClass = 'jb-know-save-pill is-dirty'; }
 
   let editorClass = 'jb-know-editor';
   if (props.isDrawer === true) editorClass += ' jb-know-editor--drawer';
@@ -557,13 +400,12 @@ export function KnowledgeEditorPane(props: KnowledgeEditorPaneProps): react.JSX.
           </div>
 
           <div className="jb-know-editor__head-row">
-            <Input className="jb-know-editor__title-input" value={renderedTitle} maxLength={60}
-              placeholder="输入知识条目大标题…" aria-label="知识条目标题"
-              onChange={(ev) => setDraft((prev) => ({ ...prev, title: ev.target.value }))}
-              onBlur={() => void handleCommitTitle()} onPressEnter={(ev) => ev.currentTarget.blur()} />
+            <Input className="jb-know-editor__title-input" value={doc.renderedTitle} maxLength={60}
+              placeholder="输入知识条目大标题…" aria-label="知识条目标题" onChange={(ev) => doc.setTitleDraft(ev.target.value)}
+              onBlur={() => void doc.commitTitle()} onPressEnter={(ev) => ev.currentTarget.blur()} />
             <span className={saveStateClass}>{saveStateLabel}</span>
-            <Button type="primary" size="small" icon={<SaveOutlined />} loading={savingBody}
-              disabled={!hasUnsavedBody} onClick={() => void commitSummaryDraft(true)}>保存</Button>
+            <Button type="primary" size="small" icon={<SaveOutlined />} loading={doc.savingBody}
+              disabled={!doc.hasUnsavedBody} onClick={() => void doc.commitBody(true)}>保存</Button>
             <Popconfirm title="确定删除此知识条目吗？" okText="确认删除" cancelText="取消"
               description="删除后将同步清理下级子内容、关联检查台账与双链。" okButtonProps={{ danger: true }}
               onConfirm={() => void handleDeleteNode()}>
@@ -580,9 +422,9 @@ export function KnowledgeEditorPane(props: KnowledgeEditorPaneProps): react.JSX.
                   void handleUpdateField({ tags: node.tags.filter((t) => t !== tag) });
                 }}>#{tag}</Tag>
               ))}
-              <Input size="small" className="jb-know-editor__tag-input" value={draft.tag} placeholder="+ 标签回车…"
-                aria-label="新增知识标签" onChange={(ev) => setDraft((prev) => ({ ...prev, tag: ev.target.value }))}
-                onPressEnter={() => void handleAddTag()} />
+              <Input size="small" className="jb-know-editor__tag-input" value={doc.tagDraft} placeholder="+ 标签回车…"
+                aria-label="新增知识标签" onChange={(ev) => doc.setTagDraft(ev.target.value)}
+                onPressEnter={() => void doc.addTags(node.tags, (tags) => handleUpdateField({ tags }))} />
             </div>
 
             <div className="jb-know-editor__parent-wrap">
@@ -611,13 +453,10 @@ export function KnowledgeEditorPane(props: KnowledgeEditorPaneProps): react.JSX.
 
         <div className="jb-know-editor__body">
           <RichTextEditor
-            key={node.id} value={renderedSummary} minHeightPx={320} ariaLabel="知识库正文 Markdown 编辑器"
+            key={node.id} value={doc.renderedBody} minHeightPx={320} ariaLabel="知识库正文 Markdown 编辑器"
             placeholder="沉淀知识正文、约束规则或工具手册（支持粘贴截图/拖入附件，停手 1.2s 自动保存，Ctrl+Enter 立即保存）…"
-            onChange={handleSummaryChange}
-            onBlur={() => {
-              if (r.current.summaryDraft.trim() !== r.current.meta.savedSummary.trim()) void commitSummaryDraft(false);
-            }}
-            onSubmitShortcut={() => void commitSummaryDraft(true)}
+            onChange={doc.handleBodyChange} onBlur={doc.handleBodyBlur}
+            onSubmitShortcut={() => void doc.commitBody(true)}
           />
         </div>
 

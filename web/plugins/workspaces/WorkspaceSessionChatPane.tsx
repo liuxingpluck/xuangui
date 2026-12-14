@@ -2,16 +2,14 @@
  * 积木 AI 工作区右侧宽屏真多轮 Harness 聊天与会话级内嵌「思考网」组件（WorkspaceSessionChatPane）：
  * 1. 顶栏同步提供「对话 (Chat) / 思考网」切换 Segmented、元数据操作条与可折叠「从此节点分叉」表单；
  * 2. 对话模式下展示多轮消息流（含工具调用折叠卡片、乐观气泡、运行中卡片）与底部模型/Bot/附件/语音输入栏；
- * 3. 思考网模式下以当前会话与归属 botId 渲染内嵌 KnowledgeDotCanvas 与 ThinkingNodeInspector；
- * 4. 挂载方：web/plugins/workspaces/WorkspacesView.tsx。
+ * 3. 思考网模式下以当前会话与归属 botId 渲染内嵌 KnowledgeDotCanvas 与 ThinkingNodeInspector。
  */
-import {
-  ApiOutlined, CopyOutlined, DeleteOutlined, DeploymentUnitOutlined, FolderOpenOutlined, FolderOutlined, ForkOutlined,
-  MessageOutlined, PlusOutlined, ProfileOutlined, RollbackOutlined, StopOutlined, TableOutlined,
-} from '@ant-design/icons';
+import * as I from '@ant-design/icons';
 import { Alert, App, Button, Input, Segmented, Select, Spin, Tag, Tooltip } from 'antd';
 import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from 'react';
-
+import {
+  sendWorkspaceMessage, useWorkspaceSender, useWorkspaceSessionDetail, type OptimisticUserTurn,
+} from '../../flow.ts';
 import { ChatComposerPanel, mergeMessageWithAttachments } from '../../shared/ChatComposerAttachments.tsx';
 import {
   AssistantTurnCard, RunningStatusTurnCard, ToolResultTurnCard, UserTurnCard,
@@ -32,58 +30,32 @@ import {
 } from '../../utils/DomainUtils.ts';
 import { ThinkingNodeInspector } from '../session-map/ThinkingNodeInspector.tsx';
 import { ComposerVoiceDock } from '../voice/ComposerVoiceDock.tsx';
-import {
-  sendWorkspaceMessage, useWorkspaceSender, useWorkspaceSessionDetail, type OptimisticUserTurn,
-} from '../../flow.ts';
 import { buildWorkspaceAgentApiUrl } from './WorkspaceTreeHelper.ts';
 
 
 // ======================================= 1. 模块常量与主面板属性契约 =======================================
 
-/** 自动滚到底部时允许距离底部的吸附像素阈值。 */
-const SCROLL_STICKY_THRESHOLD_PX = 120;
+const SCROLL_STICKY_PX = 120;
 
-/** 工作区右侧真多轮聊天面板组件属性契约。 */
 export interface WorkspaceSessionChatPaneProps {
-  /** 当前激活工作区唯一标识。 */
-  readonly workspaceId: string;
-  /** 当前工作区展示标题。 */
-  readonly workspaceTitle: string;
-  /** 当前工作区相对路径说明。 */
-  readonly workspaceRelPath: string;
-  /** 当前工作区默认绑定的执行机器人 ID。 */
-  readonly defaultBotId: string;
-  /** 当前工作区正在运行的并发会话总数。 */
-  readonly runningCount: number;
-  /** 当前选中的会话地图节点（未选中时为空）。 */
-  readonly node: SessionMapNode | undefined;
-  /** 当前工作区下全部会话地图节点列表。 */
-  readonly workspaceNodes: readonly SessionMapNode[];
-  /** 递增以触发分叉输入框自动聚焦的信号计数。 */
-  readonly focusForkTick: number;
-  /** 点击打开当前工作区文件浏览抽屉回调。 */
+  readonly workspaceId: string; readonly workspaceTitle: string; readonly workspaceRelPath: string;
+  readonly defaultBotId: string; readonly runningCount: number; readonly node: SessionMapNode | undefined;
+  readonly workspaceNodes: readonly SessionMapNode[]; readonly focusForkTick: number;
   readonly onOpenFiles: () => void;
-  /** 选中并切换至目标会话节点回调。 */
   readonly onSelectNode: (input: { readonly sessionId: string }) => void;
-  /** 跳回对应机器人聊天流定位该会话回调。 */
   readonly onLocateChat: (input: { readonly sessionId: string }) => void;
-  /** 打开右侧会话执行日志/轨迹检查抽屉回调。 */
   readonly onInspectLog: (input: { readonly sessionId: string; readonly viewMode?: SessionLogViewMode }) => void;
-  /** 中止指定正在运行会话的回调。 */
   readonly onStopSession: (input: { readonly sessionId: string }) => void;
 }
 
 
 // ======================================= 2. 分叉表单、多轮消息流与底部输入栏子组件 =======================================
 
-/** 渲染工作区节点「从此节点分叉」嵌入式表单。 */
 function WorkspaceForkBox(props: {
   readonly workspaceId: string; readonly defaultBotId: string; readonly sourceSessionId: string;
   readonly defaultBotGuess: string; readonly focusTick: number; readonly isArchived?: boolean;
   readonly onForked?: (input: { readonly newSessionId: string }) => void;
 }): JSX.Element {
-  // 1. 维护分叉草稿、执行机器人与思考强度选择，并随来源节点与聚焦信号同步
-
   const { message: antdMsg } = App.useApp();
   const [forkDraft, setForkDraft] = useState('');
   const [forkBotId, setForkBotId] = useState('');
@@ -91,9 +63,7 @@ function WorkspaceForkBox(props: {
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const lockRef = useRef(false);
   const mountedRef = useRef(true);
-  const bots = useBotStore((s) => s.bots);
-  const models = useBotStore((s) => s.models);
-
+  const { bots, models } = useBotStore();
 
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   useEffect(() => {
@@ -112,8 +82,6 @@ function WorkspaceForkBox(props: {
     scopeKey, modelId: forkBotModel, reasoningLevels: spec.reasoningLevels, defaultLevel: spec.defaultReasoningLevel,
   });
 
-
-  // 2. 定义防重入分叉提交逻辑与分叉表单控件渲染
   const handleSubmit = async (): Promise<void> => {
     const clean = forkDraft.trim();
     if (archived || clean.length === 0 || props.workspaceId.length === 0 || lockRef.current || submitting) return;
@@ -135,31 +103,24 @@ function WorkspaceForkBox(props: {
   return (
     <div className="jb-smap-inspector__fork-box jb-ws-chat-fork-box">
       <div className="jb-smap-inspector__fork-head">
-        <ForkOutlined className="jb-icon-cyan" /><span>从此节点分叉（基于当前上下文开启新分支）</span>
-      </div>
+        <I.ForkOutlined className="jb-icon-cyan" /><span>从此节点分叉（基于当前上下文开启新分支）</span></div>
       <div className="jb-ws-fork-controls">
         <Select size="small" disabled={disabled} className="jb-ws-fork-controls__bot" placeholder="选择执行 Bot"
           value={forkBotId.length > 0 ? forkBotId : undefined} options={botOptions}
           onChange={(val) => { if (typeof val === 'string') setForkBotId(val); }} />
         <ThinkingEffortSelect value={thinkingEffort} reasoningLevels={spec.reasoningLevels}
-          defaultLevel={spec.defaultReasoningLevel} disabled={disabled} onChange={setThinkingEffort} />
-      </div>
-      <Input.TextArea
-        ref={(inst) => { inputRef.current = inst?.resizableTextArea?.textArea ?? null; }}
+          defaultLevel={spec.defaultReasoningLevel} disabled={disabled} onChange={setThinkingEffort} /></div>
+      <Input.TextArea ref={(inst) => { inputRef.current = inst?.resizableTextArea?.textArea ?? null; }}
         disabled={disabled} value={forkDraft} autoSize={{ minRows: 2, maxRows: 4 }} placeholder={placeholder}
         onChange={(ev) => setForkDraft(ev.target.value)}
-        onKeyDown={(ev) => handleEnterSubmitKeyDown({ event: ev, onSubmit: () => void handleSubmit() })}
-      />
+        onKeyDown={(ev) => handleEnterSubmitKeyDown({ event: ev, onSubmit: () => void handleSubmit() })} />
       <div className="jb-smap-inspector__fork-foot">
-        <Button type="primary" size="small" icon={<ForkOutlined />} loading={submitting}
+        <Button type="primary" size="small" icon={<I.ForkOutlined />} loading={submitting}
           disabled={archived || forkDraft.trim().length === 0 || props.workspaceId.length === 0}
-          onClick={() => void handleSubmit()}>立即分叉</Button>
-      </div>
-    </div>
+          onClick={() => void handleSubmit()}>立即分叉</Button></div></div>
   );
 }
 
-/** 渲染工作区右侧选中会话的完整多轮消息流、可折叠工具调用与实时运行卡片。 */
 function WorkspaceChatTurnList(props: {
   readonly node: SessionMapNode; readonly turnItems: readonly SessionTurnDisplayItem[];
   readonly optimisticTurns: readonly OptimisticUserTurn[]; readonly loadingDetail: boolean;
@@ -169,12 +130,10 @@ function WorkspaceChatTurnList(props: {
   readonly onInspectLog: (input: { readonly sessionId: string; readonly viewMode?: SessionLogViewMode }) => void;
   readonly onStopSession: (input: { readonly sessionId: string }) => void;
 }): JSX.Element {
-  // 1. 计算空态/摘要兜底显示条件并构造剪贴板复制辅助函数
   const { message: antdMsg } = App.useApp();
   const handleCopy = (text: string, label: string): void => {
     void copyTextSafe({ text }).then((ok) => { if (ok) void antdMsg.success(`已复制${label}`); });
   };
-
   const hasFormal = props.turnItems.length > 0;
   const fallbackPrompt = props.node.promptPreview.trim();
   const fallbackReply = props.node.replyPreview.trim();
@@ -186,33 +145,24 @@ function WorkspaceChatTurnList(props: {
   const renderCopyIcon = (text: string): JSX.Element => (
     <Tooltip title="复制完整回复">
       <button type="button" className="jb-turn__foot-btn jb-turn__foot-btn--icon" aria-label="复制助手回复"
-        onClick={() => handleCopy(text, '助手回复')}><CopyOutlined /></button>
-    </Tooltip>
+        onClick={() => handleCopy(text, '助手回复')}><I.CopyOutlined /></button></Tooltip>
   );
 
-
-  // 2. 渲染加载/错误/兜底摘要、持久化多轮消息流、乐观气泡与运行状态卡片
   return (
     <div className="jb-ws-chat-turns">
       {props.loadingDetail && !hasFormal && props.optimisticTurns.length === 0 && (
-        <div className="jb-pending-card"><Spin size="small" /><span>正在加载会话多轮历史与工具调用记录…</span></div>
-      )}
+        <div className="jb-pending-card"><Spin size="small" /><span>正在加载会话多轮历史与工具调用记录…</span></div>)}
       {props.detailError.length > 0 && (
         <Alert type="error" showIcon message="加载会话多轮记录失败" description={props.detailError}
-          action={<Button size="small" onClick={props.onRetryLoadDetail}>重试</Button>} />
-      )}
+          action={<Button size="small" onClick={props.onRetryLoadDetail}>重试</Button>} />)}
       {showFallback && (
         <>
           {fallbackPrompt.length > 0 && (
-            <UserTurnCard markdownText={fallbackPrompt} footerExtra={<span>首条提问摘要</span>} />
-          )}
+            <UserTurnCard markdownText={fallbackPrompt} footerExtra={<span>首条提问摘要</span>} />)}
           {fallbackReply.length > 0 && (
             <AssistantTurnCard botName={props.botDisplayName} model={props.displayModel}
               modelTitle={`当前会话模型：${props.displayModel}`} thinkingEffort={props.displayThinkingEffort}
-              markdownText={fallbackReply} headActions={renderCopyIcon(fallbackReply)} />
-          )}
-        </>
-      )}
+              markdownText={fallbackReply} headActions={renderCopyIcon(fallbackReply)} />)}</>)}
       {showEmpty && <div className="jb-empty-hint">当前会话尚无持久化消息记录，可在下方直接输入并发送消息。</div>}
 
       {props.turnItems.map((item) => {
@@ -222,34 +172,35 @@ function WorkspaceChatTurnList(props: {
           if (item.text.trim().length > 0) {
             copyBtn = (
               <button type="button" className="jb-turn__foot-btn" onClick={() => handleCopy(item.text, '用户消息')}>
-                <CopyOutlined /><span>复制</span>
-              </button>
+                <I.CopyOutlined /><span>复制</span></button>
             );
           }
           return <UserTurnCard key={item.id} markdownText={item.text} clockStr={clockStr} footerExtra={copyBtn} />;
         }
         if (item.role === 'toolResult') {
           const callId = item.toolCallId?.trim() ?? '';
-          const tagColor = item.isError ? 'error' : 'cyan';
-          const callLbl = callId.length > 0 ? `#${callId}` : '';
+          const statusLabel = item.isError ? '工具报错' : '工具返回';
+          const statusTagColor = item.isError ? 'error' : 'cyan';
+          const callLabel = callId.length > 0 ? `#${callId}` : '';
           return (
-            <ToolResultTurnCard key={item.id} statusLabel={item.isError ? '工具报错' : '工具返回'}
-              statusTagColor={tagColor} callLabel={callLbl} clockStr={clockStr} isError={item.isError}
-              text={item.text} />
+            <ToolResultTurnCard key={item.id} statusLabel={statusLabel} statusTagColor={statusTagColor}
+              callLabel={callLabel} clockStr={clockStr} isError={item.isError} text={item.text} />
           );
         }
         const hasBody = item.text.trim().length > 0;
         const hasTools = item.pairedTools.length > 0;
         if (!hasBody && !hasTools) return null;
-        const statusLbl = item.isError ? '异常' : undefined;
-        const statusClr = item.isError ? 'error' : undefined;
         let toolsFoot: ReactNode;
         if (hasTools) toolsFoot = <span>调用 {String(item.pairedTools.length)} 个工具</span>;
+        let errLabel: string | undefined;
+        let errColor: 'error' | undefined;
+        if (item.isError) { errLabel = '异常'; errColor = 'error'; }
         return (
           <AssistantTurnCard key={item.id} botName={props.botDisplayName} clockStr={clockStr}
             model={props.displayModel} modelTitle={`执行模型：${props.displayModel}`}
-            thinkingEffort={item.thinkingEffort ?? props.displayThinkingEffort} statusTagLabel={statusLbl}
-            statusTagColor={statusClr} tools={item.pairedTools} compactTools markdownText={item.text}
+            thinkingEffort={item.thinkingEffort ?? props.displayThinkingEffort}
+            statusTagLabel={errLabel} statusTagColor={errColor}
+            tools={item.pairedTools} compactTools markdownText={item.text}
             headActions={hasBody ? renderCopyIcon(item.text) : undefined} footerContent={toolsFoot} />
         );
       })}
@@ -262,28 +213,20 @@ function WorkspaceChatTurnList(props: {
       {props.isRunning && (
         <RunningStatusTurnCard ariaLabel="当前会话运行中" model={props.displayModel} fallbackLabel={props.botDisplayName}
           modelTitle={`模型：${props.displayModel} · 已执行 ${String(props.node.steps)} 步`}
-          thinkingEffort={props.displayThinkingEffort} actions={
+          thinkingEffort={props.displayThinkingEffort} actions={(
             <>
               <Tooltip title="查看实时执行轨迹">
                 <button type="button" className="jb-running-turn__icon-btn" aria-label="查看实时轨迹" onClick={(ev) => {
                   ev.stopPropagation(); props.onInspectLog({ sessionId: props.node.id, viewMode: 'timeline' });
-                }}><ProfileOutlined /></button>
-              </Tooltip>
+                }}><I.ProfileOutlined /></button></Tooltip>
               <Tooltip title="停止生成">
                 <button type="button" className="jb-running-turn__icon-btn jb-running-turn__icon-btn--stop"
                   aria-label="停止生成"
                   onClick={(ev) => { ev.stopPropagation(); props.onStopSession({ sessionId: props.node.id }); }}>
-                  <span className="jb-running-turn__stop-sq" aria-hidden="true" />
-                </button>
-              </Tooltip>
-            </>
-          } />
-      )}
-    </div>
+                  <span className="jb-running-turn__stop-sq" aria-hidden="true" /></button></Tooltip></>)} />)}</div>
   );
 }
 
-/** 渲染工作区右侧聊天面板底部的可选机器人/模型/思考强度选择器、语音与发送栏。 */
 function WorkspaceSessionComposer(props: {
   readonly workspaceId: string; readonly selectedSessionId: string; readonly resolvedBotId: string;
   readonly botDefaultModel: string; readonly displayModel: string; readonly isArchived: boolean;
@@ -293,10 +236,7 @@ function WorkspaceSessionComposer(props: {
     readonly responseModel: string; readonly responseThinkingEffort?: ThinkingEffort;
   }) => void;
 }): JSX.Element {
-  const bots = useBotStore((s) => s.bots);
-  const models = useBotStore((s) => s.models);
-
-
+  const { bots, models } = useBotStore();
   const [composerText, setComposerText] = useState('');
   const [attachments, setAttachments] = useState<readonly UploadedAttachment[]>([]);
   const [sel, setSel] = useState({ botId: '', botTouched: false, model: '', modelTouched: false });
@@ -309,13 +249,11 @@ function WorkspaceSessionComposer(props: {
   const isNew = props.selectedSessionId.length === 0;
   let effectiveBotId = props.resolvedBotId;
   if (isNew && sel.botTouched && sel.botId.trim().length > 0) effectiveBotId = sel.botId.trim();
-
   let effectiveBotDefaultModel = props.botDefaultModel;
   if (isNew && sel.botTouched) {
     const m = bots.find((it) => it.id === effectiveBotId)?.model.trim() ?? '';
     if (m.length > 0) effectiveBotDefaultModel = m;
   }
-
   let effectiveModel = sel.model;
   if (!sel.modelTouched) {
     effectiveModel = props.displayModel;
@@ -350,8 +288,7 @@ function WorkspaceSessionComposer(props: {
     const text = mergeMessageWithAttachments({ text: composerText, attachments });
     const result = await send({ text, botId: effectiveBotId, model: effectiveModel.trim(), thinkingEffort });
     if (!result) return;
-    setComposerText('');
-    setAttachments([]);
+    setComposerText(''); setAttachments([]);
     if (props.selectedSessionId) props.onAppendAccepted({
       sessionId: props.selectedSessionId, text, baselineLen: props.baselineTranscriptLen,
       responseModel: result.model, responseThinkingEffort: result.thinkingEffort ?? thinkingEffort,
@@ -363,19 +300,14 @@ function WorkspaceSessionComposer(props: {
       <div className="jb-ws-composer-inner">
         {sendError.length > 0 && (
           <Alert type="error" showIcon closable message={sendError} onClose={() => setSendError('')}
-            className="jb-ws-chat-pane__error-alert" />
-        )}
-        <ChatComposerPanel
-          workspaceId={props.workspaceId} draft={composerText} onChangeDraft={setComposerText}
+            className="jb-ws-chat-pane__error-alert" />)}
+        <ChatComposerPanel workspaceId={props.workspaceId} draft={composerText} onChangeDraft={setComposerText}
           attachments={attachments} onChangeAttachments={setAttachments} disabled={disabled} sending={sending}
           autoSize={{ minRows: 2, maxRows: 8 }} placeholder={placeholder} ariaLabel="输入工作区多轮对话消息"
           textAreaRef={(el) => { inputRef.current = el; }}
-          voiceSlot={
-            <ComposerVoiceDock
-              draft={composerText} onChangeDraft={setComposerText} botId={effectiveBotId} disabled={disabled}
-            />
-          }
-          toolbarExtra={
+          voiceSlot={<ComposerVoiceDock draft={composerText} onChangeDraft={setComposerText}
+            botId={effectiveBotId} disabled={disabled} />}
+          toolbarExtra={(
             <>
               {isNew && (
                 <Select size="small" className="jb-ws-chat-pane__bot-select" showSearch={{ optionFilterProp: 'label' }}
@@ -383,22 +315,14 @@ function WorkspaceSessionComposer(props: {
                   value={effectiveBotId.length > 0 ? effectiveBotId : undefined} options={botOptions}
                   placeholder="选择执行 Bot" aria-label="选择执行 Bot" onChange={(v) => {
                     if (typeof v === 'string') setSel((p) => ({ ...p, botId: v, botTouched: true }));
-                  }} />
-              )}
-              <ModelSearchSelect
-                size="small" className="jb-ws-chat-pane__model-select" popupMatchSelectWidth={false}
+                  }} />)}
+              <ModelSearchSelect size="small" className="jb-ws-chat-pane__model-select" popupMatchSelectWidth={false}
                 disabled={disabled} value={effectiveModel} options={modelOptions}
                 placeholder="选择本轮执行模型" ariaLabel="选择本轮执行模型"
-                onChange={(v) => setSel((p) => ({ ...p, model: v, modelTouched: true }))}
-              />
+                onChange={(v) => setSel((p) => ({ ...p, model: v, modelTouched: true }))} />
               <ThinkingEffortSelect value={thinkingEffort} reasoningLevels={spec.reasoningLevels}
-                defaultLevel={spec.defaultReasoningLevel} disabled={disabled} onChange={setThinkingEffort} />
-            </>
-          }
-          onSubmit={() => void handleSend()}
-        />
-      </div>
-    </footer>
+                defaultLevel={spec.defaultReasoningLevel} disabled={disabled} onChange={setThinkingEffort} /></>)}
+          onSubmit={() => void handleSend()} /></div></footer>
   );
 }
 
@@ -407,7 +331,6 @@ function WorkspaceSessionComposer(props: {
 
 /** 渲染工作区右侧占满剩余宽屏的真多轮对话与会话级内嵌「思考网」主舞台。 */
 export function WorkspaceSessionChatPane(props: WorkspaceSessionChatPaneProps): JSX.Element {
-  // 1. 维护视图切换（对话/思考网）、分叉表单开关并接入详情与思考网数据 Hook
   const { message: antdMsg } = App.useApp();
   const [paneView, setPaneView] = useState<'chat' | 'map'>('chat');
   const [selectedDotId, setSelectedDotId] = useState('');
@@ -426,13 +349,8 @@ export function WorkspaceSessionChatPane(props: WorkspaceSessionChatPaneProps): 
   const graph = useThinkingGraphData({ botId: d.resolvedBotId, enabled: paneView === 'map' });
   const { thinkingNodes: tNodes, thinkingChecks: tChecks, loadingThinking, refreshThinkingGraph } = graph;
 
-
-  // 2. 同步外部树行分叉脉冲与对话流自动滚底吸附行为
-
   useEffect(() => { ref.current.mounted = true; return () => { ref.current.mounted = false; }; }, []);
   useEffect(() => { setSelectedDotId(''); }, [props.workspaceId, d.resolvedBotId]);
-
-  // 合并处理外部树行分叉脉冲与切工作区/切会话重置：同帧触发分叉与换节点时优先展开分叉框
   useEffect(() => {
     const forkTriggered = props.focusForkTick > 0 && props.focusForkTick !== ref.current.forkTick;
     ref.current.forkTick = props.focusForkTick;
@@ -440,7 +358,6 @@ export function WorkspaceSessionChatPane(props: WorkspaceSessionChatPaneProps): 
     setForkBoxOpen(false);
   }, [props.workspaceId, d.selectedId, props.focusForkTick]);
 
-  // 初次打开长会话或从思考网切回对话流时直滚底部；后续仅在贴近底部或新发消息时自动吸附
   useEffect(() => {
     const r = ref.current;
     const ctxKey = `${props.workspaceId}:${d.selectedId}`;
@@ -454,15 +371,13 @@ export function WorkspaceSessionChatPane(props: WorkspaceSessionChatPaneProps): 
       if (d.turnItems.length > 0) { el.scrollTop = el.scrollHeight; r.pendingScrollId = ''; return; }
       if (!d.loadingDetail && d.detail?.id === d.selectedId) r.pendingScrollId = '';
     }
-    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (dist <= SCROLL_STICKY_THRESHOLD_PX || d.optimisticTurns.length > 0) el.scrollTop = el.scrollHeight;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight <= SCROLL_STICKY_PX || d.optimisticTurns.length > 0) {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [
     props.workspaceId, paneView, d.selectedId, d.loadingDetail,
     d.detail, d.turnItems.length, d.optimisticTurns.length, d.isRunning,
   ]);
-
-
-  // 3. 重命名/归档处理器及思考网选中节点（含虚工具）解析
 
   const handleRename = async (args: { readonly sessionId: string; readonly nextTitle: string }): Promise<void> => {
     try { await patchSession({ sessionId: args.sessionId, title: args.nextTitle }); void antdMsg.success('已更新会话标题'); }
@@ -499,91 +414,71 @@ export function WorkspaceSessionChatPane(props: WorkspaceSessionChatPaneProps): 
 
   const viewSegmented = (
     <Segmented size="small" value={paneView} options={[
-      { label: '对话 (Chat)', value: 'chat', icon: <MessageOutlined /> },
-      { label: '思考网', value: 'map', icon: <DeploymentUnitOutlined /> },
+      { label: '对话 (Chat)', value: 'chat', icon: <I.MessageOutlined /> },
+      { label: '思考网', value: 'map', icon: <I.DeploymentUnitOutlined /> },
     ]} onChange={(val) => { if (val === 'chat' || val === 'map') setPaneView(val); }} />
   );
 
-
-  // 4. 渲染新对话顶栏或会话元信息顶栏、思考网画布与多轮消息流+输入栏
   return (
     <main className="jb-chat-stage jb-ws-chat-pane" aria-label="工作区多轮对话与思考网主舞台">
       {node === undefined && (
         <header className="jb-context-bar jb-ws-chat-pane__new-bar">
           <div className="jb-context-bar__bot">
-            <FolderOpenOutlined className="jb-icon-cyan-md" />
+            <I.FolderOpenOutlined className="jb-icon-cyan-md" />
             <span className="jb-context-bar__bot-name">{props.workspaceTitle}</span>
             {props.workspaceRelPath.length > 0 && (
-              <span className="jb-mono-chip" title="工作区相对隔离目录">workspaces/{props.workspaceRelPath}</span>
-            )}
-          </div>
+              <span className="jb-mono-chip" title="工作区相对隔离目录">workspaces/{props.workspaceRelPath}</span>)}</div>
           <div className="jb-context-bar__switch">{viewSegmented}</div>
           <div className="jb-context-bar__actions">
             {props.runningCount > 0 && (
-              <Tag color="processing" className="jb-tag-tight">运行中 {String(props.runningCount)} 路</Tag>
-            )}
+              <Tag color="processing" className="jb-tag-tight">运行中 {String(props.runningCount)} 路</Tag>)}
             <Tooltip title="复制该工作区专属会话 API 地址（供语舱 AI 等外部程序直接粘贴）">
-              <Button size="small" icon={<ApiOutlined />} disabled={props.workspaceId.length === 0}
-                onClick={handleCopyWorkspaceApi}>复制会话 API</Button>
-            </Tooltip>
-            <Button size="small" icon={<FolderOutlined />} disabled={props.workspaceId.length === 0}
-              onClick={props.onOpenFiles}>工作区文件</Button>
-          </div>
-        </header>
-      )}
+              <Button size="small" icon={<I.ApiOutlined />} disabled={props.workspaceId.length === 0}
+                onClick={handleCopyWorkspaceApi}>复制会话 API</Button></Tooltip>
+            <Button size="small" icon={<I.FolderOutlined />} disabled={props.workspaceId.length === 0}
+              onClick={props.onOpenFiles}>工作区文件</Button></div></header>)}
 
       {node !== undefined && (
         <header className="jb-ws-chat-pane__head">
           <SessionMetaHeader node={node} sessionTitle={d.displayTitle} effectiveState={d.effectiveState}
             steps={d.shownSteps} messageCount={d.shownMessageCount} displayModel={d.displayModel}
             displayThinkingEffort={d.displayThinkingEffort} titleRowClassName="jb-ws-chat-pane__title-row"
-            inlineAttributionRow onSelectNode={props.onSelectNode} onRenameTitle={handleRename} titleAction={
+            inlineAttributionRow onSelectNode={props.onSelectNode} onRenameTitle={handleRename} titleAction={(
               <div className="jb-ws-chat-pane__head-right">
                 {viewSegmented}
                 <span className="jb-mono-chip" title="当前所属工作区">{props.workspaceTitle}</span>
                 <Tooltip title="复制该工作区专属会话 API 地址（供语舱 AI 等外部程序直接粘贴）">
-                  <Button size="small" icon={<ApiOutlined />} disabled={props.workspaceId.length === 0}
-                    onClick={handleCopyWorkspaceApi}>会话 API</Button>
-                </Tooltip>
+                  <Button size="small" icon={<I.ApiOutlined />} disabled={props.workspaceId.length === 0}
+                    onClick={handleCopyWorkspaceApi}>会话 API</Button></Tooltip>
                 <Tooltip title="浏览当前工作区文件">
-                  <Button size="small" icon={<FolderOutlined />} onClick={props.onOpenFiles}>文件</Button>
-                </Tooltip>
-                <Button size="small" type="primary" ghost icon={<PlusOutlined />}
-                  onClick={() => props.onSelectNode({ sessionId: '' })}>新对话</Button>
-              </div>
-            } />
+                  <Button size="small" icon={<I.FolderOutlined />} onClick={props.onOpenFiles}>文件</Button></Tooltip>
+                <Button size="small" type="primary" ghost icon={<I.PlusOutlined />}
+                  onClick={() => props.onSelectNode({ sessionId: '' })}>新对话</Button></div>)} />
           <div className="jb-ws-chat-pane__actions">
-            <Button size="small" icon={<ProfileOutlined />}
+            <Button size="small" icon={<I.ProfileOutlined />}
               onClick={() => props.onInspectLog({ sessionId: node.id, viewMode: 'timeline' })}>时间轨迹</Button>
-            <Button size="small" icon={<TableOutlined />}
+            <Button size="small" icon={<I.TableOutlined />}
               onClick={() => props.onInspectLog({ sessionId: node.id, viewMode: 'matrix' })}>链路矩阵</Button>
             <Button size="small" type={forkBoxOpen ? 'primary' : 'default'} ghost={forkBoxOpen}
-              icon={<ForkOutlined />} disabled={d.isArchived}
+              icon={<I.ForkOutlined />} disabled={d.isArchived}
               onClick={() => { setPaneView('chat'); setForkBoxOpen((p) => !p); }}>从此节点分叉</Button>
             {!d.isArchived && (
-              <Button size="small" icon={<DeleteOutlined />} loading={archiving}
-                onClick={() => void handleToggleArchive(true)}>删除</Button>
-            )}
+              <Button size="small" icon={<I.DeleteOutlined />} loading={archiving}
+                onClick={() => void handleToggleArchive(true)}>删除</Button>)}
             {d.isArchived && (
-              <Button size="small" type="primary" ghost icon={<RollbackOutlined />} loading={archiving}
-                onClick={() => void handleToggleArchive(false)}>恢复</Button>
-            )}
-            <Button size="small" icon={<MessageOutlined />}
+              <Button size="small" type="primary" ghost icon={<I.RollbackOutlined />} loading={archiving}
+                onClick={() => void handleToggleArchive(false)}>恢复</Button>)}
+            <Button size="small" icon={<I.MessageOutlined />}
               onClick={() => props.onLocateChat({ sessionId: node.id })}>Bot 对话流</Button>
             {d.isRunning && (
-              <Button size="small" danger icon={<StopOutlined />}
-                onClick={() => props.onStopSession({ sessionId: node.id })}>停止会话</Button>
-            )}
-          </div>
+              <Button size="small" danger icon={<I.StopOutlined />}
+                onClick={() => props.onStopSession({ sessionId: node.id })}>停止会话</Button>)}</div>
           {forkBoxOpen && paneView === 'chat' && (
             <div className="jb-ws-chat-pane__fork-collapse">
               <WorkspaceForkBox key={`${props.workspaceId}:${node.id}`} workspaceId={props.workspaceId}
                 defaultBotId={props.defaultBotId} sourceSessionId={node.id} defaultBotGuess={d.resolvedBotId}
-                focusTick={props.focusForkTick} isArchived={d.isArchived} onForked={() => setForkBoxOpen(false)} />
-            </div>
-          )}
-        </header>
-      )}
+                focusTick={props.focusForkTick} isArchived={d.isArchived}
+                onForked={() => setForkBoxOpen(false)} /></div>)}</header>)}
 
       {paneView === 'map' && (
         <div className="jb-kb-stage-main jb-ws-thinking-stage" aria-label="工作区会话级思考网画布">
@@ -601,10 +496,7 @@ export function WorkspaceSessionChatPane(props: WorkspaceSessionChatPaneProps): 
               onLocateChat={({ sessionId }) => {
                 setPaneView('chat');
                 if (sessionId.length > 0 && sessionId !== d.selectedId) props.onSelectNode({ sessionId });
-              }} onGraphMutated={() => refreshThinkingGraph({ silent: true })} />
-          )}
-        </div>
-      )}
+              }} onGraphMutated={() => refreshThinkingGraph({ silent: true })} />)}</div>)}
 
       {paneView === 'chat' && (
         <>
@@ -615,16 +507,10 @@ export function WorkspaceSessionChatPane(props: WorkspaceSessionChatPaneProps): 
                   loadingDetail={d.loadingDetail} detailError={d.detailError} isRunning={d.isRunning}
                   botDisplayName={d.botDisplayName} displayModel={d.displayModel}
                   displayThinkingEffort={d.displayThinkingEffort} onRetryLoadDetail={d.retryLoadDetail}
-                  onInspectLog={props.onInspectLog} onStopSession={props.onStopSession} />
-              </div>
-            )}
-          </div>
+                  onInspectLog={props.onInspectLog} onStopSession={props.onStopSession} /></div>)}</div>
           <WorkspaceSessionComposer workspaceId={props.workspaceId} selectedSessionId={d.selectedId}
             resolvedBotId={d.resolvedBotId} botDefaultModel={d.botDefaultModel} displayModel={d.displayModel}
             isArchived={d.isArchived} baselineTranscriptLen={d.baselineTranscriptLen}
-            onAppendAccepted={d.markAppendAccepted} />
-        </>
-      )}
-    </main>
+            onAppendAccepted={d.markAppendAccepted} /></>)}</main>
   );
 }

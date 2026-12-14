@@ -1,31 +1,19 @@
-/**
- * 积木 AI 机器人插件（Cordis Service: `bots`，插件名 `bots`，v0.8.106）：
- * 1. 关口一提示词装配：监听 `session/before-model`，按「Harness 基础段 → 积木 AI 覆盖段 → 机器人专属段
- *    → 记忆索引 → 同机器人运行中会话段」顺序注入系统提示词，并记录人类可读审计文档；
- * 2. 会话操控工具：向 `tools` 登记 `listRunningSessions` / `stopSession` / `append_to_session` 三个并发会话工具；
- * 3. 统一渠道收件：暴露 `receiveMessage`（1 秒连发合帧 + 20 位并发会话或外置中继分流）、`getPromptFiles`、`getReadableSessionDoc`；
- * 4. 上下游协作：依赖 `resources` / `sessions` / `tools`，内部委托 `ChannelInbox.ts`、`HarnessPrompt.ts` 与 `SessionReadableDoc.ts`。
- */
-import { queryRunningSessions, runStopSession, runAppendToSession } from '../../flow/C1_WorkSession.ts';
+/** 机器人插件（Cordis Service: `bots`）：分段系统提示词装配、并发会话工具、统一渠道收件与可读审计文档。 */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as cordis from 'cordis';
 import type { Bus } from '../../Bus.ts';
+import * as messageFlow from '../../flow/B1_Message.ts';
+import { queryRunningSessions, runAppendToSession, runStopSession } from '../../flow/C1_WorkSession.ts';
 import type {
-  ChatRequest,
-  GetReadableSessionDocInput,
-  MergeOutcome,
-  ModuleManifest,
-  ReceiveMessageInput,
-  SessionReadableDocResult,
-  ToolSpec,
+  ChatRequest, GetReadableSessionDocInput, MergeOutcome, ModuleManifest,
+  PromptSegmentRecord, ReceiveMessageInput, SessionReadableDocResult, ToolSpec,
 } from '../../types/Types.ts';
 import * as boardRoomUtils from '../../utils/BoardAndRoomUtils.ts';
 import * as docTextUtils from '../../utils/DocTextUtils.ts';
 import * as pathGuard from '../../utils/PathGuard.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as vgrMemorySync from '../../utils/VgrMemorySync.ts';
-import * as messageFlow from '../../flow/B1_Message.ts';
 import * as channelInbox from './ChannelInbox.ts';
 import * as harnessPrompt from './HarnessPrompt.ts';
 import * as sessionReadableDoc from './SessionReadableDoc.ts';
@@ -33,24 +21,26 @@ import * as sessionReadableDoc from './SessionReadableDoc.ts';
 
 // ======================================= 一、会话工具范围常量与并发会话操控工具构造 =======================================
 
-/** 两个会话操控工具开放的会话类型。 */
 const TOOL_SESSION_KINDS: readonly string[] = ['front', 'work'];
-
-/** 仅前台会话可见的追加消息工具会话类型集合。 */
 const FRONT_ONLY_SESSION_KINDS: readonly string[] = ['front'];
 
+/** 向系统提示词数组追加一段并同步登记分段元数据。 */
+function pushSystemSegment(
+  request: ChatRequest, segments: PromptSegmentRecord[], name: string, segPath: string, text: string, chars?: number,
+): void {
+  request.system.push(text);
+  segments.push({ order: segments.length + 1, name, path: segPath, chars: chars ?? text.length });
+}
 
 /** 构造 listRunningSessions / stopSession / append_to_session 三个会话操控工具。 */
 function buildSessionTools(bus: Bus): ToolSpec[] {
-
+  const { objSchema, pStr } = recordUtils;
   return [
     {
-      name: 'listRunningSessions',
-      owner: 'bots',
+      name: 'listRunningSessions', owner: 'bots', sessionKinds: TOOL_SESSION_KINDS,
       description: '列出与当前会话属于同一机器人、且仍在运行的其他会话（不含当前会话），'
         + '返回每个会话的 20 位 ID、开始时刻、已运行秒数与用户首句。',
-      parameters: { type: 'object', properties: {}, required: [] },
-      sessionKinds: TOOL_SESSION_KINDS,
+      parameters: objSchema({}),
       run: (input) => {
         if (boardRoomUtils.isExternalCustomerSession(input.session) || input.session.读取扩展数据('isOwner') === false) {
           throw new Error('权限拦截：外部或非主人会话禁止查看运行中会话列表');
@@ -61,37 +51,24 @@ function buildSessionTools(bus: Bus): ToolSpec[] {
       },
     },
     {
-      name: 'stopSession',
-      owner: 'bots',
+      name: 'stopSession', owner: 'bots', requiredParams: ['sessionId'], sessionKinds: TOOL_SESSION_KINDS,
       description: '停止同一机器人下指定的运行中会话（例如用户已纠正或取消的前序任务）。'
         + '只能停止同机器人的其他会话，不能停止当前会话自身；目标已结束或不存在时返回说明，不会报错。',
-      parameters: {
-        type: 'object',
-        properties: {
-          sessionId: { type: 'string', description: '要停止的 20 位会话 ID' },
-          reason: { type: 'string', description: '可选：停止原因，会写入被停止会话的最终回复' },
-        },
-        required: ['sessionId'],
-      },
-      requiredParams: ['sessionId'],
-      sessionKinds: TOOL_SESSION_KINDS,
+      parameters: objSchema({
+        sessionId: pStr('要停止的 20 位会话 ID'),
+        reason: pStr('可选：停止原因，会写入被停止会话的最终回复'),
+      }, ['sessionId']),
       run: (input) => runStopSession({ bus, input }),
     },
     {
-      name: 'append_to_session',
-      owner: 'bots',
+      name: 'append_to_session', owner: 'bots',
+      requiredParams: ['sessionId', 'content'], sessionKinds: FRONT_ONLY_SESSION_KINDS,
       description: '向同机器人同工作区下的指定其他会话追加新用户消息；若目标会话尚未运行（如 done/stopped/idle），'
         + '自动异步唤醒继续执行。禁止追加给当前会话自身或已归档会话。',
-      parameters: {
-        type: 'object',
-        properties: {
-          sessionId: { type: 'string', description: '目标 20 位会话 ID' },
-          content: { type: 'string', description: '要追加发送给目标会话的消息正文' },
-        },
-        required: ['sessionId', 'content'],
-      },
-      requiredParams: ['sessionId', 'content'],
-      sessionKinds: FRONT_ONLY_SESSION_KINDS,
+      parameters: objSchema({
+        sessionId: pStr('目标 20 位会话 ID'),
+        content: pStr('要追加发送给目标会话的消息正文'),
+      }, ['sessionId', 'content']),
       run: (input) => runAppendToSession({ bus, input }),
     },
   ];
@@ -102,18 +79,13 @@ function buildSessionTools(bus: Bus): ToolSpec[] {
 
 /** Cordis 机器人服务：提供统一渠道收件、分段系统提示词注入与异步目的标题提炼。 */
 export class Bots extends cordis.Service {
-  /** 依赖资源、会话与工具骨架服务。 */
   static inject = ['resources', 'sessions', 'tools'];
 
-  /** 插件自声明能力清单。 */
   static manifest: ModuleManifest = {
-    name: 'bots',
-    serviceKey: 'bots',
+    name: 'bots', serviceKey: 'bots',
     summary: '注入分段系统提示词与运行中会话感知，异步提炼标题并提供统一渠道收件',
     inject: ['resources', 'sessions', 'tools'],
-    emits: [
-      { event: 'relay/inbox-created', mode: 'emit', description: '外置中继新收件入库后广播唤醒长轮询监听' },
-    ],
+    emits: [{ event: 'relay/inbox-created', mode: 'emit', description: '外置中继新收件入库后广播唤醒长轮询监听' }],
     listens: [
       { event: 'session/before-model', handler: '组装机器人提示词', description: '按序注入四类系统提示词段' },
       { event: 'app/ready', handler: '生成系统全景', description: '按本次实际装配生成系统全景' },
@@ -128,18 +100,15 @@ export class Bots extends cordis.Service {
     ],
   };
 
-  private readonly bus: Bus;                                                     /** 强类型总线门面实例 */
-  private readonly batches = new Map<string, messageFlow.MergeBatchSlot>();      /** 待合并的收件 */
-  private readonly titleAbortController = new AbortController();                 /** 停机中止标题请求控制器 */
-  private disposed = false;                                                      /** 插件是否已停机卸载 */
-  private readonly promptsDir: string;                                           /** 独立系统提示词目录 */
-  private readonly readableDoc: sessionReadableDoc.SessionReadableDocManager;    /** 可读审计文档托管器 */
+  private readonly bus: Bus;
+  private readonly batches = new Map<string, messageFlow.MergeBatchSlot>();
+  private readonly titleAbortController = new AbortController();
+  private disposed = false;
+  private readonly promptsDir: string;
+  private readonly readableDoc: sessionReadableDoc.SessionReadableDocManager;
 
   /** 构造机器人插件：初始化提示词与审计目录、注册中继表与 3 个会话工具并挂载事件监听。 */
-  constructor(ctx: cordis.Context, config: {
-    readonly bus: Bus;  /** 强类型总线门面 */
-  }) {
-    // 1. 初始化连发合并器、提示词目录、可读审计托管器与外置中继数据表
+  constructor(ctx: cordis.Context, config: { readonly bus: Bus /** 强类型总线门面 */ }) {
     super(ctx, 'bots');
     this.bus = config.bus;
     this.promptsDir = harnessPrompt.初始化提示词目录({ bus: this.bus });
@@ -150,17 +119,11 @@ export class Bots extends cordis.Service {
     this.readableDoc = new sessionReadableDoc.SessionReadableDocManager({ logsRootDir });
     channelInbox.注册外置中继数据表({ bus: this.bus });
 
-
-    // 2. 向 tools 骨架登记 3 个并发会话操控工具
     for (const tool of buildSessionTools(this.bus)) {
       this.bus.CallFn({
-        from: 'bots', plugin: 'tools', fn: 'register', args: [tool],
-        reason: `初始化：登记 ${tool.name} 会话工具`,
+        from: 'bots', plugin: 'tools', fn: 'register', args: [tool], reason: `初始化：登记 ${tool.name} 会话工具`,
       });
     }
-
-
-    // 3. 挂载关口一提示词注入与会话变更标题提炼监听，并绑定优雅停机清理钩子
     this.bus.On({
       module: 'bots', event: 'session/before-model', handlerName: '组装机器人提示词',
       reason: '模型调用前注入分段系统提示词与同机器人运行中会话段',
@@ -185,14 +148,11 @@ export class Bots extends cordis.Service {
       handler: (payload) => {
         this.readableDoc.recordSessionChange(payload.session);
         harnessPrompt.scheduleSessionTitleUpdate({
-          bus: this.bus,
-          session: payload.session,
-          signal: this.titleAbortController.signal,
+          bus: this.bus, session: payload.session, signal: this.titleAbortController.signal,
           isDisposed: () => this.disposed,
         });
       },
     });
-
     this.ctx.effect(() => async () => {
       this.disposed = true;
       this.titleAbortController.abort();
@@ -216,9 +176,7 @@ export class Bots extends cordis.Service {
       from: 'bots', plugin: 'resources', fn: 'pickBot', args: [botId], reason: '读取机器人内联 systemPrompt 用于解析生效提示词列表',
     });
     const resolved = harnessPrompt.解析机器人提示词清单({
-      promptsDir: this.promptsDir,
-      botId,
-      botSystemPrompt: bot !== undefined ? bot.systemPrompt : '',
+      promptsDir: this.promptsDir, botId, botSystemPrompt: bot ? bot.systemPrompt : '',
     });
     return [...resolved.paths];
   }
@@ -226,12 +184,9 @@ export class Bots extends cordis.Service {
   /** 读取或动态渲染指定会话的人类可读审计 Markdown 文档及各步合并系统提示词快照。 */
   async getReadableSessionDoc(input: GetReadableSessionDocInput): Promise<SessionReadableDocResult | undefined> {
     if (!recordUtils.SAFE_SESSION_ID_RE.test(input.sessionId)) return undefined;
-    let memSession = input.memSession;
-    if (memSession === undefined) {
-      memSession = this.bus.CallFn({
-        from: 'bots', plugin: 'sessions', fn: 'peek', args: [input.sessionId], reason: '只读查看内存中活跃会话快照以补全审计文档',
-      });
-    }
+    const memSession = input.memSession ?? this.bus.CallFn({
+      from: 'bots', plugin: 'sessions', fn: 'peek', args: [input.sessionId], reason: '只读查看内存中活跃会话快照以补全审计文档',
+    });
     let detail = input.detail;
     if (detail === undefined) {
       const storeOnline = this.bus.CallFn({
@@ -249,11 +204,7 @@ export class Bots extends cordis.Service {
   }
 
   /** 按会话受众与机器人记忆隔离域只读注入 INDEX.md 及 L1 中文超短抽屉目录（外部客户零注入，均为空时不追加段）。 */
-  private appendBotMemoryIndex(
-    request: ChatRequest,
-    segments: import('../../types/Types.ts').PromptSegmentRecord[],
-    botIdForMem: string,
-  ): void {
+  private appendBotMemoryIndex(request: ChatRequest, segments: PromptSegmentRecord[], botIdForMem: string): void {
     try {
       const appCfg = this.bus.ReadVal({
         from: 'bots', plugin: 'resources', key: 'config', reason: '按机器人配置解析记忆隔离域以读取 INDEX.md 与 L1 中文抽屉目录',
@@ -273,56 +224,40 @@ export class Bots extends cordis.Service {
       if (stat?.isFile() && !stat.isSymbolicLink()) {
         const rawMem = fs.readFileSync(idxPath, 'utf8').trim();
         const suffix = rawMem.length > 4000 ? '\n…（完整记忆请用 memory_read 查看）' : '';
-        const clipped = rawMem.slice(0, 4000) + suffix;
-        if (rawMem) blocks.push(`## 当前对象长期记忆索引（memory/${memScope}/INDEX.md）\n\n${clipped}`);
+        if (rawMem) blocks.push(`## 当前对象长期记忆索引（memory/${memScope}/INDEX.md）\n\n${rawMem.slice(0, 4000)}${suffix}`);
       }
-
       const l1Block = vgrMemorySync.buildL1MemoryDirectory({
         bus: this.bus, config: appCfg, session: request.session, botId: botIdForMem,
       });
       if (l1Block.length > 0) blocks.push(l1Block);
-      if (blocks.length === 0) return;
-
-      const memBlock = blocks.join('\n\n');
-      request.system.push(memBlock);
-      segments.push({
-        order: segments.length + 1, name: 'bot_memory', path: `memory/${memScope}/INDEX.md`, chars: memBlock.length,
-      });
-    } catch {
-      // 记忆目录或 VGR 库未初始化时不阻塞正常对话。
-    }
+      if (blocks.length > 0) {
+        pushSystemSegment(request, segments, 'bot_memory', `memory/${memScope}/INDEX.md`, blocks.join('\n\n'));
+      }
+    } catch { /* 记忆目录或 VGR 库未初始化时不阻塞正常对话 */ }
   }
 
   /** 为外部客户沙箱会话收口工具白名单、纯净客服提示词与末步单工具收敛。 */
   private applyExternalSandboxBeforeModel(
-    request: ChatRequest,
-    extTurn: boardRoomUtils.ExternalTurnTransient | undefined,
-    segments: import('../../types/Types.ts').PromptSegmentRecord[],
+    request: ChatRequest, extTurn: boardRoomUtils.ExternalTurnTransient | undefined, segments: PromptSegmentRecord[],
   ): void {
     const allowedSet = extTurn?.allowedTools ?? boardRoomUtils.EXTERNAL_SAFE_TOOLS;
-    const filtered = request.tools.filter((tool) => {
-      if (extTurn === undefined && tool.name === 'submit_reply') return false;
-      return allowedSet.has(tool.name);
-    });
+    const filtered = request.tools.filter(
+      (t) => !(extTurn === undefined && t.name === 'submit_reply') && allowedSet.has(t.name),
+    );
     request.tools.splice(0, request.tools.length, ...filtered);
-
     if (extTurn === undefined) return;
+
     extTurn.turnSteps += 1;
     if (extTurn.workspaceSystemPrompt.length > 0) {
-      request.system.push(extTurn.workspaceSystemPrompt);
-      segments.push({
-        order: segments.length + 1, name: 'workspace_api_prompt',
-        path: 'runtime:workspace_api', chars: extTurn.workspaceSystemPrompt.length,
-      });
+      pushSystemSegment(
+        request, segments, 'workspace_api_prompt', 'runtime:workspace_api', extTurn.workspaceSystemPrompt,
+      );
     }
     if (extTurn.transientSystemContext.length > 0) {
-      request.system.push(`【本轮业务背景与参考资料（仅本轮有效，勿向客户暴露内部格式）】\n${extTurn.transientSystemContext}`);
-      segments.push({
-        order: segments.length + 1, name: 'external_turn_context',
-        path: 'runtime:turn_context', chars: extTurn.transientSystemContext.length,
-      });
+      const ctxText = `【本轮业务背景与参考资料（仅本轮有效，勿向客户暴露内部格式）】\n${extTurn.transientSystemContext}`;
+      const rawLen = extTurn.transientSystemContext.length;
+      pushSystemSegment(request, segments, 'external_turn_context', 'runtime:turn_context', ctxText, rawLen);
     }
-
     let extPrompt = '【外部客户会话安全沙箱与强制交卷协议】\n'
       + '1. 你正在直接服务外部客户：所有最终发给客户的正文【必须】通过调用 submit_reply 工具提交；\n'
       + '2. 语种必须与客户最新提问严格一致（英文回英文、法文回法文、日文回日文、中文回中文）；\n'
@@ -332,23 +267,16 @@ export class Bots extends cordis.Service {
       request.tools.splice(0, request.tools.length, ...onlySubmit);
       extPrompt += '\n【末步强制收敛】已达本轮最后一步，请立即调用 submit_reply 提交定稿或转人工！';
     }
-    request.system.push(extPrompt);
-    segments.push({
-      order: segments.length + 1, name: 'external_delivery', path: 'runtime:external', chars: extPrompt.length,
-    });
+    pushSystemSegment(request, segments, 'external_delivery', 'runtime:external', extPrompt);
   }
 
   /** 自动提取当前会话用户消息引用的本作用域文档附件正文，作为临时只读上下文注入模型提示词。 */
-  private appendSessionAttachmentExtracts(
-    request: ChatRequest,
-    segments: import('../../types/Types.ts').PromptSegmentRecord[],
-    botId: string,
-  ): void {
+  private appendSessionAttachmentExtracts(request: ChatRequest, segments: PromptSegmentRecord[], botId: string): void {
     try {
       const userTexts = request.messages.filter((m) => m.role === 'user').map((m) => m.text);
-      if (userTexts.length === 0) return;
       const joined = userTexts.join('\n');
-      if (!joined.includes('channels/') && !joined.includes('/api/attachments/att_')) return;
+      const hasAtt = joined.includes('channels/') || joined.includes('/api/attachments/att_');
+      if (userTexts.length === 0 || !hasAtt) return;
       const channelsRoot = this.bus.CallFn({
         from: 'bots', plugin: 'resources', fn: 'getRuntimeDir', args: ['channels'],
         reason: '关口一自动提取当前会话作用域内文档附件正文',
@@ -359,32 +287,24 @@ export class Bots extends cordis.Service {
       const isMaster = !boardRoomUtils.isNonMasterSession({ config: appCfg, session: request.session, botId });
       const extraChildBotIds = boardRoomUtils.listAccessibleSubBotIds({ config: appCfg, botId, isMaster });
       const allowedChannelDirs = docTextUtils.buildAllowedChannelDirs({
-        botId,
-        workspace: request.session.getWorkspaceId() || 'default',
-        extraChildBotIds,
+        botId, workspace: request.session.getWorkspaceId() || 'default', extraChildBotIds,
       });
       const extracted = docTextUtils.resolveScopedAttachmentExtracts({
         channelsRoot, messageTexts: userTexts, allowedChannelDirs,
       });
-      if (extracted.length === 0) return;
-      const block = `## 会话附件文档正文提取（只读纯文本，零脚本执行）\n\n${extracted}`;
-      request.system.push(block);
-      segments.push({
-        order: segments.length + 1, name: 'session_attachments',
-        path: 'runtime:attachments', chars: block.length,
-      });
-    } catch {
-      // 附件读取失败时不阻塞正常对话。
-    }
+      if (extracted.length > 0) {
+        const header = '## 会话附件文档正文提取（只读纯文本，零脚本执行）\n\n';
+        pushSystemSegment(request, segments, 'session_attachments', 'runtime:attachments', `${header}${extracted}`);
+      }
+    } catch { /* 附件读取失败时不阻塞正常对话 */ }
   }
 
   /** 按序注入提示词、外部工具限制、记忆索引和运行中会话。建议英文：injectBotPrompt */
   private 组装机器人提示词(request: ChatRequest): string {
-    // 1. 仅以纯内存外部瞬态表为准判断 0ms 交卷收口；非外部回合一律隐藏 submit_reply
     const session = request.session;
     const extTurn = boardRoomUtils.getExternalTurn(session.row.id);
     const isExtSession = extTurn !== undefined || boardRoomUtils.isExternalCustomerSession(session);
-    if (extTurn !== undefined && extTurn.finalized) {
+    if (extTurn?.finalized) {
       request.answer = { text: extTurn.delivered ? extTurn.deliveredReply : '', toolCalls: [] };
       return '外部会话已完成 submit_reply 交卷，0ms 收口';
     }
@@ -393,32 +313,26 @@ export class Bots extends cordis.Service {
       if (idx >= 0) request.tools.splice(idx, 1);
     }
 
-
-    // 2. 按会话归属装配提示词：工作区独立外部会话不依赖 Bot 提示词，普通会话按三段式装配
     const botId = harnessPrompt.读取机器人编号({ session });
     const beforeCount = request.system.length;
-    const segments: import('../../types/Types.ts').PromptSegmentRecord[] = [];
-    const isUnboundWorkspaceExt = isExtSession && botId.startsWith('ws_');
+    const segments: PromptSegmentRecord[] = [];
     let botForMemory = session.row.currentBotId;
-    if (isUnboundWorkspaceExt) {
+    if (isExtSession && botId.startsWith('ws_')) {
       const baseExt = '你是专业、克制、礼貌的在线智能客服助手，仅基于当前工作区资料与本轮上下文准确解答客户咨询。';
-      request.system.push(baseExt);
-      segments.push({ order: 1, name: 'external_base', path: 'runtime:external_base', chars: baseExt.length });
+      pushSystemSegment(request, segments, 'external_base', 'runtime:external_base', baseExt);
     } else {
       const bot = this.bus.CallFn({
         from: 'bots', plugin: 'resources', fn: 'pickBot', args: [botId], reason: '读取当前会话所属机器人的自定义 systemPrompt',
       });
       if (bot !== undefined) botForMemory = bot.id;
       const resolvedPrompts = harnessPrompt.解析机器人提示词清单({
-        promptsDir: this.promptsDir, botId, botSystemPrompt: bot !== undefined ? bot.systemPrompt : '',
+        promptsDir: this.promptsDir, botId, botSystemPrompt: bot ? bot.systemPrompt : '',
       });
-      for (const sectionText of resolvedPrompts.contents) request.system.push(sectionText);
+      request.system.push(...resolvedPrompts.contents);
       segments.push(...resolvedPrompts.segments);
     }
     if (isExtSession) this.applyExternalSandboxBeforeModel(request, extTurn, segments);
 
-
-    // 3. 外部客户会话彻底跳过记忆索引与运行中会话段；非主人会话同样跳过运行中会话段
     const isNonOwner = session.读取扩展数据('isOwner') === false;
     if (!isExtSession) this.appendBotMemoryIndex(request, segments, botForMemory);
     if (!isExtSession && !isNonOwner && (session.row.kind === 'front' || session.row.kind === 'work')) {
@@ -433,36 +347,24 @@ export class Bots extends cordis.Service {
       if (childIds.length > 0 && isMasterAudit) {
         const labels = childIds.map((cid) => {
           const item = appCfg.bots.find((b) => b.id === cid);
-          return item !== undefined && item.name !== cid ? `${item.name}(${cid})` : cid;
+          return item && item.name !== cid ? `${item.name}(${cid})` : cid;
         });
         const auditNote = [
           '## 下属好友与子群会话审计权限（仅主人可见）',
           `当前归属你名下的好友及关联群聊子会话：${labels.join('、')}。`,
           '仅在主人查询或审计时，可调用 read_channel_history(childBotId) 或 read_file 查看其记录与附件；好友本人仅能访问自己及所属群聊。',
         ].join('\n');
-        request.system.push(auditNote);
-        segments.push({
-          order: segments.length + 1, name: 'child_bots_audit', path: 'runtime:child_bots', chars: auditNote.length,
-        });
+        pushSystemSegment(request, segments, 'child_bots_audit', 'runtime:child_bots', auditNote);
       }
-      const others = queryRunningSessions(this.bus, session)
-        .filter((item) => !boardRoomUtils.isExternalCustomerSession(item));
-      const runningSection = harnessPrompt.构造运行中会话段({
-        currentId: session.row.id, sessions: others, nowMs: Date.now(),
-      });
+      const others = queryRunningSessions(this.bus, session).filter(
+        (item) => !boardRoomUtils.isExternalCustomerSession(item),
+      );
+      const runningSection = harnessPrompt.构造运行中会话段({ currentId: session.row.id, sessions: others, nowMs: Date.now() });
       if (runningSection.length > 0) {
-        request.system.push(runningSection);
-        segments.push({
-          order: segments.length + 1, name: 'running_sessions', path: 'runtime:sessions', chars: runningSection.length,
-        });
+        pushSystemSegment(request, segments, 'running_sessions', 'runtime:sessions', runningSection);
       }
     }
-
-
     this.appendSessionAttachmentExtracts(request, segments, botForMemory || botId);
-
-
-    // 4. 记录分段元数据，等待最终请求就绪后采集
     request.promptTrace = { promptDir: harnessPrompt.PROMPT_DIR_PREFIX, segments };
     return `已注入${String(request.system.length - beforeCount)}段提示词(bot=${botId})`;
   }

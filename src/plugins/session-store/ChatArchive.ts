@@ -1,11 +1,4 @@
-/**
- * 积木 AI 全渠道统一按天可读聊天记录归档（归属 `session-store` 插件目录，v0.8.106）：
- * 1. 核心职责：将全渠道聊天消息平铺归档至 `<dataDir>/channels/<平铺目录>/YYYY-MM-DD/chat.md`
- *    （定时与工作区按单场会话独立命名），与同日 `attachments/` 平行存放，并附带指向会话详细审计 `.md` 的相对链接；
- * 2. 并发保护：按目标文件路径维护 Promise 串行追加链，避免同文件并发追加写撕裂，卸载前等待全部刷盘；
- * 3. 核心导出：`resolveArchivePath`、`formatArchiveBlock`、`BotChatArchive`；
- * 4. 上游调用方：由 `src/plugins/session-store/Index.ts` 在消息落库事务成功后调用。
- */
+/** 全渠道统一按天可读聊天记录归档（平铺落盘至 `<dataDir>/channels/`，按目标文件串行追加）。 */
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
@@ -17,9 +10,7 @@ import * as recordUtils from '../../utils/RecordUtils.ts';
 
 // ======================================= 一、归档常量与路径/段落格式化辅助 =======================================
 
-/** 按天聊天归档单条工具输出正文最大保留字符数。 */
 const MAX_TOOL_TEXT_CHARS = 2000;
-/** 聊天归档标题中各角色对应的中文标签。 */
 const ROLE_TITLES: Record<string, string> = { user: '用户', assistant: '助手', toolResult: '工具结果' };
 
 /** 解析统一归档文件路径：平铺落在 `<channelsRoot>/<dirName>/YYYY-MM-DD/<fileName>.md`，严格拦截路径穿越。 */
@@ -34,12 +25,13 @@ export function resolveArchivePath(input: {
 }): string {
   const dirName = channelPathUtils.resolveChannelDirName(input);
   if (dirName.length === 0) return '';
-
   const rootDir = path.resolve(input.rootDir);
   const dayText = tracer.FormatDateStamp({ date: new Date(input.timestamp), separator: '-' });
   const ch = typeof input.channel === 'string' ? input.channel.trim().toLowerCase() : 'web';
-  const hasSafeSid = typeof input.sessionId === 'string' && recordUtils.SAFE_SESSION_ID_RE.test(input.sessionId);
-  const safeSid = hasSafeSid ? input.sessionId : '';
+  let safeSid = '';
+  if (typeof input.sessionId === 'string' && recordUtils.SAFE_SESSION_ID_RE.test(input.sessionId)) {
+    safeSid = input.sessionId;
+  }
   let fileName = 'chat.md';
   if ((input.silent === true || ch === 'scheduler') && safeSid.length > 0) {
     fileName = `sc_${safeSid}.md`;
@@ -47,7 +39,6 @@ export function resolveArchivePath(input: {
     const safeBot = channelPathUtils.sanitizeChannelSegment(input.botId) || 'bot';
     fileName = `bot_${safeBot}_${safeSid}.md`;
   }
-
   const filePath = path.resolve(rootDir, dirName, dayText, fileName);
   return filePath.startsWith(`${rootDir}${path.sep}`) ? filePath : '';
 }
@@ -56,7 +47,6 @@ export function resolveArchivePath(input: {
 function buildReadableDocLink(botId: string | undefined, sessionId: string, timestamp: number): string {
   if (typeof botId !== 'string' || channelPathUtils.sanitizeChannelSegment(botId).length === 0) return '';
   if (!recordUtils.SAFE_SESSION_ID_RE.test(sessionId)) return '';
-
   let dayText = tracer.FormatDateStamp({ date: new Date(timestamp), separator: '-' });
   if (recordUtils.ID20_RE.test(sessionId)) {
     dayText = `${sessionId.slice(0, 4)}-${sessionId.slice(4, 6)}-${sessionId.slice(6, 8)}`;
@@ -75,20 +65,18 @@ export function formatArchiveBlock(input: {
   const clock = tracer.FormatClockMs(new Date(message.timestamp)).slice(0, 8);
   const lines: string[] = [];
   if (message.role === 'toolResult') {
-    const callId = message.toolCallId ?? '';
     const resultLabel = message.isError === true ? '失败' : '成功';
-    lines.push(`### ${clock} · 工具结果 · ${callId} · ${resultLabel}`, '');
+    lines.push(`### ${clock} · 工具结果 · ${message.toolCallId ?? ''} · ${resultLabel}`, '');
     lines.push('````text', message.text.slice(0, MAX_TOOL_TEXT_CHARS), '````', '');
     return lines.join('\n');
   }
-
   const roleTitle = ROLE_TITLES[message.role] ?? message.role;
   lines.push(`### ${clock} · ${roleTitle} · ${input.channel} · 会话 ${input.sessionId}`);
   const detailLink = buildReadableDocLink(input.botId, input.sessionId, message.timestamp);
   if (detailLink.length > 0) lines.push(`> 会话详细审计：[查看可读详情 (.md)](${detailLink})`);
   lines.push('');
   if (message.text.trim().length > 0) lines.push(message.text.trim(), '');
-  if (message.toolCalls !== undefined && message.toolCalls.length > 0) {
+  if (message.toolCalls && message.toolCalls.length > 0) {
     for (const call of message.toolCalls) {
       lines.push(`- 调用工具 \`${call.name}\`（${call.id}）：\`${JSON.stringify(call.arguments)}\``);
     }
@@ -102,15 +90,10 @@ export function formatArchiveBlock(input: {
 
 /** 全渠道按天聊天归档器：按目标文件维护 Promise 串行链，统一落盘至 `<dataDir>/channels/`。 */
 export class BotChatArchive {
-  /** 渠道归档根目录绝对路径（`<dataDir>/channels`）。 */
   private readonly rootDir: string;
-  /** 按目标文件绝对路径维护的串行写盘尾节点映射表。 */
   private readonly writeTails = new Map<string, Promise<void>>();
-  /** 已确认创建的日期目录缓存集合（避免重复 `mkdir`）。 */
   private readonly ensuredDirs = new Set<string>();
-  /** 已初始化首行 Markdown 标题的归档文件缓存集合。 */
   private readonly ensuredFiles = new Set<string>();
-  /** 停机关闭状态标记（置 true 后不再接收新归档请求）。 */
   private closed = false;
 
   /** 构造统一聊天按天归档器。 */
@@ -129,27 +112,17 @@ export class BotChatArchive {
   }): void {
     if (this.closed) return;
     const filePath = resolveArchivePath({
-      rootDir: this.rootDir,
-      botId: input.botId,
-      timestamp: input.message.timestamp,
-      channel: input.channel,
-      workspaceId: input.workspaceId,
-      sessionId: input.sessionId,
-      silent: input.silent,
+      rootDir: this.rootDir, botId: input.botId, timestamp: input.message.timestamp,
+      channel: input.channel, workspaceId: input.workspaceId, sessionId: input.sessionId, silent: input.silent,
     });
     if (filePath.length === 0) {
       console.error(`[session-store] 拒绝归档：目录标识不安全 ${JSON.stringify(input.botId)}`);
       return;
     }
-
     const text = formatArchiveBlock({
-      botId: input.botId,
-      sessionId: input.sessionId,
-      channel: input.channel,
-      message: input.message,
+      botId: input.botId, sessionId: input.sessionId, channel: input.channel, message: input.message,
     });
-    const label = channelPathUtils.resolveChannelDirName(input) || input.botId;
-    this.appendInOrder(filePath, label, text);
+    this.appendInOrder(filePath, channelPathUtils.resolveChannelDirName(input) || input.botId, text);
   }
 
   /** 等待当前全部在途写盘任务完成。 */
@@ -168,9 +141,7 @@ export class BotChatArchive {
     const prev = this.writeTails.get(filePath) ?? Promise.resolve();
     const next = prev
       .then(() => this.appendToFile(filePath, label, text))
-      .catch((error: unknown) => {
-        console.error(`[session-store] 聊天归档写入失败：${String(error)}`);
-      });
+      .catch((error: unknown) => { console.error(`[session-store] 聊天归档写入失败：${String(error)}`); });
     this.writeTails.set(filePath, next);
     void next.finally(() => {
       if (this.writeTails.get(filePath) === next) this.writeTails.delete(filePath);

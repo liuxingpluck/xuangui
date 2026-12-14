@@ -1,26 +1,12 @@
-/**
- * 积木 AI 层次化知识库查询与原生 Obsidian Markdown 文件夹双向镜像同步模块（v0.8.106）：
- * 1. 核心职责：将 `thinking_nodes` 全量或单节点实时镜像为 `<dataDir>/knowledge/<botId>/<ancestor>/<title>__<tail6>.md`，
- *    并在重命名、移动父级或级联删除时自动清理陈旧 `.md` 文件及空目录；
- * 2. 查询与导入：提供跨机器人/多维条件查询、单文档详情与子文档查询、凭据脱敏与树形批量幂等导入；
- * 3. 核心导出：`redactSecrets`、`syncAllNodesToVault`、`syncSingleNodeToVault`、`removeNodeFilesFromVault`、
- *    `listKnowledgeDocs`、`getKnowledgeDoc`、`upsertKnowledgeDoc`、`batchImportKnowledgeNodes`；
- * 4. 上下游协作：由 `src/plugins/decision/Index.ts` 统一暴露，依赖 `ThinkingGraphStore.ts` 读写数据库节点。
- */
+/** 层次化知识库查询与原生 Obsidian Markdown 文件夹双向镜像同步模块。 */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as yaml from 'yaml';
 import type { Bus } from '../../Bus.ts';
 import type {
-  KnowledgeBatchImportInput,
-  KnowledgeBatchImportItem,
-  KnowledgeBatchImportResult,
-  KnowledgeDocDetail,
-  KnowledgeListQuery,
-  KnowledgeListResult,
-  KnowledgeSyncVaultResult,
-  ThinkingNodeRecord,
-  UpsertKnowledgeDocInput,
+  KnowledgeBatchImportInput, KnowledgeBatchImportItem, KnowledgeBatchImportResult,
+  KnowledgeDocDetail, KnowledgeListQuery, KnowledgeListResult, KnowledgeSyncVaultResult,
+  ThinkingNodeRecord, UpsertKnowledgeDocInput,
 } from '../../types/Types.ts';
 import * as pathGuard from '../../utils/PathGuard.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
@@ -29,33 +15,22 @@ import * as thinkingGraphStore from './ThinkingGraphStore.ts';
 
 // ======================================= 一、知识库路径、凭据脱敏正则与落盘规划类型 =======================================
 
-/** 默认知识库归属机器人 ID。 */
 const DEFAULT_KB_BOT_ID = 'xiaohe';
-
-/** 知识库磁盘镜像相对根目录名称。 */
 const VAULT_REL_DIR = 'knowledge/';
-
-/** 匹配托管知识库 Markdown 文件名后缀的正则（`__<idTail6>.md`）。 */
 const VAULT_NODE_FILE_RE = /__([A-Za-z0-9_-]{4,12})\.md$/u;
-
-/** 匹配外部应用 ID（如飞书 `cli_...`）凭据前缀的脱敏正则。 */
 const CLI_SECRET_RE = /\bcli_[A-Za-z0-9]{8,}\b/gu;
-
-/** 匹配常见 `api-key` / `app-secret` / `access-token` / `private-key` 键值对（含 JSON 引号键名）的脱敏正则。 */
 const HYPHEN_SECRET_KV_RE = new RegExp(
   '(["\']?(?:app[-_]?secret|api[-_]?key|access[-_]?token|private[-_]?key)["\']?\\s*[:=]\\s*)'
   + '(?:"[^"\\r\\n]*"|\'[^\'\\r\\n]*\'|[^\\s,;}\\]\\r\\n]+)',
   'giu',
 );
-
-/** 批量导入树形结构允许的最大递归层深（防止异常深层嵌套栈溢出）。 */
 const MAX_IMPORT_DEPTH = 32;
 
 /** 单节点镜像落盘规划项。 */
 interface VaultPlanEntry {
-  readonly node: ThinkingNodeRecord;                                  /** 思考与知识库节点记录 */
-  readonly absPath: string;                                           /** 目标 Markdown 绝对路径 */
-  readonly markdown: string;                                          /** 生成的 Markdown 全文 */
+  readonly node: ThinkingNodeRecord;    /** 思考与知识库节点记录 */
+  readonly absPath: string;             /** 目标 Markdown 绝对路径 */
+  readonly markdown: string;            /** 生成的 Markdown 全文 */
 }
 
 
@@ -64,34 +39,29 @@ interface VaultPlanEntry {
 /** 统一擦除文本中的 API 密钥、Bearer 令牌、`app_secret`、`api_key` 与 `cli_*` 敏感凭据。 */
 export function redactSecrets(text: string): string {
   if (typeof text !== 'string' || text.length === 0) return '';
-  return recordUtils
-    .scrubSecretText({ text })
-    .replace(HYPHEN_SECRET_KV_RE, '$1***')
-    .replace(CLI_SECRET_RE, 'cli_***');
+  return recordUtils.scrubSecretText({ text }).replace(HYPHEN_SECRET_KV_RE, '$1***').replace(CLI_SECRET_RE, 'cli_***');
 }
 
 /** 将标题或机器人标识清洗为跨平台安全的文件夹或文件名段（<= 60 字符）。 */
 function sanitizeVaultSlug(raw: string, fallback: string): string {
   let stripped = '';
-  for (let i = 0; i < raw.length; i += 1) {
-    stripped += raw.charCodeAt(i) < 32 ? '-' : (raw[i] ?? '');
-  }
+  for (let i = 0; i < raw.length; i += 1) stripped += raw.charCodeAt(i) < 32 ? '-' : (raw[i] ?? '');
   const clean = stripped
-    .replace(/[<>:"/\\|?*]/gu, '-')
-    .replace(/\.{2,}/gu, '.')
-    .replace(/\s+/gu, ' ')
-    .replace(/^[.\s-]+|[.\s-]+$/gu, '')
-    .slice(0, 60)
-    .trim();
+    .replace(/[<>:"/\\|?*]/gu, '-').replace(/\.{2,}/gu, '.').replace(/\s+/gu, ' ')
+    .replace(/^[.\s-]+|[.\s-]+$/gu, '').slice(0, 60).trim();
   if (clean.length === 0 || clean === '.' || clean === '..') return fallback;
-  if (pathGuard.RESERVED_DEVICE_RE.test(clean)) return `${clean}_doc`;
-  return clean;
+  return pathGuard.RESERVED_DEVICE_RE.test(clean) ? `${clean}_doc` : clean;
 }
 
 /** 归一化路径比较键（Windows 下转为小写以便精确比对新旧文件路径）。 */
 function toPathCompareKey(targetPath: string): string {
   const resolved = path.resolve(targetPath);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/** 获取或创建原生知识库根目录。 */
+function getKnowledgeRoot(bus: Bus, reason: string): string {
+  return bus.CallFn({ from: 'decision', plugin: 'resources', fn: 'getRuntimeDir', args: ['knowledge'], reason });
 }
 
 /** 按节点数据生成带 YAML Frontmatter 的 Obsidian 原生 Markdown 全文。 */
@@ -102,21 +72,24 @@ function buildNodeMarkdown(node: ThinkingNodeRecord): string {
     tags: [...node.tags], links: [...node.links], sourceUrl: node.sourceUrl, updatedAt: node.updatedAt,
   }).trimEnd();
   const cleanSummary = node.summary.trim();
-  const body = cleanSummary.length > 0 ? `${cleanSummary}\n` : '';
-  return `---\n${frontmatter}\n---\n\n${body}`;
+  return `---\n${frontmatter}\n---\n\n${cleanSummary.length > 0 ? `${cleanSummary}\n` : ''}`;
 }
 
 /** 从 Markdown 文件前导 YAML Frontmatter 提取 `id` 字段（缺失或解析失败返回空串）。 */
 function readFrontmatterNodeId(filePath: string): string {
   try {
-    const raw = fs.readFileSync(filePath, 'utf8');
-    const match = /^---\r?\n([\s\S]*?)\r?\n---/u.exec(raw);
+    const match = /^---\r?\n([\s\S]*?)\r?\n---/u.exec(fs.readFileSync(filePath, 'utf8'));
     if (match === null || match[1] === undefined) return '';
-    const parsed: unknown = yaml.parse(match[1]);
-    return recordUtils.readStringField({ record: recordUtils.toPlainObject(parsed), keys: ['id'] });
-  } catch {
-    return '';
-  }
+    return recordUtils.readStringField({ record: recordUtils.toPlainObject(yaml.parse(match[1])), keys: ['id'] });
+  } catch { return ''; }
+}
+
+/** 判断指定 Markdown 文件是否归属给定节点 ID 集合或尾缀集合。 */
+function matchesTargetNodeFile(filePath: string, idSet: ReadonlySet<string>, tailSet: ReadonlySet<string>): boolean {
+  const tailMatch = VAULT_NODE_FILE_RE.exec(path.basename(filePath));
+  const matchedTail = tailMatch !== null && tailMatch[1] !== undefined && tailSet.has(tailMatch[1]);
+  const fmId = readFrontmatterNodeId(filePath);
+  return idSet.has(fmId) || (matchedTail && (fmId.length === 0 || idSet.has(fmId)));
 }
 
 /** 递归列出目录内全部 `.md` 文件绝对路径。 */
@@ -137,30 +110,29 @@ function pruneEmptySubdirs(dirPath: string, stopRoot: string): void {
   for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
     if (entry.isDirectory()) pruneEmptySubdirs(path.join(dirPath, entry.name), stopRoot);
   }
-  if (toPathCompareKey(dirPath) === toPathCompareKey(stopRoot)) return;
-  if (fs.readdirSync(dirPath).length === 0) fs.rmdirSync(dirPath);
+  if (toPathCompareKey(dirPath) !== toPathCompareKey(stopRoot) && fs.readdirSync(dirPath).length === 0) {
+    fs.rmdirSync(dirPath);
+  }
 }
 
 /** 查询全部或指定机器人的思考图节点数组。 */
 function queryNodes(bus: Bus, botId?: string): ThinkingNodeRecord[] {
   const cleanBot = typeof botId === 'string' ? botId.trim() : '';
-  if (cleanBot.length > 0 && cleanBot !== 'all') {
-    const rows = bus.CallFn({
-      from: 'decision', plugin: 'store', fn: 'queryAll',
-      args: [{
-        sql: 'SELECT * FROM thinking_nodes WHERE bot_id = ? ORDER BY sort_order ASC, created_at ASC',
-        params: [cleanBot],
-      }],
-      reason: '按机器人读取知识库节点同步列表',
-    });
-    return rows.map(thinkingGraphStore.rowToThinkingNode);
+  const hasBot = cleanBot.length > 0 && cleanBot !== 'all';
+  let arg: { readonly sql: string; readonly params?: unknown[] } = {
+    sql: 'SELECT * FROM thinking_nodes ORDER BY bot_id ASC, sort_order ASC, created_at ASC',
+  };
+  if (hasBot) {
+    arg = {
+      sql: 'SELECT * FROM thinking_nodes WHERE bot_id = ? ORDER BY sort_order ASC, created_at ASC',
+      params: [cleanBot],
+    };
   }
-  const allRows = bus.CallFn({
-    from: 'decision', plugin: 'store', fn: 'queryAll',
-    args: [{ sql: 'SELECT * FROM thinking_nodes ORDER BY bot_id ASC, sort_order ASC, created_at ASC' }],
-    reason: '跨机器人读取全量知识库节点列表',
+  const rows = bus.CallFn({
+    from: 'decision', plugin: 'store', fn: 'queryAll', args: [arg],
+    reason: hasBot ? '按机器人读取知识库节点同步列表' : '跨机器人读取全量知识库节点列表',
   });
-  return allRows.map(thinkingGraphStore.rowToThinkingNode);
+  return rows.map(thinkingGraphStore.rowToThinkingNode);
 }
 
 /** 计算单个机器人在 `<knowledgeRoot>/<botSlug>/` 下的节点期望磁盘路径映射。 */
@@ -208,12 +180,10 @@ function collectAffectedSubtreeIds(rootId: string, nodes: readonly ThinkingNodeR
   }
   const affectedIds = new Set<string>([rootId]);
   const queue: string[] = [rootId];
-  let head = 0;
-  while (head < queue.length) {
-    const cur = queue[head++];
+  for (let head = 0; head < queue.length; head += 1) {
+    const cur = queue[head];
     if (cur === undefined) continue;
-    const unseenKids = (childrenMap.get(cur) ?? []).filter((kid) => !affectedIds.has(kid));
-    for (const kid of unseenKids) {
+    for (const kid of (childrenMap.get(cur) ?? []).filter((k) => !affectedIds.has(k))) {
       affectedIds.add(kid);
       queue.push(kid);
     }
@@ -229,15 +199,17 @@ function isManagedVaultFile(filePath: string): boolean {
 
 // ======================================= 三、Obsidian 原生 Markdown 仓库全量/单点镜像同步 =======================================
 
+/** 批量删除已筛选出的陈旧受控 `.md` 文件并返回删除条数。 */
+function unlinkFiles(files: readonly string[]): number {
+  for (const f of files) fs.unlinkSync(f);
+  return files.length;
+}
+
 /** 全量同步指定机器人（或全量机器人）的 `thinking_nodes` 至原生 Obsidian 文件夹，并清除陈旧 `.md`。 */
 export function syncAllNodesToVault(bus: Bus, botId?: string): KnowledgeSyncVaultResult {
-  // 1. 获取 knowledge 根目录并按机器人维度分组整理数据库节点
-  const knowledgeRoot = bus.CallFn({
-    from: 'decision', plugin: 'resources', fn: 'getRuntimeDir', args: ['knowledge'],
-    reason: '获取或创建 knowledge 原生 Obsidian 知识库根目录',
-  });
-  let targetScope = 'all';
-  if (typeof botId === 'string' && botId.trim().length > 0 && botId.trim() !== 'all') targetScope = botId.trim();
+  const knowledgeRoot = getKnowledgeRoot(bus, '获取或创建 knowledge 原生 Obsidian 知识库根目录');
+  const trimmedBot = typeof botId === 'string' ? botId.trim() : '';
+  const targetScope = trimmedBot.length > 0 && trimmedBot !== 'all' ? trimmedBot : 'all';
 
   const grouped = new Map<string, ThinkingNodeRecord[]>();
   for (const node of queryNodes(bus, targetScope)) {
@@ -247,8 +219,6 @@ export function syncAllNodesToVault(bus: Bus, botId?: string): KnowledgeSyncVaul
   }
   if (targetScope !== 'all' && !grouped.has(targetScope)) grouped.set(targetScope, []);
 
-
-  // 2. 逐机器人比对期望文件清单，先删陈旧托管文件再增量写盘并清理空子目录
   let writtenFiles = 0;
   let removedFiles = 0;
   const syncedDirKeys = new Set<string>();
@@ -256,41 +226,27 @@ export function syncAllNodesToVault(bus: Bus, botId?: string): KnowledgeSyncVaul
     const plan = buildBotVaultPlan(knowledgeRoot, bId, botNodes);
     syncedDirKeys.add(toPathCompareKey(plan.botDir));
     const expectedMap = new Map(plan.entries.map((item) => [toPathCompareKey(item.absPath), item]));
-    const staleFiles = collectMarkdownFiles(plan.botDir)
-      .filter((f) => !expectedMap.has(toPathCompareKey(f)) && isManagedVaultFile(f));
-    for (const staleFile of staleFiles) {
-      fs.unlinkSync(staleFile);
-      removedFiles += 1;
-    }
-    const changedItems = plan.entries.filter((item) => writeVaultFileIfChanged(item.absPath, item.markdown));
-    writtenFiles += changedItems.length;
+    removedFiles += unlinkFiles(
+      collectMarkdownFiles(plan.botDir).filter((p) => !expectedMap.has(toPathCompareKey(p)) && isManagedVaultFile(p)),
+    );
+    writtenFiles += plan.entries.filter((item) => writeVaultFileIfChanged(item.absPath, item.markdown)).length;
     pruneEmptySubdirs(plan.botDir, knowledgeRoot);
   }
-
-
-  // 3. 全量同步模式下，继续清理已无任何数据库节点的孤儿机器人目录中的托管 `.md`
-  if (targetScope !== 'all' || !fs.existsSync(knowledgeRoot)) {
-    return { ok: true, botId: targetScope, vaultRelDir: VAULT_REL_DIR, writtenFiles, removedFiles };
-  }
-  for (const dirEntry of fs.readdirSync(knowledgeRoot, { withFileTypes: true })) {
-    if (!dirEntry.isDirectory()) continue;
-    const orphanDir = path.join(knowledgeRoot, dirEntry.name);
-    if (syncedDirKeys.has(toPathCompareKey(orphanDir))) continue;
-    for (const staleFile of collectMarkdownFiles(orphanDir).filter(isManagedVaultFile)) {
-      fs.unlinkSync(staleFile);
-      removedFiles += 1;
+  if (targetScope === 'all' && fs.existsSync(knowledgeRoot)) {
+    for (const dirEntry of fs.readdirSync(knowledgeRoot, { withFileTypes: true })) {
+      if (!dirEntry.isDirectory()) continue;
+      const orphanDir = path.join(knowledgeRoot, dirEntry.name);
+      if (syncedDirKeys.has(toPathCompareKey(orphanDir))) continue;
+      removedFiles += unlinkFiles(collectMarkdownFiles(orphanDir).filter(isManagedVaultFile));
+      pruneEmptySubdirs(orphanDir, knowledgeRoot);
     }
-    pruneEmptySubdirs(orphanDir, knowledgeRoot);
   }
   return { ok: true, botId: targetScope, vaultRelDir: VAULT_REL_DIR, writtenFiles, removedFiles };
 }
 
 /** 同步单个新建/更新节点及其受影响子孙节点的原生 `.md` 镜像，并清除重命名或移动产生的旧 `.md` 文件。 */
 export function syncSingleNodeToVault(bus: Bus, node: ThinkingNodeRecord): void {
-  const knowledgeRoot = bus.CallFn({
-    from: 'decision', plugin: 'resources', fn: 'getRuntimeDir', args: ['knowledge'],
-    reason: '同步单个思考与知识节点至 Obsidian 原生 Markdown 仓库',
-  });
+  const knowledgeRoot = getKnowledgeRoot(bus, '同步单个思考与知识节点至 Obsidian 原生 Markdown 仓库');
   const allBotNodes = queryNodes(bus, node.botId);
   const affectedIds = collectAffectedSubtreeIds(node.id, allBotNodes);
   const plan = buildBotVaultPlan(knowledgeRoot, node.botId, allBotNodes);
@@ -298,19 +254,13 @@ export function syncSingleNodeToVault(bus: Bus, node: ThinkingNodeRecord): void 
   const expectedAffected = new Map<string, VaultPlanEntry>();
   const affectedTails = new Set<string>();
   for (const item of plan.entries) {
-    if (affectedIds.has(item.node.id)) {
-      expectedAffected.set(toPathCompareKey(item.absPath), item);
-      affectedTails.add(item.node.id.slice(-6));
-    }
+    if (!affectedIds.has(item.node.id)) continue;
+    expectedAffected.set(toPathCompareKey(item.absPath), item);
+    affectedTails.add(item.node.id.slice(-6));
   }
   for (const existingFile of collectMarkdownFiles(plan.botDir)) {
-    if (expectedAffected.has(toPathCompareKey(existingFile))) continue;
-    const tailMatch = VAULT_NODE_FILE_RE.exec(path.basename(existingFile));
-    const matchedTail = tailMatch !== null && tailMatch[1] !== undefined && affectedTails.has(tailMatch[1]);
-    const fmId = readFrontmatterNodeId(existingFile);
-    if (affectedIds.has(fmId) || (matchedTail && (fmId.length === 0 || affectedIds.has(fmId)))) {
-      fs.unlinkSync(existingFile);
-    }
+    const isExpected = expectedAffected.has(toPathCompareKey(existingFile));
+    if (!isExpected && matchesTargetNodeFile(existingFile, affectedIds, affectedTails)) fs.unlinkSync(existingFile);
   }
   for (const item of expectedAffected.values()) writeVaultFileIfChanged(item.absPath, item.markdown);
   pruneEmptySubdirs(plan.botDir, knowledgeRoot);
@@ -319,20 +269,12 @@ export function syncSingleNodeToVault(bus: Bus, node: ThinkingNodeRecord): void 
 /** 级联删除节点后清理磁盘 `<dataDir>/knowledge/<botId>/` 中对应的 Markdown 文件及空目录。 */
 export function removeNodeFilesFromVault(bus: Bus, botId: string, nodeIds: readonly string[]): void {
   if (typeof botId !== 'string' || botId.trim().length === 0 || nodeIds.length === 0) return;
-  const knowledgeRoot = bus.CallFn({
-    from: 'decision', plugin: 'resources', fn: 'getRuntimeDir', args: ['knowledge'],
-    reason: '清理已删除知识节点对应的 Obsidian Markdown 文件',
-  });
+  const knowledgeRoot = getKnowledgeRoot(bus, '清理已删除知识节点对应的 Obsidian Markdown 文件');
   const botDir = path.resolve(knowledgeRoot, sanitizeVaultSlug(botId, 'default'));
   const idSet = new Set(nodeIds);
   const tailSet = new Set(nodeIds.map((id) => id.slice(-6)));
   for (const existingFile of collectMarkdownFiles(botDir)) {
-    const tailMatch = VAULT_NODE_FILE_RE.exec(path.basename(existingFile));
-    const matchedTail = tailMatch !== null && tailMatch[1] !== undefined && tailSet.has(tailMatch[1]);
-    const fmId = readFrontmatterNodeId(existingFile);
-    if (idSet.has(fmId) || (matchedTail && (fmId.length === 0 || idSet.has(fmId)))) {
-      fs.unlinkSync(existingFile);
-    }
+    if (matchesTargetNodeFile(existingFile, idSet, tailSet)) fs.unlinkSync(existingFile);
   }
   pruneEmptySubdirs(botDir, knowledgeRoot);
 }
@@ -391,12 +333,10 @@ export function getKnowledgeDoc(bus: Bus, id: string): KnowledgeDocDetail | unde
 
 /** 创建或更新单条知识库文档（兼容 content 正文别名并同步原生 Obsidian Markdown）。 */
 export function upsertKnowledgeDoc(bus: Bus, data: UpsertKnowledgeDocInput): ThinkingNodeRecord {
-  let botId = typeof data.botId === 'string' ? data.botId.trim() : '';
-  if (botId.length === 0) botId = DEFAULT_KB_BOT_ID;
-  let summary = data.summary;
-  if (summary === undefined && typeof data.content === 'string') summary = data.content;
+  const botId = recordUtils.readNonEmptyText({ value: data.botId, fallback: DEFAULT_KB_BOT_ID });
+  const summary = data.summary ?? (typeof data.content === 'string' ? data.content : undefined);
   let nodeType = data.nodeType;
-  if (nodeType === undefined && (data.id === undefined || data.id.trim().length === 0)) nodeType = 'knowledge';
+  if (nodeType === undefined && !data.id?.trim()) nodeType = 'knowledge';
   const saved = thinkingGraphStore.upsertThinkingNode(bus, { ...data, botId, summary, nodeType });
   syncSingleNodeToVault(bus, saved);
   return saved;
@@ -404,15 +344,11 @@ export function upsertKnowledgeDoc(bus: Bus, data: UpsertKnowledgeDocInput): Thi
 
 /** 批量幂等导入树形知识文档（按 `(botId, parentId, title)` 幂等匹配，自动脱敏凭据并全量镜像到原生 `.md` 仓库）。 */
 export function batchImportKnowledgeNodes(bus: Bus, input: KnowledgeBatchImportInput): KnowledgeBatchImportResult {
-  // 1. 校验入参并预建该机器人既有节点的幂等匹配索引（按 parentId+title 与 title 双索引）
   if (!recordUtils.isPlainObject(input) || !Array.isArray(input.items)) {
     throw new Error('批量导入入参必须包含 items 数组');
   }
-  let botId = DEFAULT_KB_BOT_ID;
-  if (typeof input.botId === 'string' && input.botId.trim().length > 0) botId = input.botId.trim();
-  let actor = 'kb-import';
-  if (typeof input.actor === 'string' && input.actor.trim().length > 0) actor = input.actor.trim();
-
+  const botId = recordUtils.readNonEmptyText({ value: input.botId, fallback: DEFAULT_KB_BOT_ID });
+  const actor = recordUtils.readNonEmptyText({ value: input.actor, fallback: 'kb-import' });
   const byParentAndTitle = new Map<string, ThinkingNodeRecord>();
   const byTitle = new Map<string, ThinkingNodeRecord>();
   for (const node of queryNodes(bus, botId)) {
@@ -420,22 +356,17 @@ export function batchImportKnowledgeNodes(bus: Bus, input: KnowledgeBatchImportI
     if (!byTitle.has(node.title)) byTitle.set(node.title, node);
   }
 
-
-  // 2. 定义带环路检测与深度上限的递归树形导入器（逐节点脱敏落库并继续下钻 children）
   let created = 0;
   let updated = 0;
   const importedItems: ThinkingNodeRecord[] = [];
   const visitingNodes = new Set<unknown>();
 
-  /** 导入单条树形知识节点并递归下钻其子条目（含防环路引用保护）。 */
   const importSingleItem = (rawItem: KnowledgeBatchImportItem, fallbackParentId: string, depth: number): void => {
-    if (!recordUtils.isPlainObject(rawItem) || typeof rawItem.title !== 'string') return;
-    if (visitingNodes.has(rawItem)) return;
+    if (!recordUtils.isPlainObject(rawItem) || typeof rawItem.title !== 'string' || visitingNodes.has(rawItem)) return;
     visitingNodes.add(rawItem);
     try {
       const cleanTitle = redactSecrets(rawItem.title).trim().slice(0, thinkingGraphStore.TITLE_MAX_CHARS);
       if (cleanTitle.length === 0) return;
-
       const explicitParentId = recordUtils.readNonEmptyText({ value: rawItem.parentId });
       const rawParentTitle = recordUtils.readNonEmptyText({ value: rawItem.parentTitle });
       let resolvedParentId = fallbackParentId;
@@ -445,7 +376,6 @@ export function batchImportKnowledgeNodes(bus: Bus, input: KnowledgeBatchImportI
         const cleanPt = redactSecrets(rawParentTitle).trim().slice(0, thinkingGraphStore.TITLE_MAX_CHARS);
         resolvedParentId = byTitle.get(cleanPt)?.id ?? resolvedParentId;
       }
-
       const existing = byParentAndTitle.get(`${resolvedParentId}\0${cleanTitle}`);
       let cleanSummary: string | undefined;
       if (typeof rawItem.content === 'string') cleanSummary = redactSecrets(rawItem.content);
@@ -456,23 +386,19 @@ export function batchImportKnowledgeNodes(bus: Bus, input: KnowledgeBatchImportI
       if (Array.isArray(rawItem.tags)) {
         cleanTags = rawItem.tags
           .filter((tag): tag is string => typeof tag === 'string')
-          .map((tag) => redactSecrets(tag).trim())
-          .filter((tag) => tag.length > 0);
+          .map((tag) => redactSecrets(tag).trim()).filter((tag) => tag.length > 0);
       }
       let resolvedNodeType = rawItem.nodeType;
       if (resolvedNodeType === undefined && existing === undefined) resolvedNodeType = 'knowledge';
-
       const saved = thinkingGraphStore.upsertThinkingNode(bus, {
         id: existing?.id, botId, parentId: resolvedParentId, nodeType: resolvedNodeType,
         category: rawItem.category, title: cleanTitle, summary: cleanSummary, mandatory: rawItem.mandatory,
         sortOrder: rawItem.sortOrder, tags: cleanTags, links: rawItem.links, sourceUrl: cleanSourceUrl, actor,
       });
-      if (existing !== undefined) updated += 1;
-      else created += 1;
+      if (existing !== undefined) updated += 1; else created += 1;
       byParentAndTitle.set(`${saved.parentId}\0${saved.title}`, saved);
       byTitle.set(saved.title, saved);
       importedItems.push(saved);
-
       if (Array.isArray(rawItem.children) && rawItem.children.length > 0) {
         importLayer(rawItem.children, saved.id, depth + 1);
       }
@@ -480,17 +406,11 @@ export function batchImportKnowledgeNodes(bus: Bus, input: KnowledgeBatchImportI
       visitingNodes.delete(rawItem);
     }
   };
-
-  /** 递归导入单层知识条目列表并强校验最大递归层深。 */
   const importLayer = (list: readonly KnowledgeBatchImportItem[], fallbackParentId: string, depth: number): void => {
-    if (depth > MAX_IMPORT_DEPTH) {
-      throw new Error(`知识库批量导入树形嵌套超过最大深度 ${String(MAX_IMPORT_DEPTH)}`);
-    }
+    if (depth > MAX_IMPORT_DEPTH) throw new Error(`知识库批量导入树形嵌套超过最大深度 ${String(MAX_IMPORT_DEPTH)}`);
     for (const rawItem of list) importSingleItem(rawItem, fallbackParentId, depth);
   };
 
-
-  // 3. 执行树形落库后全量同步至原生 Obsidian 磁盘仓库
   importLayer(input.items, '', 0);
   const syncRes = syncAllNodesToVault(bus, botId);
   return {

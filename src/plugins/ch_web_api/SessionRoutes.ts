@@ -2,33 +2,24 @@
  * 积木 AI HTTP 渠道会话、对话、地图快照与提示词产物路由（归属 `ch_web_api` 插件目录）：
  * 1. 提供机器人连续聊天流、会话列表/地图/详情/消息/切片日志/人类可读审计文档/产物预览与手动停止；
  * 2. 提供异步新对话提交（1 秒连发合帧）与已有会话冷恢复多轮续聊（动态切换模型、机器人与思考档位）；
- * 3. 核心导出：`registerSessionRoutes`（全部路由统一受 `HttpCore` 本机/Bearer 鉴权边界保护）。
- * 上游调用方：`ch_web_api/Index.ts`；下游依赖：`HttpCore.ts`、`trace/Tracer.ts`、`utils/PathGuard.ts`。
+ * 3. 核心导出：`registerSessionRoutes`。
  */
-import { handleWorkspaceAgentReply } from '../../flow/E2_AgentReply.ts';
-import { postMessageAsync, appendMessage, stopSession } from '../../flow/D1_Http.ts';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Bus } from '../../Bus.ts';
+import { appendMessage, postMessageAsync, stopSession } from '../../flow/D1_Http.ts';
+import { handleWorkspaceAgentReply } from '../../flow/E2_AgentReply.ts';
 import * as traceCodec from '../../trace/TraceCodec.ts';
 import * as tracer from '../../trace/Tracer.ts';
 import type { StructuredTraceStep } from '../../types/BusTypes.ts';
 import type {
-  BotChatMessage,
-  MapNodePosition,
-  MergeOutcome,
-  SessionInstance,
-  SessionTitleSource,
-  SetSessionArchivedResult,
-  SetSessionTitleResult,
-  StoredSessionDetail,
-  StoredSessionSummary,
-  ThinkingEffort,
+  BotChatMessage, MapNodePosition, MergeOutcome, SessionInstance, SessionTitleSource,
+  SetSessionArchivedResult, SetSessionTitleResult, StoredSessionDetail, StoredSessionSummary, ThinkingEffort,
 } from '../../types/Types.ts';
-import * as pathGuard from '../../utils/PathGuard.ts';
 import * as boardRoomUtils from '../../utils/BoardAndRoomUtils.ts';
+import * as pathGuard from '../../utils/PathGuard.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as httpCore from './HttpCore.ts';
 import * as workspaceAgentReply from './WorkspaceAgentReply.ts';
@@ -36,30 +27,13 @@ import * as workspaceAgentReply from './WorkspaceAgentReply.ts';
 
 // ======================================= 1. 常量与会话合并/冷恢复/日志读取辅助 =======================================
 
-/** 单会话日志接口最大读取尾部字节数（512KB，防止超大日志导致 OOM）。 */
 const MAX_SESSION_LOG_BYTES = 512 * 1024;
-/** 单会话结构化调用树轨迹最多返回的尾部步骤条数上限。 */
 const MAX_TRACE_TREE_STEPS = 400;
-/** 机器人连续聊天流默认返回消息条数。 */
 const DEFAULT_BOT_MESSAGES_LIMIT = 200;
-/** 会话地图接口默认返回节点条数。 */
 const DEFAULT_MAP_LIMIT = 120;
-/** 会话地图接口允许的最大返回节点条数。 */
 const MAX_MAP_LIMIT = 300;
-/** 允许读取的提示词/工具快照文件名安全正则。 */
 const SAFE_ARTIFACT_NAME_RE = /^[A-Za-z0-9._-]+\.(md|txt|json)$/u;
-/** 按自然日划分的日志目录名格式正则（`YYYY-MM-DD`）。 */
 const DAY_DIR_NAME_RE = /^\d{4}-\d{2}-\d{2}$/u;
-
-/** 从路由路径参数读取并校验安全会话编号（不合法时直接回复 400 并返回空串）。 */
-async function readValidSessionId(params: unknown, reply: FastifyReply): Promise<string> {
-  const sessionId = recordUtils.readStringField({ record: recordUtils.toPlainObject(params), keys: ['id'] });
-  if (!recordUtils.SAFE_SESSION_ID_RE.test(sessionId)) {
-    await reply.code(400).send({ ok: false, error: '无效的 sessionId' });
-    return '';
-  }
-  return sessionId;
-}
 
 /** 从请求体兼容读取机器人标识（优先 botId，回落 bot 字段）。 */
 function readOptionalBotId(body: Record<string, unknown>): string | undefined {
@@ -67,22 +41,15 @@ function readOptionalBotId(body: Record<string, unknown>): string | undefined {
     ?? recordUtils.readOptionalText({ record: body, key: 'bot', trim: false });
 }
 
-/** 解析查询串中的 includeArchived 布尔标志（仅 '1' 或 'true' 返回 true）。 */
-function parseIncludeArchivedValue(rawValue: unknown): boolean {
-  if (typeof rawValue !== 'string') return false;
-  const normalized = rawValue.trim().toLowerCase();
-  return normalized === '1' || normalized === 'true';
+/** 若内存会话包含非空思考强度覆盖，返回规范化档位，否则保留原档位。 */
+function mergeLiveThinkingEffort(base: ThinkingEffort, memSession?: SessionInstance): ThinkingEffort {
+  const live = memSession?.读取扩展数据('thinkingEffort');
+  if (typeof live === 'string' && live.trim().length > 0) return recordUtils.normalizeThinkingEffort({ value: live });
+  return base;
 }
 
 /** 从内存会话实例读取当前缓存的标题、来源与归档状态扩展字段。 */
-function readMemorySessionExtras(memSession: SessionInstance): {
-  readonly title?: string;                                            /** 归一化非空标题 */
-  readonly titleSource?: 'auto' | 'manual';                           /** 标题来源 */
-  readonly hasTitleOverride: boolean;                                 /** 内存是否存在标题覆盖 */
-  readonly archived: boolean;                                         /** 归档状态 */
-  readonly archivedAt?: number;                                       /** 归档时间戳 */
-  readonly hasArchivedOverride: boolean;                              /** 内存是否存在归档覆盖 */
-} {
+function readMemorySessionExtras(memSession: SessionInstance) {
   const rawTitle = memSession.读取扩展数据('title');
   const rawSource = memSession.读取扩展数据('titleSource');
   let title: string | undefined;
@@ -99,66 +66,46 @@ function readMemorySessionExtras(memSession: SessionInstance): {
     archivedAt = rawArchivedAt;
   }
   return {
-    title, titleSource, hasTitleOverride: rawTitle !== undefined,
-    archived, archivedAt,
+    title, titleSource, hasTitleOverride: rawTitle !== undefined, archived, archivedAt,
     hasArchivedOverride: memSession.row.archived !== undefined || typeof rawArchived === 'boolean',
   };
 }
 
 /** 构建内存会话兜底快照响应对象（用于刚创建尚未完成首次落库时的瞬间读取）。 */
 function buildMemorySessionSnapshot(memSession: SessionInstance): Record<string, unknown> {
-  const rawBotId = memSession.读取扩展数据('botId');
-  const rawBotName = memSession.读取扩展数据('botName');
-  const rawChannel = memSession.读取扩展数据('channel');
   const workspace = memSession.getWorkspaceId() || 'default';
   const extras = readMemorySessionExtras(memSession);
   const nowMs = Date.now();
   return {
     id: memSession.row.id,
-    botId: typeof rawBotId === 'string' && rawBotId.length > 0 ? rawBotId : 'default',
-    botName: typeof rawBotName === 'string' && rawBotName.length > 0 ? rawBotName : '助手',
-    originBotId: memSession.row.originBotId,
-    currentBotId: memSession.row.currentBotId,
-    handledBotIds: memSession.row.handledBotIds,
-    workspace, workspaceId: workspace,
-    kind: memSession.row.kind,
-    channel: typeof rawChannel === 'string' && rawChannel.length > 0 ? rawChannel : 'http',
-    model: memSession.row.model,
-    state: memSession.row.state,
-    steps: memSession.row.steps,
-    reply: memSession.row.reply,
-    title: extras.title, titleSource: extras.titleSource,
+    botId: recordUtils.readNonEmptyText({ value: memSession.读取扩展数据('botId'), fallback: 'default' }),
+    botName: recordUtils.readNonEmptyText({ value: memSession.读取扩展数据('botName'), fallback: '助手' }),
+    originBotId: memSession.row.originBotId, currentBotId: memSession.row.currentBotId,
+    handledBotIds: memSession.row.handledBotIds, workspace, workspaceId: workspace, kind: memSession.row.kind,
+    channel: recordUtils.readNonEmptyText({ value: memSession.读取扩展数据('channel'), fallback: 'http' }),
+    model: memSession.row.model, state: memSession.row.state, steps: memSession.row.steps,
+    reply: memSession.row.reply, title: extras.title, titleSource: extras.titleSource,
     archived: extras.archived, archivedAt: extras.archivedAt,
     thinkingEffort: recordUtils.normalizeThinkingEffort({ value: memSession.读取扩展数据('thinkingEffort') }),
-    transcript: memSession.messages,
-    meta: memSession.row.meta,
-    createdAt: nowMs, updatedAt: nowMs,
+    transcript: memSession.messages, meta: memSession.row.meta, createdAt: nowMs, updatedAt: nowMs,
   };
 }
 
 /** 合并数据库持久化会话详情与内存中活跃会话的最新状态、标题、归档与思考强度字段。 */
 function buildMergedSessionDetail(detail: StoredSessionDetail, memSession?: SessionInstance): StoredSessionDetail {
   let { state, steps, reply, model, currentBotId, handledBotIds, title, titleSource, archived, archivedAt } = detail;
-  let thinkingEffort = recordUtils.normalizeThinkingEffort({
-    value: detail.thinkingEffort ?? detail.meta.thinkingEffort,
-  });
+  const rawEffort = detail.thinkingEffort ?? detail.meta.thinkingEffort;
+  let thinkingEffort = recordUtils.normalizeThinkingEffort({ value: rawEffort });
   if (memSession === undefined) return { ...detail, thinkingEffort };
-
   if (memSession.row.state === 'running') {
-    state = memSession.row.state;
-    steps = memSession.row.steps;
-    reply = memSession.row.reply;
-    model = memSession.row.model;
-    currentBotId = memSession.row.currentBotId;
+    state = memSession.row.state; steps = memSession.row.steps; reply = memSession.row.reply;
+    model = memSession.row.model; currentBotId = memSession.row.currentBotId;
     handledBotIds = [...memSession.row.handledBotIds];
   }
   const extras = readMemorySessionExtras(memSession);
   if (extras.hasTitleOverride) { title = extras.title; titleSource = extras.titleSource; }
   if (extras.hasArchivedOverride) { archived = extras.archived; archivedAt = extras.archivedAt; }
-  const liveEffort = memSession.读取扩展数据('thinkingEffort');
-  if (typeof liveEffort === 'string' && liveEffort.trim().length > 0) {
-    thinkingEffort = recordUtils.normalizeThinkingEffort({ value: liveEffort });
-  }
+  thinkingEffort = mergeLiveThinkingEffort(thinkingEffort, memSession);
   return {
     ...detail, state, steps, reply, model, currentBotId, handledBotIds,
     title, titleSource, archived, archivedAt, thinkingEffort,
@@ -170,17 +117,11 @@ function mergeLiveEffortIntoSessionSummaries(
   bus: Bus, summaries: readonly StoredSessionSummary[],
 ): StoredSessionSummary[] {
   return summaries.map((item) => {
-    let thinkingEffort = recordUtils.normalizeThinkingEffort({
-      value: item.thinkingEffort ?? item.meta.thinkingEffort,
-    });
+    const base = recordUtils.normalizeThinkingEffort({ value: item.thinkingEffort ?? item.meta.thinkingEffort });
     const mem = bus.CallFn({
       from: 'ch_web_api', plugin: 'sessions', fn: 'peek', args: [item.id], reason: '只读合并内存中活跃会话思考强度至会话列表',
     });
-    const liveEffort = mem?.读取扩展数据('thinkingEffort');
-    if (typeof liveEffort === 'string' && liveEffort.trim().length > 0) {
-      thinkingEffort = recordUtils.normalizeThinkingEffort({ value: liveEffort });
-    }
-    return { ...item, thinkingEffort };
+    return { ...item, thinkingEffort: mergeLiveThinkingEffort(base, mem) };
   });
 }
 
@@ -189,8 +130,8 @@ function mergeLiveSessionStateIntoBotMessages(bus: Bus, messages: readonly BotCh
   const memById = new Map<string, SessionInstance | undefined>();
   return messages.map((msg) => {
     let { sessionState, sessionSteps, sessionModel } = msg;
-    let thinkingEffort = recordUtils.normalizeThinkingEffort({ value: msg.thinkingEffort });
-    if (msg.sessionId.length === 0) return { ...msg, thinkingEffort };
+    const baseEffort = recordUtils.normalizeThinkingEffort({ value: msg.thinkingEffort });
+    if (msg.sessionId.length === 0) return { ...msg, thinkingEffort: baseEffort };
     if (!memById.has(msg.sessionId)) {
       memById.set(msg.sessionId, bus.CallFn({
         from: 'ch_web_api', plugin: 'sessions', fn: 'peek', args: [msg.sessionId],
@@ -198,20 +139,14 @@ function mergeLiveSessionStateIntoBotMessages(bus: Bus, messages: readonly BotCh
       }));
     }
     const liveMem = memById.get(msg.sessionId);
-    if (liveMem === undefined) return { ...msg, thinkingEffort };
+    if (liveMem === undefined) return { ...msg, thinkingEffort: baseEffort };
     if (liveMem.row.state === 'running' || sessionState === undefined) {
-      sessionState = liveMem.row.state;
-      sessionSteps = liveMem.row.steps;
-      sessionModel = liveMem.row.model;
+      sessionState = liveMem.row.state; sessionSteps = liveMem.row.steps; sessionModel = liveMem.row.model;
     }
-    const liveEffort = liveMem.读取扩展数据('thinkingEffort');
-    if (typeof liveEffort === 'string' && liveEffort.trim().length > 0) {
-      thinkingEffort = recordUtils.normalizeThinkingEffort({ value: liveEffort });
-    }
+    const thinkingEffort = mergeLiveThinkingEffort(baseEffort, liveMem);
     return { ...msg, sessionState, sessionSteps, sessionModel, thinkingEffort };
   });
 }
-
 
 /** 规范化并校验客户端传入的 file 查询参数（剥离 prompts/ 前缀并核验会话前缀）。 */
 function normalizeArtifactFileName(rawFile: string, sessionId: string): string | undefined {
@@ -225,20 +160,12 @@ function normalizeArtifactFileName(rawFile: string, sessionId: string): string |
 }
 
 /** 在受路径边界保护的按天日志目录查找并读取单个提示词/工具产物文件。 */
-async function readSessionPromptArtifact(bus: Bus, sessionId: string, basename: string): Promise<{
-  readonly relPath: string;                                           /** 脱敏相对路径 */
-  readonly content: string;                                           /** 产物正文 */
-  readonly kind: 'system_prompt' | 'tool_output';                     /** 产物类别 */
-} | undefined> {
-  const logsDir = bus.CallFn({
-    from: 'ch_web_api', plugin: 'resources', fn: 'getRuntimeDir', args: ['logs'], reason: '定位会话提示词快照与工具输出产物根目录',
-  });
-  const sessionsRoot = path.resolve(logsDir, 'sessions');
+async function readSessionPromptArtifact(bus: Bus, sessionId: string, basename: string) {
+  const sessionsRoot = path.resolve(httpCore.getRuntimeDir(bus, 'logs', '定位会话提示词快照与工具输出产物根目录'), 'sessions');
   if (!fs.existsSync(sessionsRoot)) return undefined;
   const allDays = fs.readdirSync(sessionsRoot, { withFileTypes: true })
     .filter((e) => e.isDirectory() && DAY_DIR_NAME_RE.test(e.name))
-    .map((e) => e.name)
-    .sort((a, b) => b.localeCompare(a));
+    .map((e) => e.name).sort((a, b) => b.localeCompare(a));
   if (/^\d{8}/u.test(sessionId)) {
     const inferredDay = `${sessionId.slice(0, 4)}-${sessionId.slice(4, 6)}-${sessionId.slice(6, 8)}`;
     const idx = allDays.indexOf(inferredDay);
@@ -263,21 +190,32 @@ async function readSessionPromptArtifact(bus: Bus, sessionId: string, basename: 
 
 /** 注册机器人连续聊天流、会话查询/地图/日志/产物/停止、异步新对话及多轮续聊全部路由。 */
 export function registerSessionRoutes(deps: {
-  readonly app: FastifyInstance;                                      /** Fastify 实例 */
-  readonly bus: Bus;                                                  /** 强类型总线门面 */
+  readonly app: FastifyInstance;    /** Fastify 实例 */
+  readonly bus: Bus;                /** 强类型总线门面 */
 }): void {
   const { app, bus } = deps;
+  const auth = httpCore.createAuthRouter(app, bus);
+  const replyMappedErr = async (reply: FastifyReply, err: unknown, extraHints: readonly string[]): Promise<void> => {
+    const mapped = httpCore.mapPluginRouteError({
+      err, fallbackMessage: recordUtils.getErrorMessage(err), extraBadRequestHints: extraHints,
+    });
+    await httpCore.fail(reply, mapped.statusCode, mapped.errorText);
+  };
+  const withSid = (
+    fn: (sessionId: string, req: FastifyRequest, reply: FastifyReply) => Promise<void>,
+  ) => async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const sid = httpCore.readParam(req, 'id');
+    if (!recordUtils.SAFE_SESSION_ID_RE.test(sid)) { await httpCore.fail(reply, 400, '无效的 sessionId'); return; }
+    await fn(sid, req, reply);
+  };
 
-  // 1. 机器人统一连续聊天流查询（GET /api/bots/:botId/messages）
-  app.get('/api/bots/:botId/messages', async (req, reply) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
-    const botId = recordUtils.readStringField({ record: recordUtils.toPlainObject(req.params), keys: ['botId'] });
-    if (botId.length === 0) { await reply.code(400).send({ ok: false, error: 'botId 不能为空' }); return; }
-    const queryObj = recordUtils.toPlainObject(req.query);
-    const parsedLimit = Number(queryObj.limit);
-    let limit = DEFAULT_BOT_MESSAGES_LIMIT;
-    if (Number.isInteger(parsedLimit) && parsedLimit > 0) limit = Math.min(parsedLimit, 500);
-    const before = recordUtils.readOptionalText({ record: queryObj, key: 'before', trim: false });
+  // 1. 机器人统一连续聊天流查询与删除
+  auth.get('/api/bots/:botId/messages', async (req, reply) => {
+    const botId = httpCore.readParam(req, 'botId');
+    if (botId.length === 0) { await httpCore.fail(reply, 400, 'botId 不能为空'); return; }
+    const q = recordUtils.toPlainObject(req.query);
+    const limit = httpCore.parseBoundedPosInt(q.limit, DEFAULT_BOT_MESSAGES_LIMIT, 500);
+    const before = recordUtils.readOptionalText({ record: q, key: 'before', trim: false });
     const stored = await bus.CallFn({
       from: 'ch_web_api', plugin: 'sessionStore', fn: 'listBotMessages', args: [{ botId, limit, before }],
       reason: '按时间升序查询机器人统一连续聊天消息流',
@@ -286,29 +224,17 @@ export function registerSessionRoutes(deps: {
     await reply.code(200).send({ ok: true, botId, count: messages.length, messages });
   });
 
-  app.delete('/api/bots/:botId/messages/:messageId', async (req, reply) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
-    const params = recordUtils.toPlainObject(req.params);
-    const botId = recordUtils.readStringField({ record: params, keys: ['botId'] });
-    const messageId = recordUtils.readStringField({ record: params, keys: ['messageId'] });
-    if (botId.length === 0) { await reply.code(400).send({ ok: false, error: 'botId 不能为空' }); return; }
-    if (!recordUtils.SAFE_SESSION_ID_RE.test(messageId)) {
-      await reply.code(400).send({ ok: false, error: '无效的消息编号' });
-      return;
-    }
-    const queryObj = recordUtils.toPlainObject(req.query);
-    const rawPurgeSess = recordUtils.readStringField({ record: queryObj, keys: ['purgeSession'] }).toLowerCase();
-    const purgeSession = rawPurgeSess === 'true' || rawPurgeSess === '1';
-
+  auth.delete('/api/bots/:botId/messages/:messageId', async (req, reply) => {
+    const [botId, messageId] = [httpCore.readParam(req, 'botId'), httpCore.readParam(req, 'messageId')];
+    if (botId.length === 0) { await httpCore.fail(reply, 400, 'botId 不能为空'); return; }
+    if (!recordUtils.SAFE_SESSION_ID_RE.test(messageId)) { await httpCore.fail(reply, 400, '无效的消息编号'); return; }
+    const purgeSession = httpCore.parseBoolFlag(recordUtils.toPlainObject(req.query).purgeSession);
     try {
       const msgRes = await bus.CallFn({
         from: 'ch_web_api', plugin: 'sessionStore', fn: 'deleteBotMessage', args: [{ botId, messageId }],
         reason: 'HTTP 接口物理删除机器人连续聊天流单条消息',
       });
-      if (!msgRes.deleted) {
-        await reply.code(404).send({ ok: false, error: 'message_not_found' });
-        return;
-      }
+      if (!msgRes.deleted) { await httpCore.fail(reply, 404, 'message_not_found'); return; }
       if (purgeSession && msgRes.sessionId.length > 0) {
         const sessRes = await bus.CallFn({
           from: 'ch_web_api', plugin: 'sessionStore', fn: 'deleteSession',
@@ -319,60 +245,41 @@ export function registerSessionRoutes(deps: {
         return;
       }
       await reply.code(200).send({ ok: true, ...msgRes });
-    } catch (err) {
-      const mapped = httpCore.mapPluginRouteError({
-        err, fallbackMessage: recordUtils.getErrorMessage(err), extraBadRequestHints: ['无效', '不能为空'],
-      });
-      await reply.code(mapped.statusCode).send({ ok: false, error: mapped.errorText });
-    }
+    } catch (err) { await replyMappedErr(reply, err, ['无效', '不能为空']); }
   });
 
-
-  // 2. 会话列表与会话地图快照（GET /api/sessions & GET /api/sessions/map）
-  app.get('/api/sessions', async (req) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
-    const queryObj = recordUtils.toPlainObject(req.query);
-    const botId = recordUtils.readOptionalText({ record: queryObj, key: 'botId', trim: false });
-    const parsedLimit = Number(queryObj.limit);
-    const limit = Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 500) : 100;
+  // 2. 会话列表与会话地图快照
+  auth.get('/api/sessions', async (req) => {
+    const q = recordUtils.toPlainObject(req.query);
+    const botId = recordUtils.readOptionalText({ record: q, key: 'botId', trim: false });
+    const limit = httpCore.parseBoundedPosInt(q.limit, 100, 500);
+    const includeArchived = httpCore.parseBoolFlag(q.includeArchived);
     const storedList = await bus.CallFn({
-      from: 'ch_web_api', plugin: 'sessionStore', fn: 'listRecentSessions',
-      args: [{ botId, limit, includeArchived: parseIncludeArchivedValue(queryObj.includeArchived) }],
+      from: 'ch_web_api', plugin: 'sessionStore', fn: 'listRecentSessions', args: [{ botId, limit, includeArchived }],
       reason: '从 SQLite 读取按 20 位时间 ID 倒序排列的最近会话列表',
     });
     const sessions = mergeLiveEffortIntoSessionSummaries(bus, storedList);
     return { ok: true, count: sessions.length, sessions };
   });
 
-  app.get('/api/sessions/map', async (req) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
-    const queryObj = recordUtils.toPlainObject(req.query);
-    const botId = recordUtils.readStringField({ record: queryObj, keys: ['botId'] });
-    const parsedLimit = Number(queryObj.limit);
-    let limit = DEFAULT_MAP_LIMIT;
-    if (Number.isInteger(parsedLimit) && parsedLimit > 0) limit = Math.min(parsedLimit, MAX_MAP_LIMIT);
+  auth.get('/api/sessions/map', async (req) => {
+    const q = recordUtils.toPlainObject(req.query);
+    const botId = recordUtils.readStringField({ record: q, keys: ['botId'] });
+    const limit = httpCore.parseBoundedPosInt(q.limit, DEFAULT_MAP_LIMIT, MAX_MAP_LIMIT);
+    const includeArchived = httpCore.parseBoolFlag(q.includeArchived);
     const graph = await bus.CallFn({
       from: 'ch_web_api', plugin: 'sessionStore', fn: 'buildSessionMap',
-      args: [{
-        botId: botId.length > 0 ? botId : undefined,
-        limit,
-        includeArchived: parseIncludeArchivedValue(queryObj.includeArchived),
-      }],
+      args: [{ botId: botId || undefined, limit, includeArchived }],
       reason: '委派 session-store 统一合并持久化与内存活跃会话并组装地图图谱',
     });
     return {
-      ok: true, botId: botId.length > 0 ? botId : 'all',
-      count: graph.nodes.length, archivedCount: graph.archivedCount,
+      ok: true, botId: botId || 'all', count: graph.nodes.length, archivedCount: graph.archivedCount,
       nodes: graph.nodes, edges: graph.edges, generatedAt: graph.generatedAt,
     };
   });
 
-
   // 3. 单会话详情、归档/标题更新、地图元数据更新与消息查询
-  app.get('/api/sessions/:id', async (req, reply) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
-    const sessionId = await readValidSessionId(req.params, reply);
-    if (sessionId.length === 0) return;
+  auth.get('/api/sessions/:id', withSid(async (sessionId, _req, reply) => {
     const detail = await bus.CallFn({
       from: 'ch_web_api', plugin: 'sessionStore', fn: 'getSessionDetail', args: [{ sessionId }],
       reason: '读取单个会话详情及历史消息轨迹',
@@ -380,39 +287,25 @@ export function registerSessionRoutes(deps: {
     const mem = bus.CallFn({
       from: 'ch_web_api', plugin: 'sessions', fn: 'peek', args: [sessionId], reason: '只读合并内存中活跃会话最新运行状态',
     });
-    if (detail === undefined && mem === undefined) {
-      await reply.code(404).send({ ok: false, error: 'session_not_found' });
-      return;
-    }
+    if (detail === undefined && mem === undefined) { await httpCore.fail(reply, 404, 'session_not_found'); return; }
     let session: StoredSessionDetail | Record<string, unknown>;
     if (detail !== undefined) session = buildMergedSessionDetail(detail, mem);
     else session = buildMemorySessionSnapshot(mem!);
     await reply.code(200).send({ ok: true, session });
-  });
+  }));
 
-  app.patch('/api/sessions/:id', async (req, reply) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
-    const sessionId = await readValidSessionId(req.params, reply);
-    if (sessionId.length === 0) return;
+  auth.patch('/api/sessions/:id', withSid(async (sessionId, req, reply) => {
     if (req.body !== undefined && !recordUtils.isPlainObject(req.body)) {
-      await reply.code(400).send({ ok: false, error: '请求体必须为 JSON 对象' });
-      return;
+      await httpCore.fail(reply, 400, '请求体必须为 JSON 对象'); return;
     }
     const body = recordUtils.toPlainObject(req.body);
     const hasArchived = Object.hasOwn(body, 'archived') && body.archived !== undefined;
     const hasTitle = Object.hasOwn(body, 'title') && body.title !== undefined;
-    if (!hasArchived && !hasTitle) {
-      await reply.code(400).send({ ok: false, error: '至少需要提供 archived 或 title 参数' });
-      return;
-    }
+    if (!hasArchived && !hasTitle) { await httpCore.fail(reply, 400, '至少需要提供 archived 或 title 参数'); return; }
     if (hasArchived && typeof body.archived !== 'boolean') {
-      await reply.code(400).send({ ok: false, error: '参数 archived 必须为布尔值' });
-      return;
+      await httpCore.fail(reply, 400, '参数 archived 必须为布尔值'); return;
     }
-    if (hasTitle && typeof body.title !== 'string') {
-      await reply.code(400).send({ ok: false, error: '参数 title 必须为字符串' });
-      return;
-    }
+    if (hasTitle && typeof body.title !== 'string') { await httpCore.fail(reply, 400, '参数 title 必须为字符串'); return; }
 
     let archiveResult: SetSessionArchivedResult | undefined;
     let titleResult: SetSessionTitleResult | undefined;
@@ -429,13 +322,7 @@ export function registerSessionRoutes(deps: {
           args: [{ sessionId, title: body.title as string, source: 'manual' }], reason: 'HTTP 接口手动设置或清空会话标题',
         });
       }
-    } catch (err) {
-      const mapped = httpCore.mapPluginRouteError({
-        err, fallbackMessage: recordUtils.getErrorMessage(err), extraBadRequestHints: ['无效'],
-      });
-      await reply.code(mapped.statusCode).send({ ok: false, error: mapped.errorText });
-      return;
-    }
+    } catch (err) { await replyMappedErr(reply, err, ['无效']); return; }
 
     const detail = await bus.CallFn({
       from: 'ch_web_api', plugin: 'sessionStore', fn: 'getSessionDetail', args: [{ sessionId }],
@@ -445,55 +332,35 @@ export function registerSessionRoutes(deps: {
     if (detail?.titleSource === 'auto' || detail?.titleSource === 'manual') finalTitleSource = detail.titleSource;
     if (titleResult !== undefined) finalTitleSource = titleResult.titleSource;
     let finalArchivedAt = 0;
-    if (archiveResult !== undefined) {
-      finalArchivedAt = archiveResult.archivedAt;
-    } else if (typeof detail?.archivedAt === 'number' && detail.archivedAt > 0) {
-      finalArchivedAt = detail.archivedAt;
-    }
+    if (archiveResult !== undefined) finalArchivedAt = archiveResult.archivedAt;
+    else if (typeof detail?.archivedAt === 'number' && detail.archivedAt > 0) finalArchivedAt = detail.archivedAt;
+    const archived = archiveResult ? archiveResult.archived : detail?.archived === true;
+    const title = titleResult ? titleResult.title : (detail?.title ?? '');
     await reply.code(200).send({
-      ok: true, sessionId,
-      archived: archiveResult !== undefined ? archiveResult.archived : detail?.archived === true,
-      archivedAt: finalArchivedAt,
-      title: titleResult !== undefined ? titleResult.title : (detail?.title ?? ''),
-      titleSource: finalTitleSource,
+      ok: true, sessionId, archived, archivedAt: finalArchivedAt, title, titleSource: finalTitleSource,
     });
-  });
+  }));
 
-  app.delete('/api/sessions/:id', async (req, reply) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
-    const sessionId = await readValidSessionId(req.params, reply);
-    if (sessionId.length === 0) return;
-    const queryObj = recordUtils.toPlainObject(req.query);
-    const rawPurgeVgr = recordUtils.readStringField({ record: queryObj, keys: ['purgeVgr'] }).toLowerCase();
-    const rawPurgeFiles = recordUtils.readStringField({ record: queryObj, keys: ['purgeFiles'] }).toLowerCase();
-    const purgeVgr = rawPurgeVgr !== 'false' && rawPurgeVgr !== '0';
-    const purgeFiles = rawPurgeFiles !== 'false' && rawPurgeFiles !== '0';
+  auth.delete('/api/sessions/:id', withSid(async (sessionId, req, reply) => {
+    const q = recordUtils.toPlainObject(req.query);
+    const isOff = (k: string): boolean => {
+      const v = recordUtils.readStringField({ record: q, keys: [k] }).toLowerCase();
+      return v === 'false' || v === '0';
+    };
     try {
       const res = await bus.CallFn({
         from: 'ch_web_api', plugin: 'sessionStore', fn: 'deleteSession',
-        args: [{ sessionId, purgeVgr, purgeFiles }],
+        args: [{ sessionId, purgeVgr: !isOff('purgeVgr'), purgeFiles: !isOff('purgeFiles') }],
         reason: 'HTTP 接口物理彻底删除会话及关联聊天流、磁盘归档与 VGR 记忆抽屉',
       });
-      if (!res.deleted) {
-        await reply.code(404).send({ ok: false, error: 'session_not_found' });
-        return;
-      }
+      if (!res.deleted) { await httpCore.fail(reply, 404, 'session_not_found'); return; }
       await reply.code(200).send({ ok: true, ...res });
-    } catch (err) {
-      const mapped = httpCore.mapPluginRouteError({
-        err, fallbackMessage: recordUtils.getErrorMessage(err), extraBadRequestHints: ['无效'],
-      });
-      await reply.code(mapped.statusCode).send({ ok: false, error: mapped.errorText });
-    }
-  });
+    } catch (err) { await replyMappedErr(reply, err, ['无效']); }
+  }));
 
-  app.patch('/api/sessions/:id/map-meta', async (req, reply) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
-    const sessionId = await readValidSessionId(req.params, reply);
-    if (sessionId.length === 0) return;
+  auth.patch('/api/sessions/:id/map-meta', withSid(async (sessionId, req, reply) => {
     if (req.body !== undefined && !recordUtils.isPlainObject(req.body)) {
-      await reply.code(400).send({ ok: false, error: '请求体必须为 JSON 对象' });
-      return;
+      await httpCore.fail(reply, 400, '请求体必须为 JSON 对象'); return;
     }
     const body = recordUtils.toPlainObject(req.body);
     const title = typeof body.title === 'string' ? body.title : undefined;
@@ -507,42 +374,33 @@ export function registerSessionRoutes(deps: {
         aiPosition = { x: p.x, y: p.y };
       }
     }
-    const hasAnyField = title !== undefined || note !== undefined
-      || struck !== undefined || struckReason !== undefined || aiPosition !== undefined;
-    if (!hasAnyField) {
-      await reply.code(400).send({ ok: false, error: '至少需要提供一个可更新的地图节点字段' });
-      return;
+    if (title === undefined && note === undefined && struck === undefined
+      && struckReason === undefined && aiPosition === undefined) {
+      await httpCore.fail(reply, 400, '至少需要提供一个可更新的地图节点字段'); return;
     }
     try {
       const updated = await bus.CallFn({
         from: 'ch_web_api', plugin: 'sessionStore', fn: 'updateSessionMapMeta',
-        args: [{ sessionId, title, note, struck, struckReason, aiPosition }], reason: 'HTTP 接口更新会话地图节点编辑与划掉删除线状态',
+        args: [{ sessionId, title, note, struck, struckReason, aiPosition }],
+        reason: 'HTTP 接口更新会话地图节点编辑与划掉删除线状态',
       });
       await reply.code(200).send({ ok: true, ...updated });
     } catch (err) {
       const msg = recordUtils.getErrorMessage(err);
-      const code = msg.includes('不存在') || msg.includes('未找到') ? 404 : 500;
-      await reply.code(code).send({ ok: false, error: msg });
+      await httpCore.fail(reply, msg.includes('不存在') || msg.includes('未找到') ? 404 : 500, msg);
     }
-  });
+  }));
 
-  app.get('/api/sessions/:id/messages', async (req, reply) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
-    const sessionId = await readValidSessionId(req.params, reply);
-    if (sessionId.length === 0) return;
+  auth.get('/api/sessions/:id/messages', withSid(async (sessionId, _req, reply) => {
     const messages = await bus.CallFn({
       from: 'ch_web_api', plugin: 'sessionStore', fn: 'getSessionMessages', args: [{ sessionId }],
       reason: '按时间顺序列出指定会话全部持久化消息',
     });
     await reply.code(200).send({ ok: true, sessionId, messages });
-  });
-
+  }));
 
   // 4. 单会话切片日志、人类可读文档、产物预览与停止
-  app.get('/api/sessions/:id/log', async (req, reply) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
-    const sessionId = await readValidSessionId(req.params, reply);
-    if (sessionId.length === 0) return;
+  auth.get('/api/sessions/:id/log', withSid(async (sessionId, req, reply) => {
     const logPath = bus.CallFn({
       from: 'ch_web_api', plugin: 'sessions', fn: 'getLogPath', args: [sessionId], reason: '读取指定会话对应的切片日志文件路径',
     });
@@ -550,23 +408,18 @@ export function registerSessionRoutes(deps: {
     let treeSteps: StructuredTraceStep[] = [];
     const rawOnly = recordUtils.toPlainObject(req.query).view === 'raw';
     if (logPath) {
-      try {
-        lines = await traceCodec.readLogFileTailLines({ filePath: logPath, maxBytes: MAX_SESSION_LOG_BYTES });
-      } catch { lines = []; }
+      try { lines = await traceCodec.readLogFileTailLines({ filePath: logPath, maxBytes: MAX_SESSION_LOG_BYTES }); }
+      catch { lines = []; }
     }
     if (logPath && !rawOnly) {
       treeSteps = await tracer.ReadTailSteps({
-        filePath: logPath.replace(/\.log$/u, '.trace.jsonl'),
-        maxSteps: MAX_TRACE_TREE_STEPS,
+        filePath: logPath.replace(/\.log$/u, '.trace.jsonl'), maxSteps: MAX_TRACE_TREE_STEPS,
       });
     }
     await reply.code(200).send({ ok: true, sessionId, logPath: `logs/sessions/${sessionId}.log`, lines, treeSteps });
-  });
+  }));
 
-  app.get('/api/sessions/:id/readable-md', async (req, reply) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
-    const sessionId = await readValidSessionId(req.params, reply);
-    if (sessionId.length === 0) return;
+  auth.get('/api/sessions/:id/readable-md', withSid(async (sessionId, _req, reply) => {
     let detail: StoredSessionDetail | undefined;
     if (httpCore.isPluginOnline({ bus, pluginName: 'session-store' })) {
       detail = await bus.CallFn({
@@ -581,81 +434,60 @@ export function registerSessionRoutes(deps: {
       from: 'ch_web_api', plugin: 'bots', fn: 'getReadableSessionDoc', args: [{ sessionId, detail, memSession }],
       reason: '获取或动态渲染单场会话人类可读审计 Markdown 文档',
     });
-    if (result === undefined) { await reply.code(404).send({ ok: false, error: 'session_not_found' }); return; }
+    if (result === undefined) { await httpCore.fail(reply, 404, 'session_not_found'); return; }
     await reply.code(200).send(result);
-  });
+  }));
 
-  app.get('/api/sessions/:id/prompt-artifact', async (req, reply) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
-    const sessionId = recordUtils.readStringField({ record: recordUtils.toPlainObject(req.params), keys: ['id'] });
-    if (!recordUtils.SAFE_SESSION_ID_RE.test(sessionId)) {
-      await reply.code(400).send({ ok: false, error: '非法的会话编号参数' });
-      return;
-    }
+  auth.get('/api/sessions/:id/prompt-artifact', withSid(async (sessionId, req, reply) => {
     const rawFile = recordUtils.readStringField({ record: recordUtils.toPlainObject(req.query), keys: ['file'] });
     const basename = normalizeArtifactFileName(rawFile, sessionId);
-    if (basename === undefined) {
-      await reply.code(400).send({ ok: false, error: '非法的提示词或工具产物文件名参数' });
-      return;
-    }
+    if (basename === undefined) { await httpCore.fail(reply, 400, '非法的提示词或工具产物文件名参数'); return; }
     const found = await readSessionPromptArtifact(bus, sessionId, basename);
-    if (found === undefined) { await reply.code(404).send({ ok: false, error: 'artifact_not_found' }); return; }
-    await reply.code(200).send({
-      ok: true, sessionId, fileName: basename, relPath: found.relPath, content: found.content, kind: found.kind,
-    });
-  });
+    if (found === undefined) { await httpCore.fail(reply, 404, 'artifact_not_found'); return; }
+    await reply.code(200).send({ ok: true, sessionId, fileName: basename, ...found });
+  }));
 
-  app.post('/api/sessions/:id/stop', async (req, reply) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
-    const sessionId = await readValidSessionId(req.params, reply);
-    if (sessionId.length === 0) return;
+  auth.post('/api/sessions/:id/stop', withSid(async (sessionId, _req, reply) => {
     await reply.code(200).send(stopSession({ bus, sessionId }));
-  });
-
+  }));
 
   // 5. 异步对话提交与 1 秒连发合帧入口（POST /api/message/async）
-  app.post('/api/message/async', async (req, reply) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
+  auth.post('/api/message/async', async (req, reply) => {
     const body = recordUtils.toPlainObject(req.body);
     const requestedBotId = readOptionalBotId(body);
     const requestedModel = recordUtils.readOptionalText({ record: body, key: 'model', trim: false });
-    if (await workspaceAgentReply.replyPingIfRequested({
-      bus, body, requestedBotId, requestedModel, reply,
-    })) return;
-
+    if (await workspaceAgentReply.replyPingIfRequested({ bus, body, requestedBotId, requestedModel, reply })) return;
     const messageText = recordUtils.readStringField({ record: body, keys: ['text', 'message', 'prompt'] });
-    if (messageText.length === 0) { await reply.code(400).send({ ok: false, error: 'text 不能为空' }); return; }
+    if (messageText.length === 0) { await httpCore.fail(reply, 400, 'text 不能为空'); return; }
 
     const rawForkId = recordUtils.readOptionalText({ record: body, key: 'forkFromSessionId', trim: false });
     let cleanForkId: string | undefined;
     if (rawForkId !== undefined) {
       const trimmed = rawForkId.trim();
       if (!recordUtils.ID20_RE.test(trimmed)) {
-        await reply.code(400).send({ ok: false, error: '无效的 forkFromSessionId，必须为 20 位数字' });
-        return;
+        await httpCore.fail(reply, 400, '无效的 forkFromSessionId，必须为 20 位数字'); return;
       }
       cleanForkId = trimmed;
     }
 
     let outcome: MergeOutcome;
-    try {
-      outcome = await postMessageAsync({ bus, body, requestedBotId, requestedModel, messageText, cleanForkId });
-    } catch (err) {
-      let errStatus = httpCore.readErrorStatusCode(err);
-      if (errStatus < 400 || errStatus >= 600) errStatus = 400;
-      await reply.code(errStatus).send({ ok: false, error: recordUtils.getErrorMessage(err) });
+    try { outcome = await postMessageAsync({ bus, body, requestedBotId, requestedModel, messageText, cleanForkId }); }
+    catch (err) {
+      const code = httpCore.readErrorStatusCode(err);
+      const status = code >= 400 && code < 600 ? code : 400;
+      await httpCore.fail(reply, status, recordUtils.getErrorMessage(err));
       return;
     }
 
     const session = outcome.turn.session;
     const botId = session.读取扩展数据('botId');
     const botName = session.读取扩展数据('botName');
-    const sessionEffort = recordUtils.normalizeThinkingEffort({ value: session.读取扩展数据('thinkingEffort') });
+    const thinkingEffort = recordUtils.normalizeThinkingEffort({ value: session.读取扩展数据('thinkingEffort') });
     if (outcome.index < outcome.count - 1) {
       await reply.code(202).send({
         ok: true, accepted: true, merged: true, mergedInto: session.row.id,
         mergedCount: outcome.count, mergedIndex: outcome.index, sessionId: session.row.id,
-        botId, botName, thinkingEffort: sessionEffort, state: 'merged', status: 'merged',
+        botId, botName, thinkingEffort, state: 'merged', status: 'merged',
       });
       return;
     }
@@ -664,25 +496,19 @@ export function registerSessionRoutes(deps: {
     if (typeof rawStoredFork === 'string' && rawStoredFork.length > 0) forkFromSessionId = rawStoredFork;
     await reply.code(202).send({
       ok: true, accepted: true, sessionId: session.row.id, botId, botName,
-      model: session.row.model, thinkingEffort: sessionEffort, forkFromSessionId,
+      model: session.row.model, thinkingEffort, forkFromSessionId,
       status: session.row.state, messageId: recordUtils.generateId20(), merged: false, mergedCount: outcome.count,
     });
   });
 
-
   // 6. 对已有会话追加多轮消息并动态切模型异步运行（POST /api/sessions/:id/messages）
-  app.post('/api/sessions/:id/messages', async (req, reply) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
-    const sessionId = await readValidSessionId(req.params, reply);
-    if (sessionId.length === 0) return;
+  auth.post('/api/sessions/:id/messages', withSid(async (sessionId, req, reply) => {
     if (boardRoomUtils.isExternalTurnRunning(sessionId)) {
-      await reply.code(409).send({ ok: false, error: '当前外部客户会话正在自动回复推理中，请等待本轮完成后再介入' });
-      return;
+      await httpCore.fail(reply, 409, '当前外部客户会话正在自动回复推理中，请等待本轮完成后再介入'); return;
     }
     const body = recordUtils.toPlainObject(req.body);
     const messageText = recordUtils.readStringField({ record: body, keys: ['text', 'message'] });
-    if (messageText.length === 0) { await reply.code(400).send({ ok: false, error: 'text 不能为空' }); return; }
-
+    if (messageText.length === 0) { await httpCore.fail(reply, 400, 'text 不能为空'); return; }
     let requestedThinkingEffort: ThinkingEffort | undefined;
     if (Object.hasOwn(body, 'thinkingEffort') && body.thinkingEffort !== undefined) {
       requestedThinkingEffort = recordUtils.normalizeThinkingEffort({ value: body.thinkingEffort });
@@ -690,29 +516,20 @@ export function registerSessionRoutes(deps: {
     const resolved = await appendMessage({
       bus, sessionId, content: messageText, executionMode: body.executionMode,
       requestedModel: recordUtils.readOptionalText({ record: body, key: 'model', trim: false }),
-      requestedBotId: readOptionalBotId(body),
-      requestedThinkingEffort,
+      requestedBotId: readOptionalBotId(body), requestedThinkingEffort,
     });
-    if (!resolved.ok) { await reply.code(resolved.statusCode).send({ ok: false, error: resolved.error }); return; }
-
+    if (!resolved.ok) { await httpCore.fail(reply, resolved.statusCode, resolved.error); return; }
     const session = resolved.session;
-
     await reply.code(202).send({
-      ok: true, sessionId: session.row.id, state: 'running',
-      model: session.row.model, botId: session.row.currentBotId,
+      ok: true, sessionId: session.row.id, state: 'running', model: session.row.model, botId: session.row.currentBotId,
       thinkingEffort: recordUtils.normalizeThinkingEffort({ value: session.读取扩展数据('thinkingEffort') }),
     });
-  });
-
+  }));
 
   // 7. 外部本地程序同步 Agent HTTP API（POST /api/agent/reply 及兼容别名 /api/message、/api/chat）
   type SyncReq = Parameters<typeof handleWorkspaceAgentReply>[0]['req'];
-  const runSync = (req: SyncReq, reply: FastifyReply) => (
-    handleWorkspaceAgentReply({
-      bus, req, reply,
-    })
-  );
-  app.post('/api/agent/reply', async (req, reply) => runSync(req, reply));
-  app.post('/api/message', async (req, reply) => runSync(req, reply));
-  app.post('/api/chat', async (req, reply) => runSync(req, reply));
+  const runSync = (req: SyncReq, reply: FastifyReply) => handleWorkspaceAgentReply({ bus, req, reply });
+  app.post('/api/agent/reply', runSync);
+  app.post('/api/message', runSync);
+  app.post('/api/chat', runSync);
 }

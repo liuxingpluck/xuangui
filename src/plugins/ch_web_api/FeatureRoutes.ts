@@ -11,12 +11,9 @@ import * as fastifyWebsocket from '@fastify/websocket';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Bus } from '../../Bus.ts';
 import type {
-  FeishuReconnectInput,
-  FeishuSendCardInput,
-  FeishuSendFileInput,
-  KnowledgeBatchImportItem,
-  ThinkingNodeType,
+  FeishuReconnectInput, FeishuSendCardInput, KnowledgeBatchImportItem, ThinkingNodeType,
 } from '../../types/Types.ts';
+import * as boardRoomUtils from '../../utils/BoardAndRoomUtils.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as voiceAsrHelper from '../decision/Index.ts';
 import * as httpCore from './HttpCore.ts';
@@ -81,32 +78,36 @@ function sendWsJson(socket: VoiceWsSocket, payload: Record<string, unknown>): vo
 /** 统一将知识库插件异常映射为 HTTP 400/404/500 JSON 错误响应。 */
 async function replyKbError(reply: FastifyReply, err: unknown, fallbackMessage: string): Promise<void> {
   const mapped = httpCore.mapPluginRouteError({ err, fallbackMessage });
-  await reply.code(mapped.statusCode).send({ ok: false, error: mapped.errorText });
+  await httpCore.fail(reply, mapped.statusCode, mapped.errorText);
 }
 
 /** 将内部知识节点转换为兼容 `/api/knowledge/*` 协议的精简文档对象。 */
 function toCompatKbDoc(item: {
-  readonly id: string;                                                /** 文档唯一 ID */
-  readonly title: string;                                             /** 文档标题 */
-  readonly content?: string;                                          /** 可选文档完整正文 */
-  readonly summary: string;                                           /** 文档摘要或正文回退 */
-  readonly tags: readonly string[];                                   /** 标签数组 */
-  readonly updatedAt: number;                                         /** 更新时间戳 */
+  readonly id: string;                 /** 文档唯一 ID */
+  readonly title: string;              /** 文档标题 */
+  readonly content?: string;           /** 可选文档完整正文 */
+  readonly summary: string;            /** 文档摘要或正文回退 */
+  readonly tags: readonly string[];    /** 标签数组 */
+  readonly updatedAt: number;          /** 更新时间戳 */
 }): Record<string, unknown> {
-  return {
-    id: item.id, title: item.title, content: item.content ?? item.summary,
-    tags: item.tags, updatedAt: item.updatedAt,
-  };
+  const content = item.content ?? item.summary;
+  return { id: item.id, title: item.title, content, tags: item.tags, updatedAt: item.updatedAt };
 }
 
 /** 统一校验飞书插件在线状态（不在线回复 503）。 */
 async function guardFeishuOnline(bus: Bus, req: FastifyRequest, reply: FastifyReply, reason: string): Promise<boolean> {
   httpCore.assertSessionRequestAuthorized({ bus, req });
-  if (!httpCore.isPluginOnline({ bus, pluginName: 'ch_feishu', reason })) {
-    await reply.code(503).send({ ok: false, error: '飞书渠道插件未启用或不在线' });
-    return false;
-  }
-  return true;
+  if (httpCore.isPluginOnline({ bus, pluginName: 'ch_feishu', reason })) return true;
+  await httpCore.fail(reply, 503, '飞书渠道插件未启用或不在线');
+  return false;
+}
+
+/** 将飞书发送错误映射为 4xx/5xx JSON 响应。 */
+async function replyFeishuErr(reply: FastifyReply, err: unknown): Promise<undefined> {
+  const code = httpCore.readErrorStatusCode(err);
+  const status = code >= 400 && code < 600 ? code : 400;
+  await httpCore.fail(reply, status, recordUtils.getErrorMessage(err));
+  return undefined;
 }
 
 /** 注册知识库、思考图、定时任务、实时语音决策与飞书控制全部路由。 */
@@ -747,8 +748,15 @@ export function registerFeatureRoutes(deps: {
 
 
   // ======================================= 5. 飞书控制与主动发送路由（/api/feishu/*） =======================================
-  app.get('/api/feishu/status', async (req) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
+  const fsAuth = httpCore.createAuthRouter(app, bus);
+  const readFsStr = (rec: Record<string, unknown>, keys: readonly string[]): string => (
+    recordUtils.readStringField({ record: rec, keys })
+  );
+  const optFsStr = (rec: Record<string, unknown>, keys: readonly string[]): string | undefined => (
+    readFsStr(rec, keys) || undefined
+  );
+
+  fsAuth.get('/api/feishu/status', () => {
     if (!httpCore.isPluginOnline({ bus, pluginName: 'ch_feishu', reason: '判断 ch_feishu 插件当前是否已挂载在线' })) {
       return { ok: true, enabled: false, apps: [] };
     }
@@ -758,117 +766,56 @@ export function registerFeatureRoutes(deps: {
     return { ok: true, ...status };
   });
 
-  app.post('/api/feishu/reconnect', async (req, reply) => {
-    httpCore.assertSessionRequestAuthorized({ bus, req });
+  fsAuth.post('/api/feishu/reconnect', async (req, reply) => {
     if (!httpCore.isPluginOnline({ bus, pluginName: 'ch_feishu', reason: '判断 ch_feishu 插件当前是否已挂载在线' })) {
       return { ok: true, enabled: false, reconnected: [], apps: [] };
     }
-    const bodyRec = recordUtils.toPlainObject(req.body);
-    const appId = recordUtils.readStringField({ record: bodyRec, keys: ['appId', 'app_id'] });
+    const appId = readFsStr(recordUtils.toPlainObject(req.body), ['appId', 'app_id']);
     const reconnectInput: FeishuReconnectInput = appId.length > 0 ? { appId } : {};
     try {
-      const result = await bus.CallFn({
+      const res = await bus.CallFn({
         from: 'ch_web_api', plugin: 'feishu', fn: 'reconnect', args: [reconnectInput], reason: '触发指定或全部启用飞书应用重连',
       });
-      return { ok: true, reconnected: result.reconnected, status: result.status };
-    } catch (err) {
-      await reply.code(400).send({ ok: false, error: recordUtils.getErrorMessage(err) });
-      return undefined;
-    }
+      return { ok: true, reconnected: res.reconnected, status: res.status };
+    } catch (err) { return replyFeishuErr(reply, err); }
   });
 
   app.post('/api/feishu/send', async (req, reply) => {
     if (!(await guardFeishuOnline(bus, req, reply, '判断 ch_feishu 插件当前是否已挂载在线'))) return undefined;
     const body = recordUtils.toPlainObject(req.body);
-    const chatId = recordUtils.readStringField({ record: body, keys: ['chatId', 'chat_id'] });
-    const text = recordUtils.readStringField({ record: body, keys: ['text', 'content', 'message'] });
+    const chatId = readFsStr(body, ['chatId', 'chat_id']);
+    const text = readFsStr(body, ['text', 'content', 'message']);
     if (chatId.length === 0 || text.length === 0) {
-      await reply.code(400).send({ ok: false, error: 'POST /api/feishu/send 要求非空 chatId 与 text' });
+      await httpCore.fail(reply, 400, 'POST /api/feishu/send 要求非空 chatId 与 text');
       return undefined;
     }
     try {
-      const result = await bus.CallFn({
+      const res = await bus.CallFn({
         from: 'ch_web_api', plugin: 'feishu', fn: 'sendText',
         args: [{
-          chatId, text,
-          appId: recordUtils.readStringField({ record: body, keys: ['appId', 'app_id'] }) || undefined,
-          botId: recordUtils.readStringField({ record: body, keys: ['botId', 'bot_id'] }) || undefined,
-          replyToMessageId: recordUtils.readStringField({
-            record: body, keys: ['replyToMessageId', 'reply_to_message_id'],
-          }) || undefined,
+          chatId, text, appId: optFsStr(body, ['appId', 'app_id']), botId: optFsStr(body, ['botId', 'bot_id']),
+          replyToMessageId: optFsStr(body, ['replyToMessageId', 'reply_to_message_id']),
         }],
         reason: '经 HTTP 控制接口主动向飞书聊天发送分片纯文本消息',
       });
-      return { ok: true, chunks: result.chunks, messageIds: result.messageIds };
-    } catch (err) {
-      await reply.code(400).send({ ok: false, error: recordUtils.getErrorMessage(err) });
-      return undefined;
-    }
+      return { ok: true, chunks: res.chunks, messageIds: res.messageIds };
+    } catch (err) { return replyFeishuErr(reply, err); }
   });
 
   const handleSendFileRoute = async (req: FastifyRequest, reply: FastifyReply, defaultAsImage: boolean) => {
     if (!(await guardFeishuOnline(bus, req, reply, '发送飞书文件前判断 ch_feishu 插件是否在线'))) return undefined;
-    if (!recordUtils.isPlainObject(req.body)) {
-      await reply.code(400).send({ ok: false, error: '请求体必须为 JSON 对象' }); return undefined;
-    }
-    const body = recordUtils.toPlainObject(req.body);
-    const chatId = recordUtils.readStringField({ record: body, keys: ['chatId', 'chat_id', 'openId', 'open_id'] });
-    if (chatId.length === 0) { await reply.code(400).send({ ok: false, error: '缺少非空字段 chatId' }); return undefined; }
-    const rawMsgType = recordUtils.readStringField({ record: body, keys: ['msgType', 'msg_type'] }).toLowerCase();
-    let msgType: FeishuSendFileInput['msgType'];
-    if (
-      rawMsgType === 'auto' || rawMsgType === 'image' || rawMsgType === 'file'
-      || rawMsgType === 'audio' || rawMsgType === 'media' || rawMsgType === 'post'
-    ) msgType = rawMsgType;
-    const rawAsImage = body.asImage ?? body.as_image;
-    const rawAsFile = body.asFile ?? body.as_file;
-    const rawDuration = body.durationMs ?? body.duration_ms;
-    let contentText: string | undefined;
-    for (const k of ['content', 'textContent', 'text_content']) {
-      if (typeof body[k] === 'string' && (body[k]).length > 0) { contentText = body[k]; break; }
-    }
-    let durationMs: number | undefined;
-    if (typeof rawDuration === 'number' && Number.isFinite(rawDuration)) durationMs = rawDuration;
-    const payload: FeishuSendFileInput = {
-      chatId, msgType, content: contentText,
-      appId: recordUtils.readStringField({ record: body, keys: ['appId', 'app_id'] }) || undefined,
-      botId: recordUtils.readStringField({ record: body, keys: ['botId', 'bot_id'] }) || undefined,
-      sessionId: recordUtils.readStringField({ record: body, keys: ['sessionId', 'session_id'] }) || undefined,
-      replyToMessageId: recordUtils.readStringField({
-        record: body, keys: ['replyToMessageId', 'reply_to_message_id'],
-      }) || undefined,
-      fileName: recordUtils.readStringField({ record: body, keys: ['fileName', 'file_name', 'filename'] }) || undefined,
-      filePath: recordUtils.readStringField({ record: body, keys: ['filePath', 'file_path', 'path'] }) || undefined,
-      workspace: recordUtils.readStringField({ record: body, keys: ['workspace'] }) || undefined,
-      base64: recordUtils.readStringField({
-        record: body,
-        keys: ['base64', 'dataBase64', 'data_base64', 'contentBase64', 'content_base64', 'dataUrl', 'data_url'],
-      }) || undefined,
-      attachmentId: recordUtils.readStringField({ record: body, keys: ['attachmentId', 'attachment_id'] }) || undefined,
-      url: recordUtils.readStringField({
-        record: body, keys: ['url', 'fileUrl', 'file_url', 'imageUrl', 'image_url'],
-      }) || undefined,
-      asImage: typeof rawAsImage === 'boolean' ? rawAsImage : defaultAsImage || undefined,
-      asFile: typeof rawAsFile === 'boolean' ? rawAsFile : undefined,
-      caption: recordUtils.readStringField({ record: body, keys: ['caption', 'text'] }) || undefined,
-      title: recordUtils.readStringField({ record: body, keys: ['title'] }) || undefined,
-      durationMs,
-      coverBase64: recordUtils.readStringField({ record: body, keys: ['coverBase64', 'cover_base64'] }) || undefined,
-      coverPath: recordUtils.readStringField({ record: body, keys: ['coverPath', 'cover_path'] }) || undefined,
-      allowTrustedLocalPath: true,
-      recordToWeb: (body.recordToWeb ?? body.record_to_web) !== false,
-    };
+    const body = await httpCore.requireJsonBody(req, reply);
+    if (!body) return undefined;
+    const chatId = readFsStr(body, ['chatId', 'chat_id', 'openId', 'open_id']);
+    if (chatId.length === 0) { await httpCore.fail(reply, 400, '缺少非空字段 chatId'); return undefined; }
+    const payload = boardRoomUtils.buildFeishuSendFileArgs(body, {
+      chatId, defaultAsImage, allowTrustedLocalPath: true, defaultRecordToWeb: true,
+    });
     try {
       return await bus.CallFn({
         from: 'ch_web_api', plugin: 'feishu', fn: 'sendFile', args: [payload], reason: '经 HTTP 控制接口向飞书聊天上传并发送文件或媒体消息',
       });
-    } catch (err) {
-      const code = httpCore.readErrorStatusCode(err);
-      let httpCode = 400;
-      if (code >= 400 && code < 600) httpCode = code;
-      await reply.code(httpCode).send({ ok: false, error: recordUtils.getErrorMessage(err) });
-      return undefined;
-    }
+    } catch (err) { return replyFeishuErr(reply, err); }
   };
 
   app.post('/api/feishu/send-file', async (req, reply) => handleSendFileRoute(req, reply, false));
@@ -877,22 +824,17 @@ export function registerFeatureRoutes(deps: {
   app.post('/api/feishu/send-card', async (req, reply) => {
     if (!(await guardFeishuOnline(bus, req, reply, '发送飞书卡片前判断 ch_feishu 插件是否在线'))) return undefined;
     const body = recordUtils.toPlainObject(req.body);
-    const chatId = recordUtils.readStringField({ record: body, keys: ['chatId', 'chat_id', 'openId', 'open_id'] });
-    const markdown = recordUtils.readStringField({ record: body, keys: ['markdown', 'content', 'text'] });
+    const chatId = readFsStr(body, ['chatId', 'chat_id', 'openId', 'open_id']);
+    const markdown = readFsStr(body, ['markdown', 'content', 'text']);
     if (chatId.length === 0 || markdown.length === 0) {
-      await reply.code(400).send({ ok: false, error: 'POST /api/feishu/send-card 要求非空 chatId 与 markdown' });
+      await httpCore.fail(reply, 400, 'POST /api/feishu/send-card 要求非空 chatId 与 markdown');
       return undefined;
     }
     const cardInput: FeishuSendCardInput = {
-      chatId, markdown,
-      appId: recordUtils.readStringField({ record: body, keys: ['appId', 'app_id'] }) || undefined,
-      botId: recordUtils.readStringField({ record: body, keys: ['botId', 'bot_id'] }) || undefined,
-      title: recordUtils.readStringField({ record: body, keys: ['title'] }) || undefined,
-      template: recordUtils.readStringField({ record: body, keys: ['template', 'color'] }) || undefined,
-      replyToMessageId: recordUtils.readStringField({
-        record: body, keys: ['replyToMessageId', 'reply_to_message_id'],
-      }) || undefined,
-      sessionId: recordUtils.readStringField({ record: body, keys: ['sessionId', 'session_id'] }) || undefined,
+      chatId, markdown, appId: optFsStr(body, ['appId', 'app_id']), botId: optFsStr(body, ['botId', 'bot_id']),
+      title: optFsStr(body, ['title']), template: optFsStr(body, ['template', 'color']),
+      replyToMessageId: optFsStr(body, ['replyToMessageId', 'reply_to_message_id']),
+      sessionId: optFsStr(body, ['sessionId', 'session_id']),
       recordToWeb: body.recordToWeb !== false && body.record_to_web !== false,
     };
     try {
@@ -900,12 +842,6 @@ export function registerFeatureRoutes(deps: {
         from: 'ch_web_api', plugin: 'feishu', fn: 'sendCard', args: [cardInput],
         reason: '经 HTTP 控制接口向飞书发送交互式 Markdown 卡片',
       });
-    } catch (err) {
-      const code = httpCore.readErrorStatusCode(err);
-      let httpCode = 400;
-      if (code >= 400 && code < 600) httpCode = code;
-      await reply.code(httpCode).send({ ok: false, error: recordUtils.getErrorMessage(err) });
-      return undefined;
-    }
+    } catch (err) { return replyFeishuErr(reply, err); }
   });
 }

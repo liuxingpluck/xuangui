@@ -5,17 +5,16 @@ import * as tracer from './TraceCodec.ts';
 import type { BusTraceRecord, BusTraceScopeQuery } from '../types/BusTypes.ts';
 import * as recordUtils from '../utils/RecordUtils.ts';
 
-/**
- * 从跨插件方法调用的实参列表中提取归属会话编号。
- * 边界保护：仅对 `sessions` / `sessionStore` 允许直接匹配裸字符串参数，避免普通文件路径或文本参数误判为会话 ID。
- */
+const SKIP_SCOPE_MEMBERS = new Set(['getLogPath', 'deleteSession', 'deleteBotMessage', 'evict']);
+
+/** 从跨插件方法调用的实参列表中提取归属会话编号（仅 `sessions`/`sessionStore` 允许裸字符串匹配）。 */
 function extractSessionIdFromArgs(plugin: string | undefined, args: readonly unknown[] | undefined): string {
   if (args === undefined) return '';
-  const allowBareString = plugin === 'sessions' || plugin === 'sessionStore';
+  const allowBare = plugin === 'sessions' || plugin === 'sessionStore';
   for (const arg of args) {
-    if (typeof arg === 'string' && !allowBareString) continue;
-    const extractedSid = tracer.extractSessionId(arg);
-    if (extractedSid.length > 0) return extractedSid;
+    if (typeof arg === 'string' && !allowBare) continue;
+    const sid = tracer.extractSessionId(arg);
+    if (sid.length > 0) return sid;
   }
   return '';
 }
@@ -29,19 +28,22 @@ export class SessionTraceSink {
   private sessionsDirReady = false;                                /** 切片日志子目录是否已完成懒创建 */
 
   /** 构造单会话切片日志接管器（从 Tracer 日志根目录推导 sessions 子目录）。 */
-  constructor(deps: {
-    readonly trace: Tracer;  /** 日志输出 */
-  }) {
+  constructor(deps: { readonly trace: Tracer /** 日志输出 */ }) {
     this.trace = deps.trace;
-    this.sessionsLogDirPath = '';
-    if (deps.trace.logDirPath.length > 0) this.sessionsLogDirPath = path.join(deps.trace.logDirPath, 'sessions');
+    this.sessionsLogDirPath = deps.trace.logDirPath ? path.join(deps.trace.logDirPath, 'sessions') : '';
+  }
+
+  /** 按扩展名拼装单会话切片文件绝对路径。 */
+  private sessionFile(sessionId: string, ext: string): string {
+    if (!this.sessionsLogDirPath || !recordUtils.SAFE_SESSION_ID_RE.test(sessionId)) return '';
+    return path.join(this.sessionsLogDirPath, `${sessionId}${ext}`);
   }
 
   /** 获取指定会话对应的结构化 N 层调用树轨迹文件绝对路径（logs/sessions/<id>.trace.jsonl）。 */
-  getSessionTracePath(sessionId: string): string {
-    if (this.sessionsLogDirPath.length === 0 || !recordUtils.SAFE_SESSION_ID_RE.test(sessionId)) return '';
-    return path.join(this.sessionsLogDirPath, `${sessionId}.trace.jsonl`);
-  }
+  getSessionTracePath(sessionId: string): string { return this.sessionFile(sessionId, '.trace.jsonl'); }
+
+  /** 获取指定会话对应的单会话切片日志绝对路径（禁用落盘或编号非法时返回空串）。 */
+  getSessionLogPath(sessionId: string): string { return this.sessionFile(sessionId, '.log'); }
 
   /** 清除指定会话在切片日志接管器中的登记状态（供物理删除会话后防残留计数）。 */
   forgetSession(sessionId: string): void {
@@ -49,48 +51,29 @@ export class SessionTraceSink {
     this.sessionTraceSeq.delete(sessionId);
   }
 
-  /** 获取指定会话对应的单会话切片日志绝对路径（禁用落盘或编号非法时返回空串）。 */
-  getSessionLogPath(sessionId: string): string {
-    if (this.sessionsLogDirPath.length === 0 || !recordUtils.SAFE_SESSION_ID_RE.test(sessionId)) return '';
-    return path.join(this.sessionsLogDirPath, `${sessionId}.log`);
-  }
-
   /** 推导当前总线调用或事件记录归属的合法会话编号。 */
   resolveScopeId(input: BusTraceScopeQuery): string {
-    if (input.kind === 'CALL' && (
-      input.member === 'getLogPath' || input.member === 'deleteSession'
-      || input.member === 'deleteBotMessage' || input.member === 'evict'
-    )) return '';
-    if (input.kind === 'CALL' && input.result === undefined && (
-      input.member === 'getSessionDetail' || input.member === 'peek'
-    )) return '';
-    if (input.kind === 'CALL' && input.plugin === 'resources' && input.member === 'getRuntimeDir') return '';
+    if (input.kind === 'CALL') {
+      if (input.member && SKIP_SCOPE_MEMBERS.has(input.member)) return '';
+      if (input.result === undefined && (input.member === 'getSessionDetail' || input.member === 'peek')) return '';
+      if (input.plugin === 'resources' && input.member === 'getRuntimeDir') return '';
+    }
     if (recordUtils.SAFE_SESSION_ID_RE.test(input.activeScopeId)) return input.activeScopeId;
     if (input.kind === 'CALL') {
-      const fromArgs = extractSessionIdFromArgs(input.plugin, input.args);
-      if (fromArgs.length > 0) return fromArgs;
-      return input.result !== undefined ? tracer.extractSessionId(input.result) : '';
+      return extractSessionIdFromArgs(input.plugin, input.args)
+        || (input.result !== undefined ? tracer.extractSessionId(input.result) : '');
     }
     if (input.kind === 'EMIT' || input.kind === 'HANDLE') return tracer.extractSessionId(input.payload);
     return '';
   }
 
-  /**
-   * 接管带合法会话归属的总线日志：登记唯一 `[SESSION]` 指针、按需补打 `[ENTRY]` 并路由至单会话切片与轨迹文件。
-   * 调用方：由 `Tracer.writeRecord` 在每条总线日志落盘前优先尝试接管；返回 `true` 表示已接管不再重复写入总日志。
-   */
+  /** 接管带合法会话归属的总线日志，登记唯一 `[SESSION]` 指针并路由至切片与轨迹文件。 */
   writeRecord(record: BusTraceRecord): boolean {
-    // 1. 校验会话编号合法性并懒创建单会话切片文件
     if (!recordUtils.SAFE_SESSION_ID_RE.test(record.scopeId)) return false;
     const sessionId = record.scopeId;
     const sessionLogFile = this.ensureSessionSliceFile(sessionId);
-
-
-    // 2. 若为首次创建会话且附带入站快照，先补写首行 [ENTRY] 入口轨迹
-    const isSessionCreate = record.kind === 'CALL'
-      && record.plugin === 'sessions'
-      && record.member === 'create'
-      && record.error === undefined;
+    const isSessionCreate = record.kind === 'CALL' && record.plugin === 'sessions'
+      && record.member === 'create' && record.error === undefined;
     if (isSessionCreate && !this.announcedSessions.has(sessionId) && record.args !== undefined) {
       const entryLine = tracer.formatOptionalEntryLine({ args: record.args });
       if (entryLine.length > 0) {
@@ -98,9 +81,6 @@ export class SessionTraceSink {
         this.trace.WriteDirectLine({ line: entryLine, targetFile: sessionLogFile });
       }
     }
-
-
-    // 3. 在总日志登记一次 [SESSION] 指针，并同步落盘文本切片与结构化 JSONL 轨迹
     this.announceSessionPointer(sessionId);
     this.trace.WriteDirectLine({ line: record.line, targetFile: sessionLogFile });
     this.appendStructuredTrace(sessionId, record);
@@ -111,25 +91,22 @@ export class SessionTraceSink {
   private readLastSeqFromFile(traceFile: string): number {
     if (!fs.existsSync(traceFile)) return 0;
     try {
-      const existingLines = fs.readFileSync(traceFile, 'utf8').trim().split(/\r?\n/u);
-      for (let index = existingLines.length - 1; index >= 0; index -= 1) {
-        const rawLine = existingLines[index];
-        if (rawLine === undefined || rawLine.trim().length === 0) continue;
-        const parsed: unknown = JSON.parse(rawLine);
+      const lines = fs.readFileSync(traceFile, 'utf8').trim().split(/\r?\n/u);
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        const raw = lines[i]?.trim();
+        if (!raw) continue;
+        const parsed: unknown = JSON.parse(raw);
         if (recordUtils.isPlainObject(parsed) && typeof parsed.seq === 'number' && Number.isFinite(parsed.seq)) {
           return parsed.seq;
         }
       }
-      return existingLines[0] !== '' ? existingLines.length : 0;
-    } catch {
-      return 0;
-    }
+      return lines[0] !== '' ? lines.length : 0;
+    } catch { return 0; }
   }
 
   /** 分配指定会话在 .trace.jsonl 中的单调递增步骤序号（支持重启续聊衔接磁盘已有序号）。 */
   private allocateTraceSeq(sessionId: string, traceFile: string): number {
-    const current = this.sessionTraceSeq.get(sessionId) ?? this.readLastSeqFromFile(traceFile);
-    const nextSeq = current + 1;
+    const nextSeq = (this.sessionTraceSeq.get(sessionId) ?? this.readLastSeqFromFile(traceFile)) + 1;
     this.sessionTraceSeq.set(sessionId, nextSeq);
     return nextSeq;
   }
@@ -138,15 +115,13 @@ export class SessionTraceSink {
   private appendStructuredTrace(sessionId: string, record: BusTraceRecord): void {
     const traceFile = this.getSessionTracePath(sessionId);
     if (traceFile.length === 0 || record.kind === 'CUSTOM') return;
-    const isEmptyLookup = record.kind === 'CALL'
-      && (record.member === 'get' || record.member === 'getSessionDetail')
-      && record.result === undefined;
+    const isEmptyLookup = record.kind === 'CALL' && record.result === undefined
+      && (record.member === 'get' || record.member === 'getSessionDetail');
     if (record.rootEntry !== undefined && !isEmptyLookup && !record.rootEntry.flushedSessions.has(sessionId)) {
       record.rootEntry.flushedSessions.add(sessionId);
       const entryStep = tracer.buildEntryStep({
         seq: this.allocateTraceSeq(sessionId, traceFile),
-        rootEntry: record.rootEntry,
-        fallbackMeta: tracer.extractEntryFallbackMeta(record),
+        rootEntry: record.rootEntry, fallbackMeta: tracer.extractEntryFallbackMeta(record),
       });
       fs.appendFileSync(traceFile, `${JSON.stringify(entryStep)}\n`, 'utf8');
     }
@@ -169,7 +144,7 @@ export class SessionTraceSink {
     if (this.announcedSessions.has(sessionId)) return;
     this.announcedSessions.add(sessionId);
     const clock = tracer.formatClockMs(new Date());
-    const pointerLine = `│ ${clock} [SESSION] ${sessionId} | 新对话已切片记录 -> 详看 logs/sessions/${sessionId}.log`;
-    this.trace.WriteDirectLine({ line: pointerLine, targetFile: this.trace.logFilePath });
+    const line = `│ ${clock} [SESSION] ${sessionId} | 新对话已切片记录 -> 详看 logs/sessions/${sessionId}.log`;
+    this.trace.WriteDirectLine({ line, targetFile: this.trace.logFilePath });
   }
 }

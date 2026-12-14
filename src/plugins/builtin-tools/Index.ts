@@ -9,13 +9,8 @@
 import * as cordis from 'cordis';
 import type { Bus } from '../../Bus.ts';
 import type {
-  DecideApprovalInput,
-  DecideApprovalResponse,
-  ListPendingApprovalsInput,
-  ModuleManifest,
-  ToolApprovalItem,
-  ToolRunInput,
-  ToolSpec,
+  DecideApprovalInput, DecideApprovalResponse, ListPendingApprovalsInput,
+  ModuleManifest, ToolApprovalItem, ToolRunInput, ToolSpec,
 } from '../../types/Types.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as workFlow from '../../flow/C1_WorkSession.ts';
@@ -46,13 +41,7 @@ export function 构造内建工具清单(deps: {
   // 1. 准备 Schema 构造简写与文件类工具统一参数适配器
   const { bus, approvalStore } = deps;
   const { objSchema, pStr, pNum } = recordUtils;
-  type FileOpArg = {
-    readonly bus: Bus;                            /** 总线门面 */
-    readonly session: ToolRunInput['session'];    /** 当前会话 */
-    readonly args: ToolRunInput['args'];          /** 工具入参 */
-    readonly signal: AbortSignal;                 /** 中止信号 */
-  };
-  const fRun = (fn: (p: FileOpArg) => Promise<string> | string) => (
+  const fRun = (fn: (p: fileAndCmdOps.FileOpInput) => Promise<string> | string) => (
     (i: ToolRunInput) => fn({ bus, session: i.session, args: i.args, signal: i.signal })
   );
 

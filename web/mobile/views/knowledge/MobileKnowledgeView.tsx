@@ -12,7 +12,6 @@ import { useBotStore } from '../../../stores/BotStore.ts';
 
 type KbDocItem = Awaited<ReturnType<typeof fetchKbDocs>>['items'][number];
 
-/** 合并多个机器人的知识库文档并按更新时间降序去重。 */
 function mergeKbDocs(results: readonly (Awaited<ReturnType<typeof fetchKbDocs>> | undefined)[]): readonly KbDocItem[] {
   const merged: KbDocItem[] = [];
   const seen = new Set<string>();
@@ -24,8 +23,7 @@ function mergeKbDocs(results: readonly (Awaited<ReturnType<typeof fetchKbDocs>> 
       merged.push(item);
     }
   }
-  merged.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-  return merged;
+  return merged.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 }
 
 /** 手机端独立知识库阅读视图组件。 */
@@ -34,7 +32,7 @@ export default function MobileKnowledgeView(props: { readonly refreshTick?: numb
   const [loading, setLoading] = useState(true);
   const [docs, setDocs] = useState<readonly KbDocItem[]>([]);
   const [query, setQuery] = useState('');
-  const [activeDoc, setActiveDoc] = useState<KbDocItem | undefined>(undefined);
+  const [activeDoc, setActiveDoc] = useState<KbDocItem>();
 
   const loadDocs = useCallback(async (): Promise<void> => {
     setLoading(true);
@@ -43,9 +41,7 @@ export default function MobileKnowledgeView(props: { readonly refreshTick?: numb
       const tasks = botIds.map((botId) => fetchKbDocs({ botId, silent: true }).catch(() => undefined));
       const results = await Promise.all(tasks);
       setDocs(mergeKbDocs(results));
-    } finally {
-      setLoading(false);
-    }
+    } finally { setLoading(false); }
   }, [bots]);
 
   useEffect(() => { void loadDocs(); }, [loadDocs, props.refreshTick]);
@@ -56,9 +52,7 @@ export default function MobileKnowledgeView(props: { readonly refreshTick?: numb
     return docs.filter((d) => d.title.toLowerCase().includes(q) || d.summary.toLowerCase().includes(q));
   }, [docs, query]);
 
-  if (loading && docs.length === 0) {
-    return <div className="jb-m-center-state"><Spin tip="正在加载知识库…" /></div>;
-  }
+  if (loading && docs.length === 0) return <div className="jb-m-center-state"><Spin tip="正在加载知识库…" /></div>;
 
   if (activeDoc) {
     return (
@@ -77,34 +71,26 @@ export default function MobileKnowledgeView(props: { readonly refreshTick?: numb
     );
   }
 
-  let bodyEl: JSX.Element;
-  if (filtered.length === 0) {
-    bodyEl = <div className="jb-m-center-state"><Empty description="暂无匹配知识库文档" /></div>;
-  } else {
-    bodyEl = (
-      <div className="jb-m-mt-list">
-        {filtered.map((doc) => (
-          <button key={doc.id} type="button" className="jb-m-kb-item" onClick={() => setActiveDoc(doc)}>
-            <div className="jb-m-kb-item__head">
-              <span className="jb-m-kb-item__title">{doc.title}</span>
-              <I.RightOutlined className="jb-m-mt-card__arrow" />
-            </div>
-            {doc.category && <div className="jb-m-kb-item__meta">{doc.category}</div>}
-          </button>
-        ))}
-      </div>
-    );
-  }
-
   return (
     <div className="jb-m-mt-view">
       <div className="jb-m-kb-search">
-        <Input
-          allowClear size="middle" placeholder="搜索知识库（如：袁欣 / CEO外脑 / 模型树）"
-          prefix={<I.SearchOutlined />} value={query} onChange={(e) => setQuery(e.target.value)}
-        />
+        <Input allowClear size="middle" placeholder="搜索知识库（如：袁欣 / CEO外脑 / 模型树）"
+          prefix={<I.SearchOutlined />} value={query} onChange={(e) => setQuery(e.target.value)} />
       </div>
-      {bodyEl}
+      {filtered.length === 0 && <div className="jb-m-center-state"><Empty description="暂无匹配知识库文档" /></div>}
+      {filtered.length > 0 && (
+        <div className="jb-m-mt-list">
+          {filtered.map((doc) => (
+            <button key={doc.id} type="button" className="jb-m-kb-item" onClick={() => setActiveDoc(doc)}>
+              <div className="jb-m-kb-item__head">
+                <span className="jb-m-kb-item__title">{doc.title}</span>
+                <I.RightOutlined className="jb-m-mt-card__arrow" />
+              </div>
+              {doc.category && <div className="jb-m-kb-item__meta">{doc.category}</div>}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

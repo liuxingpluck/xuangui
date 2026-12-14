@@ -1,7 +1,7 @@
 /**
  * 积木 AI 会话地图与工作区共用节点头部与检查面板子部件。
- * 1. 核心组件：提供状态标签查表、`InspectorBotAttribution` 多 Bot 协作轨迹、`SessionMetaHeader` 元信息头（含行内重命名）与只读问答正文 `InspectorReadView`。
- * 2. 协作模块：工具配对与归属链解析统一委托 `web/utils/DomainUtils.ts`，正文渲染复用 `MarkdownBody.tsx`。
+ * 1. 核心组件：提供状态标签查表、`InspectorBotAttribution` 多 Bot 协作轨迹与 `SessionMetaHeader` 元信息头（含行内重命名）。
+ * 2. 协作模块：工具配对与归属链解析统一委托 `web/utils/DomainUtils.ts`。
  * 3. 挂载方：`web/plugins/session-map/MapInspector.tsx`、`web/plugins/workspaces/WorkspaceSessionChatPane.tsx`。
  */
 import * as antdIcons from '@ant-design/icons';
@@ -16,55 +16,26 @@ import * as thinkingEffortSelect from '../ThinkingEffortSelect.tsx';
 
 // ======================================= 状态标签查表与组件属性契约 =======================================
 
-/** 状态对应的 Ant Design Tag 颜色与中文标签查表。 */
-export const INSPECTOR_STATUS_MAP: Readonly<Record<types.SessionState, {
-  readonly color: string; /** Tag 主题色彩名称 */
-  readonly label: string; /** 状态中文标签文案 */
-}>> = {
-  idle: { color: 'default', label: '空闲' },
-  running: { color: 'processing', label: '运行中' },
-  done: { color: 'success', label: '已完成' },
-  stopped: { color: 'warning', label: '已停止' },
-  failed: { color: 'error', label: '失败' },
-  archived: { color: 'default', label: '已归档' },
+const INSPECTOR_STATUS_MAP: Readonly<Record<types.SessionState, { readonly color: string; readonly label: string }>> = {
+  idle: { color: 'default', label: '空闲' }, running: { color: 'processing', label: '运行中' },
+  done: { color: 'success', label: '已完成' }, stopped: { color: 'warning', label: '已停止' },
+  failed: { color: 'error', label: '失败' }, archived: { color: 'default', label: '已归档' },
 };
 
-/** 多 Bot 归属展示组件属性。 */
-export interface InspectorBotAttributionProps {
-  readonly node: mapTypes.SessionMapNode; /** 当前选中的会话地图节点摘要 */
-}
-
-/** 共用会话节点元信息头部组件属性。 */
-export interface SessionMetaHeaderProps {
-  readonly node: mapTypes.SessionMapNode;          /** 当前选中的会话地图节点摘要 */
-  readonly effectiveState: types.SessionState;     /** 当前实时生效的会话状态 */
-  readonly steps: number;                          /** 展示步数计数 */
-  readonly messageCount: number;                   /** 展示消息条数计数 */
-  readonly displayModel: string;                   /** 展示的执行模型标识 */
-  readonly displayThinkingEffort?: types.ThinkingEffort; /** 可选当前会话思考强度档位 */
-  readonly sessionTitle?: string;                  /** 可选展示的会话简短标题 */
-  readonly titleRowClassName?: string;             /** 可选标题行外层自定义类名 */
-  readonly titleAction?: react.ReactNode;          /** 可选标题行右侧动作区 */
-  readonly inlineAttributionRow?: boolean;         /** 是否将多 Bot 归属与父节点链接同排包裹 */
-  readonly workParentPrefix?: string;              /** 后台工作分支父节点链接文案前缀 */
-  readonly onSelectNode: (input: {
-    readonly sessionId: string; /** 目标 20 位父会话编号 */
-  }) => void;                                      /** 切换选中指定父节点会话回调 */
-  readonly onRenameTitle?: (input: {
-    readonly sessionId: string; /** 目标 20 位会话编号 */
-    readonly nextTitle: string; /** 修改后的简短标题文本 */
-  }) => Promise<void>;                             /** 可选行内标题重命名保存回调 */
+interface SessionMetaHeaderProps {
+  readonly node: mapTypes.SessionMapNode; readonly effectiveState: types.SessionState;
+  readonly steps: number; readonly messageCount: number; readonly displayModel: string;
+  readonly displayThinkingEffort?: types.ThinkingEffort; readonly sessionTitle?: string;
+  readonly titleRowClassName?: string; readonly titleAction?: react.ReactNode;
+  readonly inlineAttributionRow?: boolean; readonly workParentPrefix?: string;
+  readonly onSelectNode: (input: { readonly sessionId: string }) => void;
+  readonly onRenameTitle?: (input: { readonly sessionId: string; readonly nextTitle: string }) => Promise<void>;
 }
 
 
 // ======================================= 多 Bot 协作归属与会话元信息头部组件 =======================================
 
-/**
- * 渲染选中会话的多 Bot 归属与协作轨迹（单 Bot 时简洁，多 Bot 时展示来源、当前与历史链条）。
- * @param props 选中节点摘要。
- * @returns 多 Bot 归属区域 JSX 元素或空。
- */
-export function InspectorBotAttribution(props: InspectorBotAttributionProps): react.JSX.Element | null {
+function InspectorBotAttribution(props: { readonly node: mapTypes.SessionMapNode }): react.JSX.Element | null {
   const attr = domainUtils.resolveBotAttribution({ node: props.node });
   if (attr.chain.length === 0) return null;
   if (!attr.isMulti) {
@@ -92,68 +63,44 @@ export function InspectorBotAttribution(props: InspectorBotAttributionProps): re
   );
 }
 
-/**
- * 渲染会话地图检查面板与工作区多轮聊天区共用的节点元信息头部。
- * @param props 节点元数据、实时状态计数与父节点跳转回调属性。
- * @returns 节点元信息头部内容片段 JSX 元素。
- */
+/** 渲染会话地图检查面板与工作区多轮聊天区共用的节点元信息头部。 */
 export function SessionMetaHeader(props: SessionMetaHeaderProps): react.JSX.Element {
-  // 1. 维护行内标题编辑草稿、保存锁定状态及切换会话时的自动重置
   const { message: antdMsg } = antd.App.useApp();
   const { node } = props;
-  const [editingTitle, setEditingTitle] = react.useState<boolean>(false);
-  const [titleDraft, setTitleDraft] = react.useState<string>('');
-  const [savingTitle, setSavingTitle] = react.useState<boolean>(false);
-  const renameLockRef = react.useRef<boolean>(false);
+  const [editingTitle, setEditingTitle] = react.useState(false);
+  const [titleDraft, setTitleDraft] = react.useState('');
+  const [savingTitle, setSavingTitle] = react.useState(false);
+  const renameLockRef = react.useRef(false);
 
-  react.useEffect(() => {
-    setEditingTitle(false);
-    setTitleDraft('');
-    renameLockRef.current = false;
-  }, [node.id]);
+  react.useEffect(() => { setEditingTitle(false); setTitleDraft(''); renameLockRef.current = false; }, [node.id]);
 
   let shownTitle = props.sessionTitle?.trim() ?? '';
-  if (shownTitle.length === 0 && typeof node.title === 'string') shownTitle = node.title.trim();
+  if (!shownTitle && typeof node.title === 'string') shownTitle = node.title.trim();
 
-  /** 启动行内标题编辑。 */
   const handleStartEditTitle = (): void => {
-    if (props.onRenameTitle === undefined) return;
+    if (!props.onRenameTitle) return;
     setTitleDraft(shownTitle);
     setEditingTitle(true);
   };
 
-  /** 提交行内标题保存并退出编辑态。 */
   const handleCommitTitle = async (): Promise<void> => {
-    if (props.onRenameTitle === undefined || renameLockRef.current || !editingTitle) return;
+    if (!props.onRenameTitle || renameLockRef.current || !editingTitle) return;
     const cleanNext = titleDraft.trim();
-    if (cleanNext.length === 0 || cleanNext === shownTitle) {
-      setEditingTitle(false);
-      return;
-    }
+    if (!cleanNext || cleanNext === shownTitle) { setEditingTitle(false); return; }
     renameLockRef.current = true;
     setSavingTitle(true);
-    try {
-      await props.onRenameTitle({ sessionId: node.id, nextTitle: cleanNext });
-    } finally {
-      renameLockRef.current = false;
-      setSavingTitle(false);
-      setEditingTitle(false);
-    }
+    try { await props.onRenameTitle({ sessionId: node.id, nextTitle: cleanNext }); }
+    finally { renameLockRef.current = false; setSavingTitle(false); setEditingTitle(false); }
   };
 
-
-  // 2. 派生状态标签、活跃时间文案与多 Bot 归属 + 父节点分叉跳转块
   const statusMeta = INSPECTOR_STATUS_MAP[props.effectiveState] ?? INSPECTOR_STATUS_MAP.idle;
   const isWork = node.kind === 'work';
-  const parentPrefix = isWork ? (props.workParentPrefix || '派生自父节点') : '分叉自父节点';
-  const titleRowClass = props.titleRowClassName || 'jb-smap-inspector__title-row';
+  let parentPrefix = '分叉自父节点';
+  if (isWork) parentPrefix = props.workParentPrefix || '派生自父节点';
   const cleanModel = props.displayModel.trim();
-  const activityLabel = commonUtils.formatSessionActivityLabel({
-    updatedAt: node.updatedAt, createdAt: node.createdAt,
-  });
-  const activityTooltip = commonUtils.formatSessionTimeTooltip({
-    updatedAt: node.updatedAt, createdAt: node.createdAt,
-  });
+  const timeInput = { updatedAt: node.updatedAt, createdAt: node.createdAt };
+  const activityLabel = commonUtils.formatSessionActivityLabel(timeInput);
+  const activityTooltip = commonUtils.formatSessionTimeTooltip(timeInput);
   const canRename = props.onRenameTitle !== undefined;
   const hasTitleBar = shownTitle.length > 0 || canRename;
 
@@ -161,80 +108,58 @@ export function SessionMetaHeader(props: SessionMetaHeaderProps): react.JSX.Elem
     <>
       <InspectorBotAttribution node={node} />
       {node.forkFromSessionId !== null && (
-        <button
-          type="button" className="jb-smap-inspector__parent-link"
-          onClick={() => {
-            if (node.forkFromSessionId !== null) props.onSelectNode({ sessionId: node.forkFromSessionId });
-          }}
-        >
-          <antdIcons.ForkOutlined />
-          <span>{parentPrefix} #{node.forkFromSessionId.slice(-6)}</span>
+        <button type="button" className="jb-smap-inspector__parent-link" onClick={() => {
+          if (node.forkFromSessionId !== null) props.onSelectNode({ sessionId: node.forkFromSessionId });
+        }}>
+          <antdIcons.ForkOutlined /><span>{parentPrefix} #{node.forkFromSessionId.slice(-6)}</span>
         </button>
       )}
     </>
   );
 
-
-  // 3. 渲染标题行、状态徽章/ID 复制条、统计元信息行与归属协作行
   return (
     <>
       {hasTitleBar && (
         <div className="jb-smap-inspector__session-bar">
           {!editingTitle && (
             <div className="jb-smap-inspector__session-left">
-              <span
-                className="jb-smap-inspector__session-title"
+              <span className="jb-smap-inspector__session-title"
                 title={canRename ? `${shownTitle}（双击可重命名）` : shownTitle}
-                onDoubleClick={handleStartEditTitle}
-              >
-                {shownTitle}
-              </span>
+                onDoubleClick={handleStartEditTitle}>{shownTitle}</span>
               {canRename && (
                 <antd.Tooltip title="重命名会话标题">
-                  <button
-                    type="button" className="jb-smap-inspector__edit-btn" aria-label="重命名会话标题"
-                    onClick={handleStartEditTitle}
-                  >
-                    <antdIcons.EditOutlined />
-                  </button>
+                  <button type="button" className="jb-smap-inspector__edit-btn" aria-label="重命名会话标题"
+                    onClick={handleStartEditTitle}><antdIcons.EditOutlined /></button>
                 </antd.Tooltip>
               )}
             </div>
           )}
           {editingTitle && (
             <div className="jb-smap-inspector__session-left">
-              <antd.Input
-                size="small" autoFocus className="jb-smap-inspector__title-input" value={titleDraft}
+              <antd.Input size="small" autoFocus className="jb-smap-inspector__title-input" value={titleDraft}
                 disabled={savingTitle} maxLength={120} placeholder="输入会话简短标题…"
                 onChange={(ev) => setTitleDraft(ev.target.value)} onPressEnter={() => void handleCommitTitle()}
-                onKeyDown={(ev) => {
-                  if (ev.key === 'Escape') setEditingTitle(false);
-                }}
-                onBlur={() => void handleCommitTitle()}
-              />
+                onKeyDown={(ev) => { if (ev.key === 'Escape') setEditingTitle(false); }}
+                onBlur={() => void handleCommitTitle()} />
             </div>
           )}
           {props.titleAction}
         </div>
       )}
 
-      <div className={titleRowClass}>
+      <div className={props.titleRowClassName || 'jb-smap-inspector__title-row'}>
         <div className="jb-smap-inspector__chips">
           <antd.Tag color={isWork ? 'gold' : 'cyan'} className="jb-tag-tight">
             {isWork ? '后台分支' : '前台主干'}
           </antd.Tag>
           <antd.Tag color={statusMeta.color} className="jb-tag-tight">{statusMeta.label}</antd.Tag>
-          <button
-            type="button" className="jb-mono-chip jb-mono-chip--btn" title="复制完整 20 位会话编号"
-            onClick={() => {
-              void commonUtils.copyTextSafe({ text: node.id }).then((copied) => {
-                if (copied) void antdMsg.success('已复制 20 位会话 ID');
-                else void antdMsg.error('复制失败，当前环境不支持剪贴板写入');
-              });
-            }}
-          >
-            <span>{node.id}</span>
-            <antdIcons.CopyOutlined />
+          <button type="button" className="jb-mono-chip jb-mono-chip--btn" title="复制完整 20 位会话编号" onClick={() => {
+            void commonUtils.copyTextSafe({ text: node.id }).then((ok) => {
+              if (ok) void antdMsg.success('已复制 20 位会话 ID');
+              else void antdMsg.error('复制失败，当前环境不支持剪贴板写入');
+            });
+          }}>
+            <span>{node.id}</span><antdIcons.CopyOutlined />
           </button>
         </div>
         {!hasTitleBar && props.titleAction}
@@ -242,11 +167,9 @@ export function SessionMetaHeader(props: SessionMetaHeaderProps): react.JSX.Elem
 
       <div className="jb-smap-inspector__meta">
         <span title={activityTooltip}>{activityLabel}</span>
-        <span>·</span>
-        <span>{String(props.steps)} 步</span>
-        <span>·</span>
-        <span>{String(props.messageCount)} 条消息</span>
-        {cleanModel.length > 0 && (
+        <span>·</span><span>{String(props.steps)} 步</span>
+        <span>·</span><span>{String(props.messageCount)} 条消息</span>
+        {cleanModel && (
           <>
             <span>·</span>
             <span className="jb-smap-inspector__model" title={`当前会话模型：${cleanModel}`}>{cleanModel}</span>
@@ -254,10 +177,7 @@ export function SessionMetaHeader(props: SessionMetaHeaderProps): react.JSX.Elem
         )}
         {props.displayThinkingEffort !== undefined
           && domainUtils.isConcreteThinkingEffort({ effort: props.displayThinkingEffort }) && (
-          <>
-            <span>·</span>
-            <thinkingEffortSelect.ThinkingEffortBadge effort={props.displayThinkingEffort} compact />
-          </>
+          <><span>·</span><thinkingEffortSelect.ThinkingEffortBadge effort={props.displayThinkingEffort} compact /></>
         )}
       </div>
 

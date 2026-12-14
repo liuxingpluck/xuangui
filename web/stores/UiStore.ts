@@ -14,7 +14,6 @@ import * as sessionLogStoreMod from './SessionLogStore.ts';
 
 // ======================================= 主题常量、DOM 同步与后端偏好读写辅助 =======================================
 
-/** 首帧防白闪主题缓存的 localStorage 键名。 */
 const THEME_CACHE_KEY = 'jb.theme';
 
 /** 暗黑科技风与极简护眼柔绿两套 Ant Design 6 主题令牌配置表。 */
@@ -31,21 +30,18 @@ export const ANTD_TOKENS_BY_THEME: Readonly<Record<types.ThemeMode, Record<strin
   },
 };
 
-/** 规整未知主题字符串为合法 ThemeMode。 */
-export function normalizeThemeMode(raw: unknown): types.ThemeMode {
+function normalizeThemeMode(raw: unknown): types.ThemeMode {
   return raw === 'light' || raw === 'pure-white' ? 'light' : 'dark-tech';
 }
 
-/** 将最新主题应用到 HTML 根元素与浏览器本地缓存，确保 AntD 与 Sass 变量零延迟同步。 */
-export function applyThemeToDom(input: { readonly theme: types.ThemeMode }): void {
+function applyThemeToDom(theme: types.ThemeMode): void {
   if (typeof document !== 'undefined' && document.documentElement !== null) {
-    document.documentElement.dataset.theme = input.theme;
-    document.documentElement.style.colorScheme = input.theme === 'light' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme === 'light' ? 'light' : 'dark';
   }
-  commonUtils.writeStorageString({ key: THEME_CACHE_KEY, value: input.theme });
+  commonUtils.writeStorageString({ key: THEME_CACHE_KEY, value: theme });
 }
 
-/** 静默持久化前端偏好补丁至后端 SQLite。 */
 async function syncPrefsPatch(patch: types.WebPreferences): Promise<void> {
   try {
     await apiClient.patchPreferences({ preferences: patch });
@@ -57,14 +53,13 @@ async function syncPrefsPatch(patch: types.WebPreferences): Promise<void> {
   }
 }
 
-/** 拉取并规整后端持久化的界面主题与交互式引导进度。 */
 async function loadNormalizedPrefs(fallbackTheme: types.ThemeMode): Promise<{
   readonly theme: types.ThemeMode; readonly guideCompleted: readonly string[]; readonly guideStepIndex: number;
 } | undefined> {
   try {
     const prefs = await apiClient.fetchPreferences({ silent: true });
     const nextTheme = prefs.theme !== undefined ? normalizeThemeMode(prefs.theme) : fallbackTheme;
-    applyThemeToDom({ theme: nextTheme });
+    applyThemeToDom(nextTheme);
     let guideCompleted: readonly string[] = [];
     if (Array.isArray(prefs.guideCompleted)) {
       guideCompleted = prefs.guideCompleted.filter((i): i is string => typeof i === 'string');
@@ -74,58 +69,36 @@ async function loadNormalizedPrefs(fallbackTheme: types.ThemeMode): Promise<{
       guideStepIndex = Math.max(0, prefs.guideStepIndex);
     }
     return { theme: nextTheme, guideCompleted, guideStepIndex };
-  } catch {
-    return undefined;
-  }
+  } catch { return undefined; }
 }
 
 
 // ======================================= 全局界面状态契约与 Zustand 5 Store 实例 =======================================
 
-/** 全局界面状态字段与动作契约。 */
-export interface UiStoreState {
-  readonly theme: types.ThemeMode;                                 /** 当前激活界面主题 */
-  readonly activeNav: types.ActiveNavTab;                          /** 当前主导航页签 */
-  readonly guideOpen: boolean;                                     /** 交互式新手引导弹窗开关 */
-  readonly guideStepIndex: number;                                 /** 当前新手引导停留步骤下标 */
-  readonly guideCompleted: readonly string[];                      /** 已掌握的新手引导步骤 ID */
-  readonly authState: 'checking' | 'authenticated' | 'unauthorized'; /** 当前浏览器访问鉴权状态 */
-  readonly authSubmitting: boolean;                                /** 是否正在提交远端令牌校验 */
-  readonly authError: string;                                      /** 鉴权门禁错误提示文案 */
-  readonly authMe: types.AuthMeResponse | undefined;               /** 当前登录用户与鉴权摘要 */
-  readonly settingsSnapshot: Record<string, unknown> | undefined;  /** 脱敏服务端配置快照缓存 */
-  readonly reloadingSettings: boolean;                             /** 是否正在热重载 config.yaml */
-  /** 从本地缓存快速恢复首帧主题样式 */
+interface UiStoreState {
+  readonly theme: types.ThemeMode; readonly activeNav: types.ActiveNavTab;
+  readonly guideOpen: boolean; readonly guideStepIndex: number; readonly guideCompleted: readonly string[];
+  readonly authState: 'checking' | 'authenticated' | 'unauthorized';
+  readonly authSubmitting: boolean; readonly authError: string;
+  readonly authMe: types.AuthMeResponse | undefined;
+  readonly settingsSnapshot: Record<string, unknown> | undefined; readonly reloadingSettings: boolean;
   readonly initThemeFromCache: () => void;
-  /** 切换全站主导航激活页签 */
   readonly setActiveNav: (input: { readonly nav: types.ActiveNavTab }) => void;
-  /** 切换并持久化指定界面主题模式 */
   readonly setTheme: (input: { readonly theme: types.ThemeMode }) => void;
-  /** 在预设界面主题之间轮换切换 */
   readonly toggleTheme: () => void;
-  /** 控制交互式新手引导弹窗开关 */
   readonly setGuideOpen: (input: { readonly open: boolean }) => void;
-  /** 切换新手引导当前停留步骤下标 */
   readonly setGuideStep: (input: { readonly stepIndex: number }) => void;
-  /** 标记指定新手引导步骤为已完成并持久化 */
   readonly completeGuideStep: (input: { readonly stepId: string }) => void;
-  /** 一键标记全部新手引导步骤完成并关闭弹窗 */
   readonly finishGuide: (input: { readonly allStepIds: readonly string[] }) => void;
-  /** 清空已完成进度并重新打开新手引导 */
   readonly resetGuide: () => void;
-  /** 探测当前鉴权身份并加载持久化界面偏好 */
   readonly checkAuthAndLoadPrefs: () => Promise<boolean>;
-  /** 使用远端访问令牌提交登录校验 */
   readonly loginWithToken: (input: { readonly token: string; readonly remember?: boolean }) => Promise<boolean>;
-  /** 清空鉴权门禁错误提示文案 */
   readonly clearAuthError: () => void;
-  /** 注销本地登录令牌并切回未鉴权状态 */
-  readonly logout: () => void;
-  /** 响应 401 事件将界面置为未鉴权门禁态 */
-  readonly setUnauthorized: () => void;
-  /** 触发服务端热重载 config.yaml 并刷新快照 */
+  readonly logout: () => void; readonly setUnauthorized: () => void;
   readonly reloadServerConfig: () => Promise<void>;
 }
+
+const UNAUTH_STATE = { authState: 'unauthorized' as const, authMe: undefined, authSubmitting: false };
 
 /** 全局界面状态 Zustand 5 Store 实例。 */
 export const useUiStore = zustand.create<UiStoreState>((set, get) => ({
@@ -133,14 +106,12 @@ export const useUiStore = zustand.create<UiStoreState>((set, get) => ({
   guideCompleted: [], authState: 'checking', authSubmitting: false, authError: '', authMe: undefined,
   settingsSnapshot: undefined, reloadingSettings: false,
 
-  /** 从 localStorage 快速恢复首帧主题，避免刷新白闪。 */
   initThemeFromCache(): void {
     const resolved = normalizeThemeMode(commonUtils.readStorageString({ key: THEME_CACHE_KEY }));
-    applyThemeToDom({ theme: resolved });
+    applyThemeToDom(resolved);
     set({ theme: resolved });
   },
 
-  /** 切换主导航页签并在离开工作区时自动收起执行轨迹抽屉。 */
   setActiveNav(input): void {
     if (get().activeNav === input.nav) return;
     set({ activeNav: input.nav });
@@ -150,10 +121,9 @@ export const useUiStore = zustand.create<UiStoreState>((set, get) => ({
     if (input.nav !== 'workspace') sessionLogStoreMod.useSessionLogStore.getState().closeSessionLog();
   },
 
-  /** 切换当前界面主题并同步 DOM、日志与后端偏好库。 */
   setTheme(input): void {
     const nextTheme = normalizeThemeMode(input.theme);
-    applyThemeToDom({ theme: nextTheme });
+    applyThemeToDom(nextTheme);
     set({ theme: nextTheme });
     logger.logLine({
       tag: 'ACTION', from: 'UiStore', target: 'setTheme', reason: '用户切换界面外观主题', detail: nextTheme,
@@ -161,15 +131,8 @@ export const useUiStore = zustand.create<UiStoreState>((set, get) => ({
     void syncPrefsPatch({ theme: nextTheme });
   },
 
-  /** 在暗黑科技风与极简护眼柔绿模式间一键切换。 */
-  toggleTheme(): void {
-    get().setTheme({ theme: get().theme === 'light' ? 'dark-tech' : 'light' });
-  },
-
-  /** 新手引导弹窗开关与步骤进度持久化动作。 */
-  setGuideOpen(input): void {
-    if (get().guideOpen !== input.open) set({ guideOpen: input.open });
-  },
+  toggleTheme(): void { get().setTheme({ theme: get().theme === 'light' ? 'dark-tech' : 'light' }); },
+  setGuideOpen(input): void { if (get().guideOpen !== input.open) set({ guideOpen: input.open }); },
   setGuideStep(input): void {
     const bounded = Math.max(0, input.stepIndex);
     set({ guideStepIndex: bounded });
@@ -191,47 +154,33 @@ export const useUiStore = zustand.create<UiStoreState>((set, get) => ({
     set({ guideCompleted: [], guideStepIndex: 0, guideOpen: true });
     void syncPrefsPatch({ guideCompleted: [], guideStepIndex: 0 });
   },
-  clearAuthError(): void {
-    if (get().authError) set({ authError: '' });
-  },
+  clearAuthError(): void { if (get().authError) set({ authError: '' }); },
 
-  /** 探测当前浏览器鉴权身份，通过后同步拉取持久化界面偏好。 */
   async checkAuthAndLoadPrefs(): Promise<boolean> {
     try {
       const authMe = await apiClient.fetchAuthMe({ silent: true });
       if (authMe.authenticated !== true) {
         apiClient.saveAuthToken({ token: '' });
-        set({ authState: 'unauthorized', authMe: undefined, authSubmitting: false });
+        set(UNAUTH_STATE);
         return false;
       }
       set({ authState: 'authenticated', authMe, authError: '', authSubmitting: false });
-    } catch {
-      set({ authState: 'unauthorized', authMe: undefined, authSubmitting: false });
-      return false;
-    }
+    } catch { set(UNAUTH_STATE); return false; }
     const loaded = await loadNormalizedPrefs(get().theme);
     if (loaded) set(loaded);
     return true;
   },
 
-  /** 提交远端 Bearer 令牌校验登录，通过后立即同步云端偏好设置。 */
   async loginWithToken(input): Promise<boolean> {
-    // 1. 校验非空令牌并先写入本地存储供后续请求携带
     const cleanToken = input.token.trim();
     if (!cleanToken) { set({ authError: '请输入访问令牌' }); return false; }
     set({ authSubmitting: true, authError: '' });
     apiClient.saveAuthToken({ token: cleanToken, remember: input.remember });
-
-
-    // 2. 调用 /api/auth/me 核验身份并在通过后拉取用户界面偏好
     try {
       const authMe = await apiClient.fetchAuthMe({ silent: false });
       if (authMe.authenticated !== true) {
         apiClient.saveAuthToken({ token: '' });
-        set({
-          authState: 'unauthorized', authMe: undefined, authSubmitting: false,
-          authError: '令牌未通过校验，请核对 server.token 后重试',
-        });
+        set({ ...UNAUTH_STATE, authError: '令牌未通过校验，请核对 server.token 后重试' });
         return false;
       }
       set({ authState: 'authenticated', authMe, authSubmitting: false, authError: '' });
@@ -244,35 +193,29 @@ export const useUiStore = zustand.create<UiStoreState>((set, get) => ({
     } catch (err: unknown) {
       apiClient.saveAuthToken({ token: '' });
       const msg = commonUtils.extractErrorMessage({ err, fallback: '令牌校验失败，请确认访问令牌正确且服务在线' });
-      set({ authState: 'unauthorized', authMe: undefined, authSubmitting: false, authError: msg });
+      set({ ...UNAUTH_STATE, authError: msg });
       return false;
     }
   },
 
-  /** 退出登录或收到 401 响应时清理令牌并切回门禁。 */
   logout(): void {
     apiClient.saveAuthToken({ token: '' });
     sessionLogStoreMod.useSessionLogStore.getState().closeSessionLog();
     logger.logLine({ tag: 'ACTION', from: 'UiStore', target: 'logout', reason: '用户主动退出登录', detail: 'clear token' });
-    set({ authState: 'unauthorized', authMe: undefined, authError: '', authSubmitting: false });
+    set({ ...UNAUTH_STATE, authError: '' });
   },
   setUnauthorized(): void {
     if (get().authState === 'unauthorized') return;
     apiClient.saveAuthToken({ token: '' });
     sessionLogStoreMod.useSessionLogStore.getState().closeSessionLog();
-    set({
-      authState: 'unauthorized', authMe: undefined, authSubmitting: false, authError: '访问令牌未配置或已失效，请重新验证',
-    });
+    set({ ...UNAUTH_STATE, authError: '访问令牌未配置或已失效，请重新验证' });
   },
 
-  /** 热重载脱敏服务端配置快照。 */
   async reloadServerConfig(): Promise<void> {
     set({ reloadingSettings: true });
     try {
       const settingsSnapshot = await apiClient.reloadSettings();
       set({ settingsSnapshot, reloadingSettings: false });
-    } catch {
-      set({ reloadingSettings: false });
-    }
+    } catch { set({ reloadingSettings: false }); }
   },
 }));

@@ -13,13 +13,8 @@ import type { BunSQLiteDatabase } from 'drizzle-orm/bun-sqlite';
 import * as sqliteCore from 'drizzle-orm/sqlite-core';
 import type * as busService from '../../Bus.ts';
 import type {
-  ModuleManifest,
-  ScheduledJob,
-  SchedulerCreateInput,
-  SchedulerDeleteResult,
-  SchedulerListQuery,
-  SchedulerListResult,
-  SchedulerUpdateInput,
+  ModuleManifest, ScheduledJob, SchedulerCreateInput, SchedulerDeleteResult,
+  SchedulerListQuery, SchedulerListResult, SchedulerUpdateInput, ToolSpec,
 } from '../../types/Types.ts';
 import * as pathGuard from '../../utils/PathGuard.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
@@ -27,16 +22,11 @@ import * as recordUtils from '../../utils/RecordUtils.ts';
 
 // ====================================== 一、定时扫描常量与 scheduled_jobs Drizzle Schema ======================================
 
-/** 后台定时扫描默认轮询周期（毫秒，30 秒）。 */
+/** 后台定时扫描默认轮询周期（30s）、默认工作区、最小执行间隔（1 分钟）及侧栏保留历史条数上限。 */
 const DEFAULT_SCAN_INTERVAL_MS = 30_000;
-/** 未指定归属工作区且未指定机器人时的默认工作区编号。 */
 const DEFAULT_WORKSPACE_ID = 'default';
-/** 定时任务允许设置的最小执行间隔（单位：分钟）。 */
 const MIN_INTERVAL_MINUTES = 1;
-
-/** 定时任务 AI 工具允许调用的会话类型列表。 */
 const SCHEDULER_TOOL_SESSION_KINDS = ['front', 'work'] as const;
-/** 同一定时任务在工作区侧栏最多保留可见的已结束历史执行会话条数（更早的自动归档隐藏）。 */
 const MAX_VISIBLE_RUNS_PER_JOB = 2;
 
 /** 后台定时扫描任务表 Drizzle Schema（主键为 20 位毫秒有序数字编号）。 */
@@ -68,19 +58,11 @@ const SCHEDULED_JOBS_INDEXES_SQL = [
 /** 将 Drizzle 查询出的 scheduled_jobs 行转换为对外 ScheduledJob 契约对象。 */
 function rowToJob(dbRow: typeof scheduledJobsTable.$inferSelect): ScheduledJob {
   return {
-    id: dbRow.id,
-    name: dbRow.name,
-    intervalMinutes: dbRow.intervalMinutes,
-    prompt: dbRow.prompt,
-    workspaceId: dbRow.workspaceId,
-    botId: dbRow.botId,
-    model: dbRow.model,
-    createdFromSessionId: dbRow.createdFromSessionId,
-    enabled: dbRow.enabled === 1,
-    lastRunAt: dbRow.lastRunAt,
-    lastSessionId: dbRow.lastSessionId,
-    createdAt: dbRow.createdAt,
-    updatedAt: dbRow.updatedAt,
+    id: dbRow.id, name: dbRow.name, intervalMinutes: dbRow.intervalMinutes, prompt: dbRow.prompt,
+    workspaceId: dbRow.workspaceId, botId: dbRow.botId, model: dbRow.model,
+    createdFromSessionId: dbRow.createdFromSessionId, enabled: dbRow.enabled === 1,
+    lastRunAt: dbRow.lastRunAt, lastSessionId: dbRow.lastSessionId,
+    createdAt: dbRow.createdAt, updatedAt: dbRow.updatedAt,
   };
 }
 
@@ -123,12 +105,9 @@ export class Scheduler extends cordis.Service {
 
   /** 插件自声明能力清单：暴露定时任务增删改查、手动立即触发与到期扫描方法白名单。 */
   static manifest: ModuleManifest = {
-    name: 'scheduler',
-    serviceKey: 'scheduler',
+    name: 'scheduler', serviceKey: 'scheduler',
     summary: '提供极简后台定时扫描任务持久化、30 秒到期触发后台 work 会话与定时任务 AI 工具',
-    inject: ['store', 'resources', 'sessions', 'tools'],
-    emits: [],
-    listens: [],
+    inject: ['store', 'resources', 'sessions', 'tools'], emits: [], listens: [],
     exports: [
       { name: 'listJobs', kind: 'method', description: '列出全部或按启停/工作区筛选后的定时任务规则' },
       { name: 'getJob', kind: 'method', description: '按 20 位编号查询单条定时任务规则' },
@@ -140,11 +119,8 @@ export class Scheduler extends cordis.Service {
     ],
   };
 
-  /** 强类型总线门面引用。 */
   readonly bus: busService.Bus;
-  /** 共享 Drizzle SQLite 数据库连接实例。 */
   private readonly db: BunSQLiteDatabase;
-  /** 周期扫描定时器句柄（卸载时自动清理）。 */
   private scanTimer: ReturnType<typeof setInterval> | undefined;
 
   /** 构造后台定时扫描服务：单源登记数据表、注册 3 个 AI 工具并按需启动 30 秒扫描定时器。 */
@@ -169,25 +145,24 @@ export class Scheduler extends cordis.Service {
     this.registerTools();
 
     if (config.autoStart !== false) {
-      const hasInterval = typeof config.scanIntervalMs === 'number'
-        && Number.isFinite(config.scanIntervalMs) && config.scanIntervalMs > 0;
-      const intervalMs = hasInterval ? Math.floor(config.scanIntervalMs) : DEFAULT_SCAN_INTERVAL_MS;
+      const customMs = config.scanIntervalMs;
+      let intervalMs = DEFAULT_SCAN_INTERVAL_MS;
+      if (typeof customMs === 'number' && Number.isFinite(customMs) && customMs > 0) intervalMs = Math.floor(customMs);
       this.scanTimer = setInterval(() => {
-        try {
-          this.scanDueJobs();
-        } catch (err: unknown) {
+        try { this.scanDueJobs(); } catch (err: unknown) {
           console.error(`[scheduler] 定时扫描循环执行失败：${recordUtils.getErrorMessage(err)}`);
         }
       }, intervalMs);
       this.scanTimer.unref?.();
     }
-
     this.ctx.effect(() => () => {
-      if (this.scanTimer !== undefined) {
-        clearInterval(this.scanTimer);
-        this.scanTimer = undefined;
-      }
+      if (this.scanTimer !== undefined) { clearInterval(this.scanTimer); this.scanTimer = undefined; }
     });
+  }
+
+  /** 按主键查询单条定时任务原始行。 */
+  private findJobRow(id: string): typeof scheduledJobsTable.$inferSelect | undefined {
+    return this.db.select().from(scheduledJobsTable).where(drizzle.eq(scheduledJobsTable.id, id)).get();
   }
 
   /** 列出全部或按启停/工作区筛选后的定时扫描任务规则（按创建时间倒序）。 */
@@ -198,8 +173,7 @@ export class Scheduler extends cordis.Service {
     const workspaceFilter = recordUtils.readNonEmptyText({ value: query?.workspaceId });
     const jobs = rows.map(rowToJob).filter((job) => {
       if (enabledFilter !== undefined && job.enabled !== enabledFilter) return false;
-      if (workspaceFilter.length > 0 && job.workspaceId !== workspaceFilter) return false;
-      return true;
+      return !(workspaceFilter.length > 0 && job.workspaceId !== workspaceFilter);
     });
     return { ok: true, count: jobs.length, jobs };
   }
@@ -208,7 +182,7 @@ export class Scheduler extends cordis.Service {
   getJob(id: string): ScheduledJob | undefined {
     const cleanId = id.trim();
     if (cleanId.length === 0) return undefined;
-    const row = this.db.select().from(scheduledJobsTable).where(drizzle.eq(scheduledJobsTable.id, cleanId)).get();
+    const row = this.findJobRow(cleanId);
     return row !== undefined ? rowToJob(row) : undefined;
   }
 
@@ -231,7 +205,6 @@ export class Scheduler extends cordis.Service {
       enabled: input.enabled === false ? 0 : 1,
       lastRunAt: null, lastSessionId: '', createdAt: nowMs, updatedAt: nowMs,
     }).run();
-
     const created = this.getJob(jobId);
     if (created === undefined) throw new Error('新建定时任务落库后回读失败');
     return created;
@@ -240,7 +213,7 @@ export class Scheduler extends cordis.Service {
   /** 局部更新指定定时任务的名称、间隔、指令、工作区、机器人、模型或启停状态。 */
   updateJob(input: SchedulerUpdateInput): ScheduledJob {
     const cleanId = input.id.trim();
-    const existing = this.db.select().from(scheduledJobsTable).where(drizzle.eq(scheduledJobsTable.id, cleanId)).get();
+    const existing = this.findJobRow(cleanId);
     if (existing === undefined) throw new Error(`定时任务不存在：${cleanId}`);
 
     let nextName = existing.name;
@@ -259,14 +232,12 @@ export class Scheduler extends cordis.Service {
     let nextWorkspaceId = existing.workspaceId;
     if (input.workspaceId !== undefined) nextWorkspaceId = resolveStoredWorkspaceId(input.workspaceId, nextBotId);
     const nextModel = input.model !== undefined ? input.model.trim() : existing.model;
-    let nextEnabled = existing.enabled;
-    if (input.enabled !== undefined) nextEnabled = input.enabled ? 1 : 0;
+    const nextEnabled = input.enabled !== undefined ? Number(Boolean(input.enabled)) : existing.enabled;
 
     this.db.update(scheduledJobsTable).set({
       name: nextName, intervalMinutes: nextInterval, prompt: nextPrompt,
       workspaceId: nextWorkspaceId, botId: nextBotId, model: nextModel, enabled: nextEnabled, updatedAt: Date.now(),
     }).where(drizzle.eq(scheduledJobsTable.id, existing.id)).run();
-
     const updated = this.getJob(existing.id);
     if (updated === undefined) throw new Error('更新定时任务后回读失败');
     return updated;
@@ -275,22 +246,17 @@ export class Scheduler extends cordis.Service {
   /** 物理删除指定的定时扫描任务规则。 */
   deleteJob(id: string): SchedulerDeleteResult {
     const cleanId = id.trim();
-    const existing = this.db.select().from(scheduledJobsTable).where(drizzle.eq(scheduledJobsTable.id, cleanId)).get();
+    const existing = this.findJobRow(cleanId);
     if (existing === undefined) throw new Error(`定时任务不存在：${cleanId}`);
     this.db.delete(scheduledJobsTable).where(drizzle.eq(scheduledJobsTable.id, existing.id)).run();
     return { deleted: true, id: existing.id };
   }
 
   /** 手动立即触发指定定时任务，委托 E1_Scheduler 执行。 */
-  triggerJobNow(jobId: string, nowMs?: number) {
-    return triggerJobNow({ scheduler: this, jobId, nowMs });
-  }
+  triggerJobNow(jobId: string, nowMs?: number) { return triggerJobNow({ scheduler: this, jobId, nowMs }); }
 
   /** 执行一次到期扫描并触发全部到点定时任务，委托 E1_Scheduler 执行。 */
-  scanDueJobs(nowMs?: number) {
-    return scanDueJobs({ scheduler: this, nowMs });
-  }
-
+  scanDueJobs(nowMs?: number) { return scanDueJobs({ scheduler: this, nowMs }); }
 
   /** 持久化本次触发时间和会话号，供下一次扫描防重入。 */
   recordRun({ jobId, sessionId, triggerAt }: { jobId: string; sessionId: string; triggerAt: number }): void {
@@ -315,18 +281,15 @@ export class Scheduler extends cordis.Service {
       for (let idx = MAX_VISIBLE_RUNS_PER_JOB; idx < rows.length; idx += 1) {
         const row = rows[idx];
         const sid = typeof row?.id === 'string' ? row.id.trim() : '';
-        if (sid.length === 0) continue;
         const rawExt = typeof row?.ext_json === 'string' ? row.ext_json : '';
-        if (rawExt.includes('"archived":true')) continue;
+        if (sid.length === 0 || rawExt.includes('"archived":true')) continue;
         void this.bus.CallFn({
           from: 'scheduler', plugin: 'sessions', fn: 'setArchived',
           args: [{ sessionId: sid, archived: true }],
           reason: `定时任务 ${jobId} 超过最近 ${String(MAX_VISIBLE_RUNS_PER_JOB)} 条，自动归档旧会话 ${sid}`,
         }).catch(() => undefined);
       }
-    } catch {
-      // 忽略查询或停机期清理异常，避免影响主调度流程。
-    }
+    } catch { /* 忽略查询或停机期清理异常 */ }
   }
 
   /** 按创建时间和编号返回已启用任务。 */
@@ -338,110 +301,87 @@ export class Scheduler extends cordis.Service {
 
   /** 向 tools 骨架服务登记 scheduler_list / scheduler_create / scheduler_toggle 三个定时任务 AI 工具。 */
   private registerTools(): void {
-    // 1. 登记定时扫描任务查询工具（scheduler_list）
-    this.bus.CallFn({
-      from: 'scheduler', plugin: 'tools', fn: 'register',
-      args: [{
-        name: 'scheduler_list', owner: 'scheduler',
-        description: '列出当前全部后台定时扫描任务规则与最近一次执行状态，支持按启停状态或工作区筛选。',
-        parameters: {
-          type: 'object',
-          properties: {
-            enabled: { type: 'boolean', description: '可选：true 仅看已启用规则 / false 仅看已暂停规则' },
-            workspaceId: { type: 'string', description: '可选：按归属工作区编号筛选定时任务' },
-          },
-          required: [],
-        },
-        sessionKinds: [...SCHEDULER_TOOL_SESSION_KINDS],
-        run: (toolInput) => JSON.stringify(this.listJobs({
-          enabled: typeof toolInput.args.enabled === 'boolean' ? toolInput.args.enabled : undefined,
-          workspaceId: recordUtils.readOptionalText({ record: toolInput.args, key: 'workspaceId' }),
-        })),
-      }],
-      reason: '初始化：登记 scheduler_list 工具供 AI 查看后台定时扫描任务',
-    });
+    const { objSchema, pStr, pBool, pNum, readOptionalText } = recordUtils;
+    const optStr = (record: Record<string, unknown>, key: string, allowEmpty = false): string | undefined => (
+      readOptionalText({ record, key, allowEmpty })
+    );
+    const addTool = (spec: Omit<ToolSpec, 'owner' | 'sessionKinds'>, reason: string): void => {
+      this.bus.CallFn({
+        from: 'scheduler', plugin: 'tools', fn: 'register',
+        args: [{ ...spec, owner: 'scheduler', sessionKinds: [...SCHEDULER_TOOL_SESSION_KINDS] }], reason,
+      });
+    };
 
+    addTool({
+      name: 'scheduler_list',
+      description: '列出当前全部后台定时扫描任务规则与最近一次执行状态，支持按启停状态或工作区筛选。',
+      parameters: objSchema({
+        enabled: pBool('可选：true 仅看已启用规则 / false 仅看已暂停规则'),
+        workspaceId: pStr('可选：按归属工作区编号筛选定时任务'),
+      }),
+      run: (toolInput) => JSON.stringify(this.listJobs({
+        enabled: typeof toolInput.args.enabled === 'boolean' ? toolInput.args.enabled : undefined,
+        workspaceId: optStr(toolInput.args, 'workspaceId'),
+      })),
+    }, '初始化：登记 scheduler_list 工具供 AI 查看后台定时扫描任务');
 
-    // 2. 登记定时扫描任务创建工具（scheduler_create）
-    this.bus.CallFn({
-      from: 'scheduler', plugin: 'tools', fn: 'register',
-      args: [{
-        name: 'scheduler_create', owner: 'scheduler',
-        description: '创建一条后台定时扫描任务（自动记入当前会话 ID 为来源溯源，缺省继承当前会话工作区）。',
-        parameters: {
-          type: 'object',
-          properties: {
-            name: { type: 'string', description: '必填：定时任务名称' },
-            intervalMinutes: { type: 'integer', description: '必填：执行间隔分钟数（整数，最小 1）' },
-            prompt: { type: 'string', description: '必填：每次到点发给后台 work 会话执行的指令与约束' },
-            workspaceId: { type: 'string', description: '可选：归属工作区编号（省略则继承当前会话工作区）' },
-            botId: { type: 'string', description: '可选：归属机器人 ID（省略则走默认机器人）' },
-            model: { type: 'string', description: '可选：覆盖模型标识（省略则走机器人或全局默认模型）' },
-            enabled: { type: 'boolean', description: '可选：初始启用状态（默认 true）' },
-          },
-          required: ['name', 'intervalMinutes', 'prompt'],
-        },
-        requiredParams: ['name', 'intervalMinutes', 'prompt'],
-        sessionKinds: [...SCHEDULER_TOOL_SESSION_KINDS],
-        run: (toolInput) => {
-          const name = recordUtils.readOptionalText({ record: toolInput.args, key: 'name', allowEmpty: true });
-          const prompt = recordUtils.readOptionalText({ record: toolInput.args, key: 'prompt', allowEmpty: true });
-          if (name === undefined || prompt === undefined) throw new Error('参数 name 与 prompt 必须为字符串');
-          const rawInterval = toolInput.args.intervalMinutes;
-          if (typeof rawInterval !== 'number' || !Number.isInteger(rawInterval)) {
-            throw new Error('参数 intervalMinutes 必须为整数');
-          }
-          const explicitWs = recordUtils.readOptionalText({ record: toolInput.args, key: 'workspaceId' });
-          const workspaceId = explicitWs ?? (toolInput.session.getWorkspaceId() || DEFAULT_WORKSPACE_ID);
-          const job = this.createJob({
-            name, intervalMinutes: rawInterval, prompt, workspaceId,
-            botId: recordUtils.readOptionalText({ record: toolInput.args, key: 'botId' }),
-            model: recordUtils.readOptionalText({ record: toolInput.args, key: 'model' }),
-            createdFromSessionId: toolInput.session.row.id,
-            enabled: typeof toolInput.args.enabled === 'boolean' ? toolInput.args.enabled : undefined,
-          });
-          return JSON.stringify({ ok: true, job });
-        },
-      }],
-      reason: '初始化：登记 scheduler_create 工具供 AI 新建后台定时扫描任务',
-    });
+    addTool({
+      name: 'scheduler_create',
+      description: '创建一条后台定时扫描任务（自动记入当前会话 ID 为来源溯源，缺省继承当前会话工作区）。',
+      requiredParams: ['name', 'intervalMinutes', 'prompt'],
+      parameters: objSchema({
+        name: pStr('必填：定时任务名称'), intervalMinutes: pNum('必填：执行间隔分钟数（整数，最小 1）', true),
+        prompt: pStr('必填：每次到点发给后台 work 会话执行的指令与约束'),
+        workspaceId: pStr('可选：归属工作区编号（省略则继承当前会话工作区）'),
+        botId: pStr('可选：归属机器人 ID（省略则走默认机器人）'),
+        model: pStr('可选：覆盖模型标识（省略则走机器人或全局默认模型）'),
+        enabled: pBool('可选：初始启用状态（默认 true）'),
+      }, ['name', 'intervalMinutes', 'prompt']),
+      run: (toolInput) => {
+        const a = toolInput.args;
+        const [name, prompt] = [optStr(a, 'name', true), optStr(a, 'prompt', true)];
+        if (name === undefined || prompt === undefined) throw new Error('参数 name 与 prompt 必须为字符串');
+        if (typeof a.intervalMinutes !== 'number' || !Number.isInteger(a.intervalMinutes)) {
+          throw new Error('参数 intervalMinutes 必须为整数');
+        }
+        const workspaceId = optStr(a, 'workspaceId') ?? (toolInput.session.getWorkspaceId() || DEFAULT_WORKSPACE_ID);
+        let enabled: boolean | undefined;
+        if (typeof a.enabled === 'boolean') enabled = a.enabled;
+        const job = this.createJob({
+          name, intervalMinutes: a.intervalMinutes, prompt, workspaceId,
+          botId: optStr(a, 'botId'), model: optStr(a, 'model'),
+          createdFromSessionId: toolInput.session.row.id, enabled,
+        });
+        return JSON.stringify({ ok: true, job });
+      },
+    }, '初始化：登记 scheduler_create 工具供 AI 新建后台定时扫描任务');
 
-
-    // 3. 登记定时扫描任务启停与删除工具（scheduler_toggle）
-    this.bus.CallFn({
-      from: 'scheduler', plugin: 'tools', fn: 'register',
-      args: [{
-        name: 'scheduler_toggle', owner: 'scheduler',
-        description: '启停切换或删除指定后台定时扫描任务（delete=true 执行删除，否则按 enabled 启停或自动翻转）。',
-        parameters: {
-          type: 'object',
-          properties: {
-            id: { type: 'string', description: '必填：目标定时任务 20 位编号' },
-            enabled: { type: 'boolean', description: '可选：true 启用 / false 暂停（省略时翻转当前状态）' },
-            delete: { type: 'boolean', description: '可选：设为 true 时删除该定时任务' },
-          },
-          required: ['id'],
-        },
-        requiredParams: ['id'],
-        sessionKinds: [...SCHEDULER_TOOL_SESSION_KINDS],
-        run: (toolInput) => {
-          const id = recordUtils.readOptionalText({ record: toolInput.args, key: 'id', allowEmpty: true });
-          if (id === undefined || id.trim().length === 0) throw new Error('参数 id 必须为非空字符串');
-          if (toolInput.args.delete === true) {
-            const deleted = this.deleteJob(id);
-            return JSON.stringify({ ok: true, deleted: deleted.deleted, id: deleted.id });
-          }
-          let nextEnabled: boolean | undefined;
-          if (typeof toolInput.args.enabled === 'boolean') nextEnabled = toolInput.args.enabled;
-          if (nextEnabled === undefined) {
-            const existing = this.getJob(id);
-            if (existing === undefined) throw new Error(`定时任务不存在：${id.trim()}`);
-            nextEnabled = !existing.enabled;
-          }
-          return JSON.stringify({ ok: true, job: this.updateJob({ id, enabled: nextEnabled }) });
-        },
-      }],
-      reason: '初始化：登记 scheduler_toggle 工具供 AI 启停或删除后台定时扫描任务',
-    });
+    addTool({
+      name: 'scheduler_toggle',
+      description: '启停切换或删除指定后台定时扫描任务（delete=true 执行删除，否则按 enabled 启停或自动翻转）。',
+      requiredParams: ['id'],
+      parameters: objSchema({
+        id: pStr('必填：目标定时任务 20 位编号'),
+        enabled: pBool('可选：true 启用 / false 暂停（省略时翻转当前状态）'),
+        delete: pBool('可选：设为 true 时删除该定时任务'),
+      }, ['id']),
+      run: (toolInput) => {
+        const a = toolInput.args;
+        const id = optStr(a, 'id', true);
+        if (!id?.trim()) throw new Error('参数 id 必须为非空字符串');
+        if (a.delete === true) {
+          const deleted = this.deleteJob(id);
+          return JSON.stringify({ ok: true, deleted: deleted.deleted, id: deleted.id });
+        }
+        let nextEnabled: boolean | undefined;
+        if (typeof a.enabled === 'boolean') nextEnabled = a.enabled;
+        if (nextEnabled === undefined) {
+          const existing = this.getJob(id);
+          if (existing === undefined) throw new Error(`定时任务不存在：${id.trim()}`);
+          nextEnabled = !existing.enabled;
+        }
+        return JSON.stringify({ ok: true, job: this.updateJob({ id, enabled: nextEnabled }) });
+      },
+    }, '初始化：登记 scheduler_toggle 工具供 AI 启停或删除后台定时扫描任务');
   }
 }

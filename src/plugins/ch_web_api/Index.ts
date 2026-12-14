@@ -28,19 +28,16 @@ import * as workspaceRoutes from './WorkspaceRoutes.ts';
 
 // ======================================= 1. 监听常量与前端偏好 Drizzle 表定义 =======================================
 
-/** 默认绑定本机回环主机地址（安全默认值，避免误暴露公网）。 */
 const DEFAULT_HTTP_HOST = '127.0.0.1';
-/** 默认独立开发与桌面壳后端监听端口。 */
 const DEFAULT_HTTP_PORT = 30086;
-/** Fastify 单次请求体大小上限（150 MiB，用于承载 100 MiB Base64 附件上传）。 */
 const MAX_HTTP_BODY_BYTES = 150 * 1024 * 1024;
 
 /** `web_preferences` 表 Drizzle 唯一 Schema 源。 */
 export const webPreferencesTable = sqliteTable('web_preferences', {
-  prefKey: text('pref_key').primaryKey(),                             /** 前端偏好配置唯一键名（如 default） */
-  valueJson: text('value_json').notNull(),                            /** 序列化后的偏好配置 JSON 内容 */
-  extJson: text('ext_json').notNull().default('{}'),                  /** 预留扩展字段 JSON */
-  updatedAt: integer('updated_at').notNull(),                         /** 最近保存毫秒时间戳 */
+  prefKey: text('pref_key').primaryKey(),               /** 前端偏好配置唯一键名（如 default） */
+  valueJson: text('value_json').notNull(),              /** 序列化后的偏好配置 JSON 内容 */
+  extJson: text('ext_json').notNull().default('{}'),    /** 预留扩展字段 JSON */
+  updatedAt: integer('updated_at').notNull(),           /** 最近保存毫秒时间戳 */
 });
 
 
@@ -48,13 +45,10 @@ export const webPreferencesTable = sqliteTable('web_preferences', {
 
 /** Cordis HTTP 渠道服务（遵循 ch_ 前缀规范）。 */
 export class WebApiChannel extends cordis.Service {
-  /** 依赖骨架、存储、决策与机器人服务。 */
   static inject = ['resources', 'tools', 'sessions', 'sessionStore', 'store', 'bots', 'decision'];
 
-  /** 插件自声明能力清单：暴露绑定主机、端口、基址与启动监听方法。 */
   static manifest: ModuleManifest = {
-    name: 'ch_web_api',
-    serviceKey: 'webApi',
+    name: 'ch_web_api', serviceKey: 'webApi',
     summary: '提供纯粹 HTTP+JSON 对话后端并托管 dist/web/ 前端界面',
     inject: ['resources', 'tools', 'sessions', 'sessionStore', 'store', 'bots', 'decision'],
     emits: [],
@@ -71,53 +65,37 @@ export class WebApiChannel extends cordis.Service {
     ],
   };
 
-  /** 强类型总线显式门面实例。 */
   private readonly bus: Bus;
-
-  /** HTTP 服务监听主机地址。 */
   readonly host: string;
-
-  /** HTTP 服务实际监听端口号。 */
   port: number;
-
-  /** HTTP 服务完整监听基址。 */
   baseUrl: string;
-
-  /** 底层 Fastify 5 HTTP 服务实例。 */
   private readonly app: fastify.FastifyInstance;
 
   /** 构造 HTTP 渠道插件：按 Drizzle 单源注册偏好表、装配 Fastify 路由并绑定卸载清理。 */
   constructor(
     ctx: cordis.Context,
     config: {
-      readonly bus: Bus;                                              /** 强类型总线门面 */
-      readonly host?: string;                                         /** 可选监听主机 */
-      readonly port?: number;                                         /** 可选监听端口 */
+      readonly bus: Bus;          /** 强类型总线门面 */
+      readonly host?: string;     /** 可选监听主机 */
+      readonly port?: number;     /** 可选监听端口 */
     },
   ) {
-    // 1. 解析监听主机/端口与静态构建产物目录，并登记 web_preferences 数据表
     super(ctx, 'webApi');
     this.bus = config.bus;
-    const rawHost = config.host?.trim() ?? '';
-    this.host = rawHost.length > 0 ? rawHost : DEFAULT_HTTP_HOST;
+    this.host = config.host?.trim() || DEFAULT_HTTP_HOST;
     let resolvedPort = DEFAULT_HTTP_PORT;
-    if (config.port !== undefined && Number.isInteger(config.port) && config.port >= 0) {
-      resolvedPort = config.port;
-    }
+    if (config.port !== undefined && Number.isInteger(config.port) && config.port >= 0) resolvedPort = config.port;
     this.port = resolvedPort;
     this.baseUrl = `http://${this.host}:${String(this.port)}`;
 
     const webDistDir = staticServe.findStaticDirByName('web');
     const mobileWebDistDir = staticServe.findStaticDirByName('web-mobile');
     const appVersion = configParser.readPackageVersion();
-
     this.bus.CallFn({
       from: 'ch_web_api', plugin: 'store', fn: 'registerDrizzleTable',
       args: [{ plugin: 'ch_web_api', table: webPreferencesTable }], reason: '初始化：按 Drizzle Schema 单源注册前端引导与界面偏好持久化表',
     });
 
-
-    // 2. 创建 Fastify 实例并依次装配日志钩子、静态托管与 7 组业务路由模块
     this.app = fastify.fastify({ logger: false, bodyLimit: MAX_HTTP_BODY_BYTES });
     httpCore.挂载请求日志钩子({ app: this.app, bus: this.bus });
     staticServe.挂载前端静态路由({ app: this.app, webDistDir, mobileWebDistDir });
@@ -131,20 +109,19 @@ export class WebApiChannel extends cordis.Service {
     });
     const disposeExternalGuard = workspaceAgentReply.mountExternalReplyGuard(this.bus);
     this.ctx.effect(() => () => { disposeExternalGuard(); });
-    workspaceRoutes.registerWorkspaceAndBoardRoutes({ app: this.app, bus: this.bus });
-    sessionRoutes.registerSessionRoutes({ app: this.app, bus: this.bus });
-    featureRoutes.registerFeatureRoutes({ app: this.app, bus: this.bus });
-    const relayHandle = relayRoutes.registerRelayRoutes({ app: this.app, bus: this.bus });
+
+    const routeDeps = { app: this.app, bus: this.bus };
+    workspaceRoutes.registerWorkspaceAndBoardRoutes(routeDeps);
+    sessionRoutes.registerSessionRoutes(routeDeps);
+    featureRoutes.registerFeatureRoutes(routeDeps);
+    const relayHandle = relayRoutes.registerRelayRoutes(routeDeps);
     const groupHandle = groupAndAttachmentRoutes.registerGroupAndAttachmentRoutes({
-      app: this.app, bus: this.bus, notifyRelayWaiters: relayHandle.notifyWaiters,
+      ...routeDeps, notifyRelayWaiters: relayHandle.notifyWaiters,
     });
     relayHandle.setGroupReplyHandler(groupHandle.handleRelayGroupReply);
-    vgrRoutes.registerVgrRoutes({ app: this.app, bus: this.bus });
-    shareRoutes.registerShareRoutes({ app: this.app, bus: this.bus });
-    modelTreeRoutes.registerModelTreeRoutes({ app: this.app, bus: this.bus });
-
-
-    // 3. 登记 Cordis 卸载钩子，停机时先关闭 SSE 长连接再优雅释放 HTTP 监听端口
+    vgrRoutes.registerVgrRoutes(routeDeps);
+    shareRoutes.registerShareRoutes(routeDeps);
+    modelTreeRoutes.registerModelTreeRoutes(routeDeps);
     this.ctx.effect(() => async () => { await this.app.close(); });
   }
 
@@ -159,7 +136,5 @@ export class WebApiChannel extends cordis.Service {
   }
 
   /** 暴露底层 Fastify 实例（仅用于离线自检无端口 inject 测试）。 */
-  getFastifyForTest(): fastify.FastifyInstance {
-    return this.app;
-  }
+  getFastifyForTest(): fastify.FastifyInstance { return this.app; }
 }

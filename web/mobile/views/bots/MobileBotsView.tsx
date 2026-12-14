@@ -7,11 +7,10 @@
  */
 import * as I from '@ant-design/icons';
 import { Alert, App as AntdApp, Input, Tag } from 'antd';
-import { useCallback, useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from 'react';
 import { Virtuoso, type Components, type VirtuosoHandle } from 'react-virtuoso';
 import {
-  buildQuotedMessagePrefix, buildReplyJumpMaps, extractQuotePreview, ReplyOriginQuoteLine, ReplyQuoteBar,
-  splitUserQuoteHeader,
+  buildQuotedMessagePrefix, ReplyOriginQuoteLine, ReplyQuoteBar, splitUserQuoteHeader, useReplyJump,
 } from '../../../plugins/bots-chat/ReplyQuoteHelper.tsx';
 import { AssistantTurnCard, RunningStatusTurnCard, UserTurnCard } from '../../../shared/ChatTurnCards.tsx';
 import { useBotStore } from '../../../stores/BotStore.ts';
@@ -29,8 +28,6 @@ import { MobileBotAdminDrawer } from './MobileBotAdminDrawer.tsx';
 
 // ======================================= 常量配置、选择器行与单条流气泡子组件 =======================================
 
-/** 原消息/回复跳转定位闪烁高亮时长、欢迎区示例指令与虚拟列表头尾占位。 */
-const JUMP_HIGHLIGHT_MS = 1_800;
 const SAMPLE_PROMPTS: readonly string[] = [
   '帮我用思维导图梳理当前工作区目标与关键步骤', '总结我目前未完成的工作清单优先级',
 ];
@@ -150,12 +147,7 @@ export function MobileBotsView(): JSX.Element {
   const [drawer, setDrawer] = useState<'none' | 'bot' | 'model' | 'admin'>('none');
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [actionTarget, setActionTarget] = useState<MsgActionTarget | null>(null);
-  const [jumpHl, setJumpHl] = useState({ entryId: '', tick: 0 });
-
   const virtuosoRef = useRef<VirtuosoHandle | null>(null); const pendingBottomRef = useRef(false);
-  const jumpTimerRef = useRef<number | undefined>(undefined); const jumpRafRef = useRef<number | undefined>(undefined);
-  const replyCursorRef = useRef<Map<string, number>>(new Map());
-  const quoteHintRef = useRef<Map<string, string>>(new Map());
 
   const { bots, models, selectedBotId, selectedModelByBot, selectBotModel } = useBotStore();
   const {
@@ -172,10 +164,12 @@ export function MobileBotsView(): JSX.Element {
   if (typeof savedModel === 'string' && savedModel.trim()) activeModel = savedModel.trim();
   const runningCount = Object.keys(runningTurns).length; const virtuosoKey = activeBotId || selectedBotId;
 
-  const replyJumpMaps = useMemo(
-    () => buildReplyJumpMaps({ entries: timelineEntries, quoteOriginHintByPreview: quoteHintRef.current }),
-    [timelineEntries],
-  );
+  const replyJump = useReplyJump({
+    entries: timelineEntries, resetKey: virtuosoKey,
+    scrollToIndex: (index) => virtuosoRef.current?.scrollToIndex({ index, align: 'center', behavior: 'smooth' }),
+  });
+  const replyJumpMaps = replyJump.maps;
+  const jumpHl = replyJump.highlight;
   const modelOpts = useMemo(
     () => buildModelSelectOptions({ models, preferredModel: activeModel, defaultModel: defaultBotModel }),
     [models, activeModel, defaultBotModel],
@@ -184,17 +178,8 @@ export function MobileBotsView(): JSX.Element {
   let filteredModels = modelOpts;
   if (cleanKw) filteredModels = modelOpts.filter((o) => o.label.toLowerCase().includes(cleanKw));
 
-  const clearTimers = useCallback((): void => {
-    if (jumpTimerRef.current !== undefined) window.clearTimeout(jumpTimerRef.current);
-    if (jumpRafRef.current !== undefined) window.cancelAnimationFrame(jumpRafRef.current);
-    jumpTimerRef.current = undefined; jumpRafRef.current = undefined;
-  }, []);
   useEffect(() => { if (drawer !== 'model') setModelKw(''); }, [drawer]);
-  useEffect(() => () => clearTimers(), [clearTimers]);
-  useEffect(() => {
-    replyCursorRef.current.clear(); quoteHintRef.current.clear();
-    setQuotedMsg(null); setActionTarget(null); clearTimers(); setJumpHl({ entryId: '', tick: 0 });
-  }, [virtuosoKey, clearTimers]);
+  useEffect(() => { setQuotedMsg(null); setActionTarget(null); }, [virtuosoKey]);
   useEffect(() => {
     if (!pendingBottomRef.current || timelineEntries.length === 0) return undefined;
     pendingBottomRef.current = false;
@@ -204,32 +189,8 @@ export function MobileBotsView(): JSX.Element {
     return () => window.cancelAnimationFrame(id);
   }, [timelineEntries]);
 
-
-  // 3. 定义引用双向跳转、消息发送、轨迹直跳与长按快捷操作表选项
-  const jumpToEntry = useCallback((targetId: string): void => {
-    const idx = replyJumpMaps.indexByEntryId.get(targetId); if (idx === undefined || idx < 0) return;
-    virtuosoRef.current?.scrollToIndex({ index: idx, align: 'center', behavior: 'smooth' }); clearTimers();
-    setJumpHl((prev) => {
-      if (prev.entryId !== targetId) return { entryId: targetId, tick: prev.tick + 1 };
-      jumpRafRef.current = window.requestAnimationFrame(() => {
-        jumpRafRef.current = undefined; setJumpHl((cur) => ({ entryId: targetId, tick: cur.tick + 1 }));
-      });
-      return { entryId: '', tick: prev.tick };
-    });
-    jumpTimerRef.current = window.setTimeout(() => {
-      jumpTimerRef.current = undefined; setJumpHl({ entryId: '', tick: 0 });
-    }, JUMP_HIGHLIGHT_MS);
-  }, [replyJumpMaps, clearTimers]);
-
-  const onJumpOrigin = useCallback((id: string): void => {
-    const originId = replyJumpMaps.originIdByReplyId.get(id); if (originId !== undefined) jumpToEntry(originId);
-  }, [replyJumpMaps, jumpToEntry]);
-  const onJumpReply = useCallback((id: string): void => {
-    const ids = replyJumpMaps.replyIdsByTargetId.get(id); if (!ids?.length) return;
-    const prev = replyCursorRef.current.get(id);
-    const next = prev !== undefined ? (prev + 1) % ids.length : 0;
-    replyCursorRef.current.set(id, next); if (ids[next] !== undefined) jumpToEntry(ids[next]);
-  }, [replyJumpMaps, jumpToEntry]);
+  const onJumpOrigin = replyJump.jumpToOrigin;
+  const onJumpReply = replyJump.jumpToReply;
 
   const handleSubmit = async (overrideText?: string): Promise<void> => {
     if (overrideText === undefined && composerAtt.uploadingCount > 0) return;
@@ -258,7 +219,7 @@ export function MobileBotsView(): JSX.Element {
     const t = actionTarget;
     if (t.quoteBody.trim()) {
       actionItems.push(mkAction('quote', '引用回复', <I.RollbackOutlined />, () => {
-        const prev = extractQuotePreview({ rawText: t.quoteBody }); if (prev) quoteHintRef.current.set(prev, t.entryId);
+        replyJump.recordQuoteHint(t.quoteBody, t.entryId);
         setQuotedMsg({ id: t.entryId, senderLabel: t.senderLabel, preview: t.quoteBody }); setActionTarget(null);
       }));
     }

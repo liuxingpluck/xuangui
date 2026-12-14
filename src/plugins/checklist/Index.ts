@@ -13,20 +13,10 @@ import type { BunSQLiteDatabase } from 'drizzle-orm/bun-sqlite';
 import * as sqliteCore from 'drizzle-orm/sqlite-core';
 import type * as busService from '../../Bus.ts';
 import type {
-  ChecklistAddBlockInput,
-  ChecklistBlock,
-  ChecklistBlockResult,
-  ChecklistCreateInput,
-  ChecklistDeleteBlockInput,
-  ChecklistDeleteBlockResult,
-  ChecklistDeleteResult,
-  ChecklistItem,
-  ChecklistListQuery,
-  ChecklistListResult,
-  ChecklistMeta,
-  ChecklistUpdateBlockInput,
-  ChecklistUpdateInput,
-  ModuleManifest,
+  ChecklistAddBlockInput, ChecklistBlock, ChecklistBlockResult, ChecklistCreateInput,
+  ChecklistDeleteBlockInput, ChecklistDeleteBlockResult, ChecklistDeleteResult, ChecklistItem,
+  ChecklistListQuery, ChecklistListResult, ChecklistMeta, ChecklistUpdateBlockInput,
+  ChecklistUpdateInput, ModuleManifest, ToolSpec,
 } from '../../types/Types.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 
@@ -68,12 +58,11 @@ export const checklistBlocksTable = sqliteCore.sqliteTable('checklist_blocks', {
   extJson: sqliteCore.text('ext_json').notNull().default('{}'),
 });
 
-/** 工作清单主任务表查询索引 DDL。 */
+/** 工作清单主任务表与记录块表索引 DDL。 */
 const ITEMS_INDEXES = [
   'CREATE INDEX IF NOT EXISTS idx_checklist_items_done_updated ON checklist_items (done, updated_at DESC);',
   'CREATE INDEX IF NOT EXISTS idx_checklist_items_parent ON checklist_items (parent_id);',
 ] as const;
-/** 工作清单记录块按所属任务与创建时间升序检索索引 DDL。 */
 const BLOCKS_INDEXES = [
   'CREATE INDEX IF NOT EXISTS idx_checklist_blocks_item_created ON checklist_blocks (item_id, created_at ASC);',
 ] as const;
@@ -104,11 +93,7 @@ function normalizeTags(rawTags: unknown): string[] {
 /** 安全反序列化 tags_json 列文本为标签数组。 */
 function parseTagsJson(rawTagsJson: string): string[] {
   if (rawTagsJson.trim().length === 0) return [];
-  try {
-    return normalizeTags(JSON.parse(rawTagsJson));
-  } catch {
-    return [];
-  }
+  try { return normalizeTags(JSON.parse(rawTagsJson)); } catch { return []; }
 }
 
 /** 将 checklist_blocks 表行转换为对外 ChecklistBlock 对象。 */
@@ -129,14 +114,10 @@ function rowToItem(row: typeof checklistItemsTable.$inferSelect, blocks: readonl
 }
 
 /** 生成极简记录块唯一编号（blk_<10hex>）。 */
-function generateBlockId(): string {
-  return `blk_${crypto.randomBytes(5).toString('hex')}`;
-}
+function generateBlockId(): string { return `blk_${crypto.randomBytes(5).toString('hex')}`; }
 
-/** 规整记录块类型、作者角色与整数排序权重。 */
-function resolveBlockType(rawType?: string): string {
-  return typeof rawType === 'string' && rawType.trim().length > 0 ? rawType.trim() : 'markdown';
-}
+/** 规整记录块类型（空值回退 markdown）。 */
+function resolveBlockType(rawType?: string): string { return rawType?.trim() || 'markdown'; }
 
 /** 规整记录块作者角色（仅认 ai / human，其余回退 human）。 */
 function resolveAuthorRole(rawRole?: string): string {
@@ -147,6 +128,26 @@ function resolveAuthorRole(rawRole?: string): string {
 /** 规整排序权重数值（非法或未传回退 0，有限数字取整）。 */
 function resolveSortOrder(rawOrder?: number): number {
   return typeof rawOrder === 'number' && Number.isFinite(rawOrder) ? Math.trunc(rawOrder) : 0;
+}
+
+/** 从工具入参读取可选有限数值排序权重。 */
+function readOptionalNumber(raw: unknown): number | undefined {
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
+}
+
+/** 构造待插入的 checklist_blocks 新行记录。 */
+function buildBlockInsertRow(
+  itemId: string,
+  src: Pick<ChecklistAddBlockInput, 'type' | 'title' | 'author' | 'authorRole' | 'content'>,
+  nowMs: number,
+) {
+  return {
+    id: generateBlockId(), itemId, type: resolveBlockType(src.type),
+    title: typeof src.title === 'string' ? src.title.trim() : '',
+    author: typeof src.author === 'string' ? src.author.trim() : '',
+    authorRole: resolveAuthorRole(src.authorRole),
+    content: src.content, createdAt: nowMs, updatedAt: nowMs,
+  };
 }
 
 /** 从工具入参读取可选标签数组（非数组抛错）。 */
@@ -166,12 +167,9 @@ export class Checklist extends cordis.Service {
 
   /** 插件自声明能力清单：暴露全部任务与记录块增删改查及轻量元数据查询方法白名单。 */
   static manifest: ModuleManifest = {
-    name: 'checklist',
-    serviceKey: 'checklist',
+    name: 'checklist', serviceKey: 'checklist',
     summary: '提供极简工作清单任务、进展记录块持久化、单调递增修订号查询与 AI 清单工具',
-    inject: ['store', 'tools'],
-    emits: [],
-    listens: [],
+    inject: ['store', 'tools'], emits: [], listens: [],
     exports: [
       { name: 'getMeta', kind: 'method', description: '查询轻量任务总数、单调递增修订号与最近更新时间' },
       { name: 'listItems', kind: 'method', description: '按状态、标签与关键词筛选并列出完整任务列表' },
@@ -185,11 +183,8 @@ export class Checklist extends cordis.Service {
     ],
   };
 
-  /** 强类型总线门面引用。 */
   private readonly bus: busService.Bus;
-  /** 共享 Drizzle SQLite 数据库连接实例。 */
   private readonly db: BunSQLiteDatabase;
-  /** 进程内单调递增的变更修订号（供前端轻量轮询判断是否需要全量刷新）。 */
   private revision: number;
 
   /** 构造工作清单服务：按 Drizzle 单源登记两张数据表、初始化修订号并注册 4 个 AI 工具。 */
@@ -213,6 +208,16 @@ export class Checklist extends cordis.Service {
     this.registerTools();
   }
 
+  /** 按主键查询单条任务原始行。 */
+  private findItemRow(id: string): typeof checklistItemsTable.$inferSelect | undefined {
+    return this.db.select().from(checklistItemsTable).where(drizzle.eq(checklistItemsTable.id, id)).get();
+  }
+
+  /** 构造任务记录块主键与所属任务组合过滤条件。 */
+  private blockWhere(itemId: string, blockId: string): drizzle.SQL | undefined {
+    return drizzle.and(drizzle.eq(checklistBlocksTable.id, blockId), drizzle.eq(checklistBlocksTable.itemId, itemId));
+  }
+
   /** 查询工作清单轻量元数据快照（任务总数、当前修订号与最近更新时间）。 */
   getMeta(): ChecklistMeta {
     const row = this.db.select({
@@ -222,46 +227,33 @@ export class Checklist extends cordis.Service {
     const rawCount = row !== undefined ? Number(row.count) : 0;
     const rawUpdated = row !== undefined ? Number(row.maxUpdatedAt) : 0;
     return {
-      ok: true,
-      count: Number.isFinite(rawCount) ? rawCount : 0,
-      revision: this.revision,
-      updatedAt: Number.isFinite(rawUpdated) ? rawUpdated : 0,
+      ok: true, count: Number.isFinite(rawCount) ? rawCount : 0,
+      revision: this.revision, updatedAt: Number.isFinite(rawUpdated) ? rawUpdated : 0,
     };
   }
 
   /** 按状态、标签与关键词筛选并列出全部匹配工作清单任务（含关联记录块）。 */
   listItems(query?: ChecklistListQuery): ChecklistListResult {
-    // 1. 解析过滤条件，并从 checklist_items 拉取按完成态/排序/更新时间排列的候选行
-    let statusFilter = 'all';
-    if (typeof query?.status === 'string' && query.status.trim().length > 0) {
-      statusFilter = query.status.trim().toLowerCase();
-    }
-    const rawKeyword = typeof query?.q === 'string' ? query.q.trim().toLowerCase() : '';
+    const statusFilter = query?.status?.trim().toLowerCase() || 'all';
+    const rawKeyword = query?.q?.trim().toLowerCase() ?? '';
     let requiredTags: string[] = [];
     if (typeof query?.tag === 'string' && query.tag.trim().length > 0) {
       requiredTags = [...new Set(query.tag.split(',').map((p) => normalizeSingleTag(p).toLowerCase()).filter(Boolean))];
     }
 
     const itemRows = this.db.select().from(checklistItemsTable).orderBy(
-      drizzle.asc(checklistItemsTable.done),
-      drizzle.asc(checklistItemsTable.sortOrder),
-      drizzle.desc(checklistItemsTable.updatedAt),
-      drizzle.desc(checklistItemsTable.id),
+      drizzle.asc(checklistItemsTable.done), drizzle.asc(checklistItemsTable.sortOrder),
+      drizzle.desc(checklistItemsTable.updatedAt), drizzle.desc(checklistItemsTable.id),
     ).all();
-
     const candidateRows = itemRows.filter((row) => {
       const isDone = row.done === 1;
       if ((statusFilter === 'todo' && isDone) || (statusFilter === 'done' && !isDone)) return false;
-      if (requiredTags.length > 0) {
-        const lowerSet = new Set(parseTagsJson(row.tagsJson).map((t) => t.toLowerCase()));
-        if (!requiredTags.every((t) => lowerSet.has(t))) return false;
-      }
-      return true;
+      if (requiredTags.length === 0) return true;
+      const lowerSet = new Set(parseTagsJson(row.tagsJson).map((t) => t.toLowerCase()));
+      return requiredTags.every((t) => lowerSet.has(t));
     });
     if (candidateRows.length === 0) return { ok: true, count: 0, items: [] };
 
-
-    // 2. 分批批量加载候选任务的全部进展记录块，避免 N+1 查询
     const blocksByItemId = new Map<string, ChecklistBlock[]>();
     const candidateIds = candidateRows.map((r) => r.id);
     for (let offset = 0; offset < candidateIds.length; offset += SQL_IN_BATCH_SIZE) {
@@ -276,15 +268,10 @@ export class Checklist extends cordis.Service {
       }
     }
 
-
-    // 3. 拼装任务与记录块，并按可选关键词匹配标题、正文、标签或任意记录块
     const matched: ChecklistItem[] = [];
     for (const row of candidateRows) {
       const item = rowToItem(row, blocksByItemId.get(row.id) ?? []);
-      if (rawKeyword.length === 0) {
-        matched.push(item);
-        continue;
-      }
+      if (rawKeyword.length === 0) { matched.push(item); continue; }
       const hitSelf = item.title.toLowerCase().includes(rawKeyword)
         || item.content.toLowerCase().includes(rawKeyword)
         || item.tags.some((t) => t.toLowerCase().includes(rawKeyword));
@@ -302,7 +289,7 @@ export class Checklist extends cordis.Service {
   getItem(id: string): ChecklistItem | undefined {
     const cleanId = id.trim();
     if (cleanId.length === 0) return undefined;
-    const row = this.db.select().from(checklistItemsTable).where(drizzle.eq(checklistItemsTable.id, cleanId)).get();
+    const row = this.findItemRow(cleanId);
     if (row === undefined) return undefined;
     const blockRows = this.db.select().from(checklistBlocksTable)
       .where(drizzle.eq(checklistBlocksTable.itemId, row.id))
@@ -315,10 +302,8 @@ export class Checklist extends cordis.Service {
     const cleanTitle = input.title.trim();
     if (cleanTitle.length === 0) throw new Error('任务标题不能为空');
     const cleanParentId = typeof input.parentId === 'string' ? input.parentId.trim() : '';
-    if (cleanParentId.length > 0) {
-      const parent = this.db.select().from(checklistItemsTable)
-        .where(drizzle.eq(checklistItemsTable.id, cleanParentId)).get();
-      if (parent === undefined) throw new Error(`父任务不存在：${cleanParentId}`);
+    if (cleanParentId.length > 0 && this.findItemRow(cleanParentId) === undefined) {
+      throw new Error(`父任务不存在：${cleanParentId}`);
     }
 
     const nowMs = Date.now();
@@ -332,16 +317,9 @@ export class Checklist extends cordis.Service {
         createdAt: nowMs, updatedAt: nowMs,
       }).run();
       for (const seed of input.blocks ?? []) {
-        tx.insert(checklistBlocksTable).values({
-          id: generateBlockId(), itemId, type: resolveBlockType(seed.type),
-          title: typeof seed.title === 'string' ? seed.title.trim() : '',
-          author: typeof seed.author === 'string' ? seed.author.trim() : '',
-          authorRole: resolveAuthorRole(seed.authorRole),
-          content: seed.content, createdAt: nowMs, updatedAt: nowMs,
-        }).run();
+        tx.insert(checklistBlocksTable).values(buildBlockInsertRow(itemId, seed, nowMs)).run();
       }
     });
-
     const created = this.getItem(itemId);
     if (created === undefined) throw new Error('新建任务落库后回读失败');
     this.bumpRevision();
@@ -350,10 +328,8 @@ export class Checklist extends cordis.Service {
 
   /** 局部更新指定工作清单任务字段并递增修订号。 */
   updateItem(input: ChecklistUpdateInput): ChecklistItem {
-    // 1. 读取既有任务并校验新标题与新父任务合法性
     const cleanId = input.id.trim();
-    const existing = this.db.select().from(checklistItemsTable)
-      .where(drizzle.eq(checklistItemsTable.id, cleanId)).get();
+    const existing = this.findItemRow(cleanId);
     if (existing === undefined) throw new Error(`任务不存在：${cleanId}`);
 
     let nextTitle = existing.title;
@@ -365,27 +341,20 @@ export class Checklist extends cordis.Service {
     if (input.parentId !== undefined) {
       nextParentId = input.parentId.trim();
       if (nextParentId === existing.id) throw new Error('不能将任务设为自身的父任务');
+      if (nextParentId.length > 0 && this.findItemRow(nextParentId) === undefined) {
+        throw new Error(`父任务不存在：${nextParentId}`);
+      }
     }
-    if (input.parentId !== undefined && nextParentId.length > 0) {
-      const parent = this.db.select().from(checklistItemsTable)
-        .where(drizzle.eq(checklistItemsTable.id, nextParentId)).get();
-      if (parent === undefined) throw new Error(`父任务不存在：${nextParentId}`);
-    }
-    let nextDone = existing.done;
-    if (input.done !== undefined) nextDone = input.done ? 1 : 0;
+    const nextDone = input.done !== undefined ? Number(Boolean(input.done)) : existing.done;
+    let nextTags = existing.tagsJson;
+    if (input.tags !== undefined) nextTags = JSON.stringify(normalizeTags(input.tags));
+    let nextSort = existing.sortOrder;
+    if (input.sortOrder !== undefined) nextSort = resolveSortOrder(input.sortOrder);
 
-
-    // 2. 落库更新字段、回读完整任务并递增修订号
     this.db.update(checklistItemsTable).set({
-      title: nextTitle,
-      content: input.content ?? existing.content,
-      tagsJson: input.tags !== undefined ? JSON.stringify(normalizeTags(input.tags)) : existing.tagsJson,
-      done: nextDone,
-      parentId: nextParentId,
-      sortOrder: input.sortOrder !== undefined ? resolveSortOrder(input.sortOrder) : existing.sortOrder,
-      updatedAt: Date.now(),
+      title: nextTitle, content: input.content ?? existing.content, tagsJson: nextTags,
+      done: nextDone, parentId: nextParentId, sortOrder: nextSort, updatedAt: Date.now(),
     }).where(drizzle.eq(checklistItemsTable.id, existing.id)).run();
-
     const updated = this.getItem(existing.id);
     if (updated === undefined) throw new Error('更新任务后回读失败');
     this.bumpRevision();
@@ -411,46 +380,28 @@ export class Checklist extends cordis.Service {
   /** 向指定任务追加一条署名记录块、刷新主任务更新时间并递增修订号。 */
   addBlock(input: ChecklistAddBlockInput): ChecklistBlockResult {
     const cleanItemId = input.itemId.trim();
-    const target = this.db.select().from(checklistItemsTable)
-      .where(drizzle.eq(checklistItemsTable.id, cleanItemId)).get();
+    const target = this.findItemRow(cleanItemId);
     if (target === undefined) throw new Error(`任务不存在：${cleanItemId}`);
     if (input.content.trim().length === 0) throw new Error('记录块内容不能为空');
 
     const nowMs = Date.now();
-    const blockRec = {
-      id: generateBlockId(), itemId: target.id, type: resolveBlockType(input.type),
-      title: typeof input.title === 'string' ? input.title.trim() : '',
-      author: typeof input.author === 'string' ? input.author.trim() : '',
-      authorRole: resolveAuthorRole(input.authorRole),
-      content: input.content, createdAt: nowMs, updatedAt: nowMs,
-    };
+    const blockRec = buildBlockInsertRow(target.id, input, nowMs);
     this.db.transaction((tx) => {
       tx.insert(checklistBlocksTable).values(blockRec).run();
       tx.update(checklistItemsTable).set({ updatedAt: nowMs })
         .where(drizzle.eq(checklistItemsTable.id, target.id)).run();
     });
-
     const updatedItem = this.getItem(target.id);
     if (updatedItem === undefined) throw new Error('追加记录块后回读任务失败');
     this.bumpRevision();
-    return {
-      item: updatedItem,
-      block: {
-        id: blockRec.id, type: blockRec.type, title: blockRec.title, author: blockRec.author,
-        authorRole: blockRec.authorRole, content: blockRec.content,
-        createdAt: blockRec.createdAt, updatedAt: blockRec.updatedAt,
-      },
-    };
+    return { item: updatedItem, block: rowToBlock({ ...blockRec, extJson: '{}' }) };
   }
 
   /** 局部编辑指定任务下的已有记录块、刷新主任务更新时间并递增修订号。 */
   updateBlock(input: ChecklistUpdateBlockInput): ChecklistBlockResult {
     const cleanItemId = input.itemId.trim();
     const cleanBlockId = input.blockId.trim();
-    const whereBlock = drizzle.and(
-      drizzle.eq(checklistBlocksTable.id, cleanBlockId),
-      drizzle.eq(checklistBlocksTable.itemId, cleanItemId),
-    );
+    const whereBlock = this.blockWhere(cleanItemId, cleanBlockId);
     const existing = this.db.select().from(checklistBlocksTable).where(whereBlock).get();
     if (existing === undefined) throw new Error(`记录块不存在：${cleanBlockId}`);
 
@@ -469,7 +420,6 @@ export class Checklist extends cordis.Service {
       tx.update(checklistItemsTable).set({ updatedAt: nowMs })
         .where(drizzle.eq(checklistItemsTable.id, cleanItemId)).run();
     });
-
     const updatedItem = this.getItem(cleanItemId);
     const updatedBlock = this.db.select().from(checklistBlocksTable)
       .where(drizzle.eq(checklistBlocksTable.id, existing.id)).get();
@@ -482,10 +432,7 @@ export class Checklist extends cordis.Service {
   deleteBlock(input: ChecklistDeleteBlockInput): ChecklistDeleteBlockResult {
     const cleanItemId = input.itemId.trim();
     const cleanBlockId = input.blockId.trim();
-    const whereBlock = drizzle.and(
-      drizzle.eq(checklistBlocksTable.id, cleanBlockId),
-      drizzle.eq(checklistBlocksTable.itemId, cleanItemId),
-    );
+    const whereBlock = this.blockWhere(cleanItemId, cleanBlockId);
     const nowMs = Date.now();
     this.db.transaction((tx) => {
       const existing = tx.select().from(checklistBlocksTable).where(whereBlock).get();
@@ -501,166 +448,108 @@ export class Checklist extends cordis.Service {
   }
 
   /** 单调递增轻量修订号（同毫秒连续写操作保证严格递增）。 */
-  private bumpRevision(): void {
-    this.revision = Math.max(this.revision + 1, Date.now());
-  }
+  private bumpRevision(): void { this.revision = Math.max(this.revision + 1, Date.now()); }
 
   /** 向 `tools` 骨架服务登记 4 个工作清单 AI 工具（list / create / update / add_block）。 */
   private registerTools(): void {
-    // 1. 登记工作清单查询与新建工具（checklist_list / checklist_create）
-    this.bus.CallFn({
-      from: 'checklist', plugin: 'tools', fn: 'register',
-      args: [{
-        name: 'checklist_list', owner: 'checklist',
-        description: '查询工作清单任务列表，支持按状态（all/todo/done）、标签（tag）与关键词（q）筛选。',
-        parameters: {
-          type: 'object',
-          properties: {
-            status: { type: 'string', description: '可选状态过滤：all / todo / done' },
-            tag: { type: 'string', description: '可选标签过滤（支持 # 前缀与逗号分隔多标签）' },
-            q: { type: 'string', description: '可选全文关键词检索（匹配标题、正文、标签与记录块）' },
-          },
-          required: [],
-        },
-        sessionKinds: [...CHECKLIST_TOOL_SESSION_KINDS],
-        run: (toolInput) => JSON.stringify(this.listItems({
-          status: recordUtils.readOptionalText({ record: toolInput.args, key: 'status' }),
-          tag: recordUtils.readOptionalText({ record: toolInput.args, key: 'tag' }),
-          q: recordUtils.readOptionalText({ record: toolInput.args, key: 'q' }),
-        })),
-      }],
-      reason: '初始化：登记 checklist_list 工具供 AI 检索工作清单任务',
-    });
+    const { objSchema, pStr, pBool, pArr, pNum, readOptionalText } = recordUtils;
+    const pInt = (desc: string): Record<string, unknown> => pNum(desc, true);
+    const optStr = (record: Record<string, unknown>, key: string, allowEmpty = false): string | undefined => (
+      readOptionalText({ record, key, allowEmpty })
+    );
+    const addTool = (spec: Omit<ToolSpec, 'owner' | 'sessionKinds'>, reason: string): void => {
+      this.bus.CallFn({
+        from: 'checklist', plugin: 'tools', fn: 'register',
+        args: [{ ...spec, owner: 'checklist', sessionKinds: [...CHECKLIST_TOOL_SESSION_KINDS] }], reason,
+      });
+    };
 
-    this.bus.CallFn({
-      from: 'checklist', plugin: 'tools', fn: 'register',
-      args: [{
-        name: 'checklist_create', owner: 'checklist',
-        description: '在工作清单中新建一条任务（支持设置标题、正文、标签数组、父任务 ID 与完成态）。',
-        parameters: {
-          type: 'object',
-          properties: {
-            title: { type: 'string', description: '必填：任务标题' },
-            content: { type: 'string', description: '可选：任务 Markdown 正文说明' },
-            tags: { type: 'array', items: { type: 'string' }, description: '可选：标签数组' },
-            parentId: { type: 'string', description: '可选：父任务编号（省略为顶层任务）' },
-            done: { type: 'boolean', description: '可选：初始完成状态（默认 false）' },
-            sortOrder: { type: 'integer', description: '可选：排序权重整数（默认 0）' },
-          },
-          required: ['title'],
-        },
-        requiredParams: ['title'],
-        sessionKinds: [...CHECKLIST_TOOL_SESSION_KINDS],
-        run: (toolInput) => {
-          const title = recordUtils.readOptionalText({ record: toolInput.args, key: 'title', allowEmpty: true });
-          if (title === undefined || title.trim().length === 0) throw new Error('任务标题不能为空');
-          let sortOrder: number | undefined;
-          if (typeof toolInput.args.sortOrder === 'number' && Number.isFinite(toolInput.args.sortOrder)) {
-            sortOrder = toolInput.args.sortOrder;
-          }
-          const item = this.createItem({
-            title,
-            content: recordUtils.readOptionalText({ record: toolInput.args, key: 'content', allowEmpty: true }),
-            tags: readOptionalTags(toolInput.args.tags),
-            parentId: recordUtils.readOptionalText({ record: toolInput.args, key: 'parentId', allowEmpty: true }),
-            done: typeof toolInput.args.done === 'boolean' ? toolInput.args.done : undefined,
-            sortOrder,
-          });
-          return JSON.stringify({ ok: true, item });
-        },
-      }],
-      reason: '初始化：登记 checklist_create 工具供 AI 新建工作清单任务',
-    });
+    addTool({
+      name: 'checklist_list',
+      description: '查询工作清单任务列表，支持按状态（all/todo/done）、标签（tag）与关键词（q）筛选。',
+      parameters: objSchema({
+        status: pStr('可选状态过滤：all / todo / done'),
+        tag: pStr('可选标签过滤（支持 # 前缀与逗号分隔多标签）'),
+        q: pStr('可选全文关键词检索（匹配标题、正文、标签与记录块）'),
+      }),
+      run: (toolInput) => JSON.stringify(this.listItems({
+        status: optStr(toolInput.args, 'status'), tag: optStr(toolInput.args, 'tag'), q: optStr(toolInput.args, 'q'),
+      })),
+    }, '初始化：登记 checklist_list 工具供 AI 检索工作清单任务');
 
+    addTool({
+      name: 'checklist_create',
+      description: '在工作清单中新建一条任务（支持设置标题、正文、标签数组、父任务 ID 与完成态）。',
+      requiredParams: ['title'],
+      parameters: objSchema({
+        title: pStr('必填：任务标题'), content: pStr('可选：任务 Markdown 正文说明'),
+        tags: pArr('可选：标签数组'), parentId: pStr('可选：父任务编号（省略为顶层任务）'),
+        done: pBool('可选：初始完成状态（默认 false）'), sortOrder: pInt('可选：排序权重整数（默认 0）'),
+      }, ['title']),
+      run: (toolInput) => {
+        const a = toolInput.args;
+        const title = optStr(a, 'title', true);
+        if (!title?.trim()) throw new Error('任务标题不能为空');
+        let done: boolean | undefined;
+        if (typeof a.done === 'boolean') done = a.done;
+        const item = this.createItem({
+          title, content: optStr(a, 'content', true), tags: readOptionalTags(a.tags),
+          parentId: optStr(a, 'parentId', true), done, sortOrder: readOptionalNumber(a.sortOrder),
+        });
+        return JSON.stringify({ ok: true, item });
+      },
+    }, '初始化：登记 checklist_create 工具供 AI 新建工作清单任务');
 
-    // 2. 登记工作清单任务更新与进展记录块追加工具（checklist_update / checklist_add_block）
-    this.bus.CallFn({
-      from: 'checklist', plugin: 'tools', fn: 'register',
-      args: [{
-        name: 'checklist_update', owner: 'checklist',
-        description: '按任务 ID 局部更新工作清单任务的标题、正文、标签、完成状态、父级或排序权重。',
-        parameters: {
-          type: 'object',
-          properties: {
-            id: { type: 'string', description: '必填：目标任务 20 位编号' },
-            title: { type: 'string', description: '可选：新任务标题' },
-            content: { type: 'string', description: '可选：新任务正文' },
-            tags: { type: 'array', items: { type: 'string' }, description: '可选：替换后的标签数组' },
-            done: { type: 'boolean', description: '可选：是否已完成' },
-            parentId: { type: 'string', description: '可选：新父任务编号（空串或 null 升为根任务）' },
-            sortOrder: { type: 'integer', description: '可选：新排序权重整数' },
-          },
-          required: ['id'],
-        },
-        requiredParams: ['id'],
-        sessionKinds: [...CHECKLIST_TOOL_SESSION_KINDS],
-        run: (toolInput) => {
-          const id = recordUtils.readOptionalText({ record: toolInput.args, key: 'id', allowEmpty: true });
-          if (id === undefined || id.trim().length === 0) throw new Error('参数 id 必须为非空字符串');
-          let sortOrder: number | undefined;
-          if (typeof toolInput.args.sortOrder === 'number' && Number.isFinite(toolInput.args.sortOrder)) {
-            sortOrder = toolInput.args.sortOrder;
-          }
-          let parentId = recordUtils.readOptionalText({ record: toolInput.args, key: 'parentId', allowEmpty: true });
-          if (toolInput.args.parentId === null) parentId = '';
-          const item = this.updateItem({
-            id,
-            title: recordUtils.readOptionalText({ record: toolInput.args, key: 'title', allowEmpty: true }),
-            content: recordUtils.readOptionalText({ record: toolInput.args, key: 'content', allowEmpty: true }),
-            tags: readOptionalTags(toolInput.args.tags),
-            done: typeof toolInput.args.done === 'boolean' ? toolInput.args.done : undefined,
-            parentId, sortOrder,
-          });
-          return JSON.stringify({ ok: true, item });
-        },
-      }],
-      reason: '初始化：登记 checklist_update 工具供 AI 更新工作清单任务',
-    });
+    addTool({
+      name: 'checklist_update',
+      description: '按任务 ID 局部更新工作清单任务的标题、正文、标签、完成状态、父级或排序权重。',
+      requiredParams: ['id'],
+      parameters: objSchema({
+        id: pStr('必填：目标任务 20 位编号'), title: pStr('可选：新任务标题'),
+        content: pStr('可选：新任务正文'), tags: pArr('可选：替换后的标签数组'),
+        done: pBool('可选：是否已完成'),
+        parentId: pStr('可选：新父任务编号（空串或 null 升为根任务）'),
+        sortOrder: pInt('可选：新排序权重整数'),
+      }, ['id']),
+      run: (toolInput) => {
+        const a = toolInput.args;
+        const id = optStr(a, 'id', true);
+        if (!id?.trim()) throw new Error('参数 id 必须为非空字符串');
+        const parentId = a.parentId === null ? '' : optStr(a, 'parentId', true);
+        let done: boolean | undefined;
+        if (typeof a.done === 'boolean') done = a.done;
+        const item = this.updateItem({
+          id, title: optStr(a, 'title', true), content: optStr(a, 'content', true),
+          tags: readOptionalTags(a.tags), done, parentId, sortOrder: readOptionalNumber(a.sortOrder),
+        });
+        return JSON.stringify({ ok: true, item });
+      },
+    }, '初始化：登记 checklist_update 工具供 AI 更新工作清单任务');
 
-    this.bus.CallFn({
-      from: 'checklist', plugin: 'tools', fn: 'register',
-      args: [{
-        name: 'checklist_add_block', owner: 'checklist',
-        description: '向指定工作清单任务追加一条署名进展或讨论记录块（自动署名当前机器人并默认 ai 角色）。',
-        parameters: {
-          type: 'object',
-          properties: {
-            itemId: { type: 'string', description: '必填：所属目标任务 20 位编号' },
-            content: { type: 'string', description: '必填：记录块 Markdown 正文内容' },
-            title: { type: 'string', description: '可选：记录块小标题' },
-            type: { type: 'string', description: '可选：记录块展示类型（默认 markdown）' },
-            author: { type: 'string', description: '可选：记录块署名作者（缺省取当前机器人名称）' },
-            authorRole: { type: 'string', description: '可选：作者角色（ai 或 human，默认 ai）' },
-          },
-          required: ['itemId', 'content'],
-        },
-        requiredParams: ['itemId', 'content'],
-        sessionKinds: [...CHECKLIST_TOOL_SESSION_KINDS],
-        run: (toolInput) => {
-          const itemId = recordUtils.readOptionalText({ record: toolInput.args, key: 'itemId', allowEmpty: true });
-          const content = recordUtils.readOptionalText({ record: toolInput.args, key: 'content', allowEmpty: true });
-          const badId = itemId === undefined || itemId.trim().length === 0;
-          const badContent = content === undefined || content.trim().length === 0;
-          if (badId || badContent) throw new Error('参数 itemId 与 content 必须为非空字符串');
-          const authorRole = recordUtils.readOptionalText({ record: toolInput.args, key: 'authorRole' }) ?? 'ai';
-          let author = recordUtils.readOptionalText({ record: toolInput.args, key: 'author' });
-          if (author === undefined) {
-            const rawBotName = toolInput.session.读取扩展数据('botName');
-            const rawBotId = toolInput.session.读取扩展数据('botId');
-            if (typeof rawBotName === 'string' && rawBotName.trim().length > 0) author = rawBotName.trim();
-            else if (typeof rawBotId === 'string' && rawBotId.trim().length > 0) author = rawBotId.trim();
-            else author = toolInput.session.row.currentBotId.trim() || 'ai';
-          }
-          const result = this.addBlock({
-            itemId, content,
-            title: recordUtils.readOptionalText({ record: toolInput.args, key: 'title' }),
-            type: recordUtils.readOptionalText({ record: toolInput.args, key: 'type' }),
-            author, authorRole,
-          });
-          return JSON.stringify({ ok: true, item: result.item, block: result.block });
-        },
-      }],
-      reason: '初始化：登记 checklist_add_block 工具供 AI 追加工作清单任务记录块',
-    });
+    addTool({
+      name: 'checklist_add_block',
+      description: '向指定工作清单任务追加一条署名进展或讨论记录块（自动署名当前机器人并默认 ai 角色）。',
+      requiredParams: ['itemId', 'content'],
+      parameters: objSchema({
+        itemId: pStr('必填：所属目标任务 20 位编号'), content: pStr('必填：记录块 Markdown 正文内容'),
+        title: pStr('可选：记录块小标题'), type: pStr('可选：记录块展示类型（默认 markdown）'),
+        author: pStr('可选：记录块署名作者（缺省取当前机器人名称）'),
+        authorRole: pStr('可选：作者角色（ai 或 human，默认 ai）'),
+      }, ['itemId', 'content']),
+      run: (toolInput) => {
+        const a = toolInput.args;
+        const [itemId, content] = [optStr(a, 'itemId', true), optStr(a, 'content', true)];
+        if (!itemId?.trim() || !content?.trim()) throw new Error('参数 itemId 与 content 必须为非空字符串');
+        const author = optStr(a, 'author')
+          || recordUtils.readNonEmptyText({ value: toolInput.session.读取扩展数据('botName') })
+          || recordUtils.readNonEmptyText({ value: toolInput.session.读取扩展数据('botId') })
+          || toolInput.session.row.currentBotId.trim() || 'ai';
+        const res = this.addBlock({
+          itemId, content, title: optStr(a, 'title'), type: optStr(a, 'type'),
+          author, authorRole: optStr(a, 'authorRole') ?? 'ai',
+        });
+        return JSON.stringify({ ok: true, item: res.item, block: res.block });
+      },
+    }, '初始化：登记 checklist_add_block 工具供 AI 追加工作清单任务记录块');
   }
 }

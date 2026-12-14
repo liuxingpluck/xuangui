@@ -28,11 +28,10 @@ html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; min-height
 [data-theme=light] .jb-m-bottom-nav__item.is-active { color: var(--jb-accent); }
 /* 通用 36~44px 触控友好的小图标按钮、徽章与态卡 */
 .jb-m-icon-btn { width: 36px; height: 36px; border-radius: 9px; border: 1px solid transparent; background: transparent; color: var(--jb-text-secondary); display: inline-flex; align-items: center; justify-content: center; font-size: 16px; cursor: pointer; flex: 0 0 auto; }
-.jb-m-icon-btn:active { background: var(--jb-bg-surface-hover); }
+.jb-m-icon-btn:active, .jb-mono-chip--btn:active { background: var(--jb-bg-surface-hover); }
 .jb-m-icon-btn--danger { color: var(--jb-err); }
 .jb-mono-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-elevated); color: var(--jb-text-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.35; }
 .jb-mono-chip--btn { cursor: pointer; }
-.jb-mono-chip--btn:active { background: var(--jb-bg-surface-hover); }
 .jb-tag-tight { margin-inline-end: 0 !important; font-size: 11px !important; line-height: 16px !important; padding-inline: 6px !important; }
 .jb-icon-cyan { color: var(--jb-cyan); }
 .jb-full-width { width: 100%; }
@@ -126,7 +125,6 @@ html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; min-height
 .jb-tool-exec__body { border-top: 1px solid var(--jb-divider); padding: 8px 9px; display: flex; flex-direction: column; gap: 8px; background: var(--jb-bg-panel); }
 .jb-tool-exec__section { display: flex; flex-direction: column; gap: 4px; }
 .jb-tool-exec__section-head { display: flex; align-items: center; justify-content: space-between; font-size: 11px; font-weight: 600; color: var(--jb-text-secondary); }
-.jb-tool-exec__pre { margin: 0; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--jb-border); background: var(--jb-bg-code); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.48; max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.jb-tool-exec__pre, .jb-tool-pill { margin: 0; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--jb-border); background: var(--jb-bg-code); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.48; max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .jb-tool-exec__empty { font-size: 11.5px; color: var(--jb-text-muted); padding: 4px 2px; }
-.jb-tool-pill { margin: 0; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--jb-border); background: var(--jb-bg-code); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.48; max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .jb-tool-pill--error { border-color: var(--jb-err-border); background: var(--jb-err-soft); color: var(--jb-err); }

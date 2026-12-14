@@ -1,32 +1,16 @@
-/**
- * 积木 AI 飞书渠道插件主入口与全媒体出站引擎（Cordis Service: `feishu`，插件名 `ch_feishu`）：
- * 1. 承接多应用入站事件：白名单过滤、SQLite 复合主键原子去重、Typing 表情管理、流式媒体落盘与 1 秒连发合帧；
- * 2. 提供全媒体出站发送引擎：支持 5 种来源（`base64` / `content` / `attachmentId` / `filePath` / `url`）与
- *    6 种飞书消息形态（`image` / `file` / `audio` / `media` / `post` / `card`），并内置敏感路径与 SSRF 硬防线；
- * 3. 核心导出：`ChFeishu`、`MAX_OUTBOUND_FILE_BYTES`、`resolveFeishuUploadFileType`、`sendOutboundFile`、`sendOutboundCard`。
- * 上游调用方：`src/flow/A1_Main.ts`、`builtin-tools/CompanionOps.ts`、`ch_web_api/FeatureRoutes.ts`；
- * 下游依赖：`ClientRuntime.ts`、`DedupeStore.ts`、`utils/BoardAndRoomUtils.ts`、`utils/PathGuard.ts`。
- */
-import { handleInboundEvent } from '../../flow/D2_Feishu.ts';
+/** 飞书渠道插件主入口与全媒体出站引擎（Cordis Service: `feishu`，插件名 `ch_feishu`）。 */
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import type * as larkSdk from '@larksuiteoapi/node-sdk';
 import * as cordis from 'cordis';
 import type { Bus } from '../../Bus.ts';
+import { handleInboundEvent } from '../../flow/D2_Feishu.ts';
 import * as tracer from '../../trace/Tracer.ts';
 import type {
-  ConfigSnapshot,
-  FeishuReconnectInput,
-  FeishuReconnectResult,
-  FeishuSendCardInput,
-  FeishuSendCardResult,
-  FeishuSendFileInput,
-  FeishuSendFileResult,
-  FeishuSendTextInput,
-  FeishuSendTextResult,
-  FeishuStatusSnapshot,
-  ModuleManifest,
+  ConfigSnapshot, FeishuReconnectInput, FeishuReconnectResult, FeishuSendCardInput, FeishuSendCardResult,
+  FeishuSendFileInput, FeishuSendFileResult, FeishuSendTextInput, FeishuSendTextResult,
+  FeishuStatusSnapshot, ModuleManifest,
 } from '../../types/Types.ts';
 import * as channelPathUtils from '../../utils/BoardAndRoomUtils.ts';
 import * as pathGuard from '../../utils/PathGuard.ts';
@@ -37,29 +21,25 @@ import * as dedupeStore from './DedupeStore.ts';
 
 // ======================================= 1. 出站媒体常量、安全校验与多来源加载器 =======================================
 
-/** 飞书单文件上传硬上限（30 MiB）。 */
 export const MAX_OUTBOUND_FILE_BYTES = 30 * 1024 * 1024;
-/** 飞书内嵌预览图片硬上限（10 MiB，超出自动降级为原文件发送）。 */
 const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
-/** 抓取公网 URL 远端文件的请求超时上限（20 秒）。 */
 const REMOTE_FETCH_TIMEOUT_MS = 20_000;
-/** 站内附件编号 `att_YYYYMMDD...` 合法性正则。 */
 const ATTACHMENT_ID_RE = /^att_(\d{8})\d{6,}_[a-z0-9]{4,16}$/iu;
-/** 支持飞书内嵌预览的常见图片扩展名集合。 */
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp']);
-/** 飞书交互卡片标题栏允许的色系模板白名单。 */
 const ALLOWED_CARD_TEMPLATES = new Set([
   'blue', 'wathet', 'turquoise', 'green', 'yellow', 'orange',
   'red', 'carmine', 'violet', 'purple', 'indigo', 'grey', 'default',
 ]);
-/** 出站媒体 MIME 类型到默认扩展名的映射表。 */
+const EXT_TO_UPLOAD_TYPE: Record<string, 'opus' | 'mp4' | 'pdf' | 'doc' | 'xls' | 'ppt'> = {
+  '.opus': 'opus', '.mp4': 'mp4', '.pdf': 'pdf', '.doc': 'doc', '.docx': 'doc',
+  '.xls': 'xls', '.xlsx': 'xls', '.csv': 'xls', '.ppt': 'ppt', '.pptx': 'ppt',
+};
 const OUTBOUND_MIME_TO_EXT = new Map<string, string>([
   ['image/png', '.png'], ['image/jpeg', '.jpg'], ['image/webp', '.webp'], ['image/gif', '.gif'],
   ['image/bmp', '.bmp'], ['application/pdf', '.pdf'], ['application/zip', '.zip'], ['audio/ogg', '.opus'],
   ['audio/opus', '.opus'], ['audio/mpeg', '.mp3'], ['video/mp4', '.mp4'], ['text/markdown', '.md'],
   ['text/csv', '.csv'], ['application/json', '.json'], ['text/plain', '.txt'],
 ]);
-/** 禁止通过飞书外发的本机敏感凭据、配置、数据库与系统目录正则黑名单。 */
 const BLOCKED_PATH_RE = new RegExp(
   '(?:^|[\\\\/])(?:'
   + [
@@ -71,7 +51,6 @@ const BLOCKED_PATH_RE = new RegExp(
   'iu',
 );
 
-/** 携带 HTTP 状态码的飞书出站业务错误类型（供 Web API 直接透传状态码）。 */
 type HttpError = Error & { statusCode: number };
 
 /** 构造带 HTTP 状态码的业务错误对象。 */
@@ -79,6 +58,12 @@ function createHttpError(statusCode: number, message: string): HttpError {
   const err = new Error(message) as HttpError;
   err.statusCode = statusCode;
   return err;
+}
+
+/** 校验待上传缓冲区非空且未超 30 MiB 飞书上限。 */
+function assertValidFileBuffer(buffer: Buffer, emptyMsg: string, tooLargeMsg: string): void {
+  if (buffer.byteLength === 0) throw createHttpError(400, emptyMsg);
+  if (buffer.byteLength > MAX_OUTBOUND_FILE_BYTES) throw createHttpError(413, tooLargeMsg);
 }
 
 /** 清洗并规整对外展示文件名。 */
@@ -95,14 +80,7 @@ function sanitizeDisplayFileName(rawName: string, fallback: string): string {
 export function resolveFeishuUploadFileType(
   fileName: string,
 ): 'opus' | 'mp4' | 'pdf' | 'doc' | 'xls' | 'ppt' | 'stream' {
-  const ext = path.extname(fileName).toLowerCase();
-  if (ext === '.opus') return 'opus';
-  if (ext === '.mp4') return 'mp4';
-  if (ext === '.pdf') return 'pdf';
-  if (ext === '.doc' || ext === '.docx') return 'doc';
-  if (ext === '.xls' || ext === '.xlsx' || ext === '.csv') return 'xls';
-  if (ext === '.ppt' || ext === '.pptx') return 'ppt';
-  return 'stream';
+  return EXT_TO_UPLOAD_TYPE[path.extname(fileName).toLowerCase()] ?? 'stream';
 }
 
 /** 校验本地真实文件路径不命中敏感凭据、数据库或系统核心目录。 */
@@ -116,64 +94,79 @@ function assertSafeLocalReadPath(realPath: string): void {
 /** 校验公网下载 URL 合法性并拦截回环/内网/云元数据 SSRF 地址。 */
 function parseSafeRemoteUrl(rawUrl: string): URL {
   let parsed: URL;
-  try { parsed = new URL(rawUrl); }
-  catch { throw createHttpError(400, `非法的远端文件 URL：${rawUrl}`); }
+  try { parsed = new URL(rawUrl); } catch { throw createHttpError(400, `非法的远端文件 URL：${rawUrl}`); }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw createHttpError(400, '远端文件 URL 仅支持 http:// 或 https:// 协议');
   }
   const host = parsed.hostname.toLowerCase();
-  const isPrivateHost = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0.0.0.0'
+  const isPrivate = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0.0.0.0'
     || host.startsWith('169.254.') || host.startsWith('10.') || host.startsWith('192.168.')
     || /^172\.(?:1[6-9]|2\d|3[0-1])\./u.test(host);
-  if (isPrivateHost) throw createHttpError(403, `禁止通过飞书抓取内网或本机地址：${host}`);
+  if (isPrivate) throw createHttpError(403, `禁止通过飞书抓取内网或本机地址：${host}`);
   return parsed;
 }
 
-/**
- * 按 5 种来源优先级解析待上传二进制内容与文件名（`base64` > `content` > `attachmentId` > `filePath` > `url`）。
- * 安全边界：拦截 `..` 路径穿越、非受信任会话读绝对路径、敏感凭据文件与内网 SSRF 地址，严格执行 30 MiB 硬上限。
- */
+/** 解析本地待外发文件路径（绝对路径仅受信任会话，相对路径先查工作区再按需查数据目录）。 */
+function resolveLocalFileCandidate(bus: Bus, input: FeishuSendFileInput, rawPath: string): string {
+  if (path.isAbsolute(rawPath) || /^[A-Za-z]:/u.test(rawPath)) {
+    if (input.allowTrustedLocalPath !== true) throw createHttpError(403, '当前会话无权读取工作区之外的绝对路径');
+    return path.resolve(rawPath);
+  }
+  if (rawPath.split(/[\\/]/u).includes('..')) throw createHttpError(403, `禁止路径穿越段 ..：${rawPath}`);
+  let rawWs = 'default';
+  if (typeof input.workspace === 'string' && input.workspace.trim().length > 0) rawWs = input.workspace.trim();
+  const safeWs = channelPathUtils.sanitizeChannelSegment(rawWs) || 'default';
+  const channelsDir = bus.CallFn({
+    from: 'ch_feishu', plugin: 'resources', fn: 'getRuntimeDir', args: ['channels'], reason: '解析飞书外发文件所在工作区根目录',
+  });
+  const wsRoot = path.resolve(channelsDir, `ws_${safeWs}`);
+  const inWs = path.resolve(wsRoot, rawPath);
+  if (pathGuard.严格位于目录内({ rootPath: wsRoot, targetPath: inWs, allowRoot: false }) && fs.existsSync(inWs)) return inWs;
+  if (input.allowTrustedLocalPath !== true) return '';
+  const dataDir = bus.ReadVal({ from: 'ch_feishu', plugin: 'resources', key: 'root', reason: '解析数据目录下相对文件路径' });
+  const inData = path.resolve(dataDir, rawPath);
+  if (pathGuard.严格位于目录内({ rootPath: dataDir, targetPath: inData, allowRoot: false }) && fs.existsSync(inData)) {
+    return inData;
+  }
+  return '';
+}
+
+/** 按 5 种来源优先级解析待上传二进制内容与文件名（`base64` > `content` > `attachmentId` > `filePath` > `url`）。 */
 async function resolveOutboundPayload(
   bus: Bus, input: FeishuSendFileInput,
 ): Promise<{ readonly buffer: Buffer; readonly fileName: string }> {
   const explicitName = typeof input.fileName === 'string' ? input.fileName.trim() : '';
 
-
-  // 1. 来源一：Base64 字符串或 data URL
   if (typeof input.base64 === 'string' && input.base64.trim().length > 0) {
     let rawB64 = input.base64.trim();
     let inferredExt = '.bin';
     const dataUrlMatch = /^data:([^;,]+);base64,([\s\S]+)$/iu.exec(rawB64);
-    if (dataUrlMatch !== null && dataUrlMatch[1] !== undefined && dataUrlMatch[2] !== undefined) {
+    if (dataUrlMatch?.[1] && dataUrlMatch[2]) {
       inferredExt = OUTBOUND_MIME_TO_EXT.get(dataUrlMatch[1].trim().toLowerCase()) ?? '.bin';
       rawB64 = dataUrlMatch[2].trim();
     }
     const buffer = Buffer.from(rawB64.replace(/\s+/gu, ''), 'base64');
-    if (buffer.byteLength === 0) throw createHttpError(400, 'base64 解码后为空文件');
-    if (buffer.byteLength > MAX_OUTBOUND_FILE_BYTES) throw createHttpError(413, '文件体积超过 30 MiB 飞书上传上限');
+    assertValidFileBuffer(buffer, 'base64 解码后为空文件', '文件体积超过 30 MiB 飞书上传上限');
     return { buffer, fileName: sanitizeDisplayFileName(explicitName, `file_${String(Date.now())}${inferredExt}`) };
   }
 
-
-  // 2. 来源二：UTF-8 纯文本正文直出文件
   if (typeof input.content === 'string' && input.content.length > 0) {
     const buffer = Buffer.from(input.content, 'utf8');
-    if (buffer.byteLength > MAX_OUTBOUND_FILE_BYTES) throw createHttpError(413, '文本文件体积超过 30 MiB 上限');
+    assertValidFileBuffer(buffer, '文本文件为空', '文本文件体积超过 30 MiB 上限');
     return { buffer, fileName: sanitizeDisplayFileName(explicitName, `document_${String(Date.now())}.md`) };
   }
 
-
-  // 3. 来源三：站内已上传附件 ID（att_YYYYMMDD...）按日期目录定位实体
   if (typeof input.attachmentId === 'string' && input.attachmentId.trim().length > 0) {
     const attId = input.attachmentId.trim();
     const match = ATTACHMENT_ID_RE.exec(attId);
-    if (match === null || match[1] === undefined) throw createHttpError(400, `非法附件编号：${attId}`);
+    if (!match?.[1]) throw createHttpError(400, `非法附件编号：${attId}`);
     const dp = match[1];
     const dayFolder = `${dp.slice(0, 4)}-${dp.slice(4, 6)}-${dp.slice(6, 8)}`;
     const channelsRoot = bus.CallFn({
       from: 'ch_feishu', plugin: 'resources', fn: 'getRuntimeDir', args: ['channels'], reason: '查找站内附件实体',
     });
-    for (const ent of await fsp.readdir(channelsRoot, { withFileTypes: true })) {
+    const dirEntries = await fsp.readdir(channelsRoot, { withFileTypes: true });
+    for (const ent of dirEntries) {
       if (!ent.isDirectory() || (!ent.name.startsWith('ch_bot_') && !ent.name.startsWith('ws_'))) continue;
       const attDir = path.resolve(channelsRoot, ent.name, dayFolder, 'attachments');
       const metaFile = path.resolve(attDir, `${attId}.meta.json`);
@@ -184,48 +177,19 @@ async function resolveOutboundPayload(
       const entityPath = path.resolve(attDir, `${attId}${storedExt}`);
       if (!pathGuard.严格位于目录内({ rootPath: attDir, targetPath: entityPath, allowRoot: false })) continue;
       const buffer = await fsp.readFile(entityPath);
-      if (buffer.byteLength === 0) throw createHttpError(400, '目标附件为空文件');
-      if (buffer.byteLength > MAX_OUTBOUND_FILE_BYTES) throw createHttpError(413, '附件体积超过 30 MiB 飞书上限');
-      const metaFileName = recordUtils.readStringField({ record: meta, keys: ['fileName', 'name'] });
-      const origName = metaFileName || `${attId}${storedExt}`;
+      assertValidFileBuffer(buffer, '目标附件为空文件', '附件体积超过 30 MiB 飞书上限');
+      const metaName = recordUtils.readStringField({ record: meta, keys: ['fileName', 'name'] });
+      const origName = metaName || `${attId}${storedExt}`;
       return { buffer, fileName: sanitizeDisplayFileName(explicitName || origName, origName) };
     }
     throw createHttpError(404, `找不到站内附件：${attId}`);
   }
 
-
-  // 4. 来源四：本地工作区相对路径或受信任主人绝对路径（双重敏感路径与真实路径校验）
   if (typeof input.filePath === 'string' && input.filePath.trim().length > 0) {
     const rawPath = input.filePath.trim();
     if (rawPath.includes('\0')) throw createHttpError(400, '文件路径不能包含空字节');
     assertSafeLocalReadPath(rawPath);
-    const isAbs = path.isAbsolute(rawPath) || /^[A-Za-z]:/u.test(rawPath);
-    let candidatePath = '';
-    if (isAbs) {
-      if (input.allowTrustedLocalPath !== true) throw createHttpError(403, '当前会话无权读取工作区之外的绝对路径');
-      candidatePath = path.resolve(rawPath);
-    }
-    if (!isAbs) {
-      if (rawPath.split(/[\\/]/u).includes('..')) throw createHttpError(403, `禁止路径穿越段 ..：${rawPath}`);
-      let rawWs = 'default';
-      if (typeof input.workspace === 'string' && input.workspace.trim().length > 0) rawWs = input.workspace.trim();
-      const safeWs = channelPathUtils.sanitizeChannelSegment(rawWs) || 'default';
-      const channelsDir = bus.CallFn({
-        from: 'ch_feishu', plugin: 'resources', fn: 'getRuntimeDir', args: ['channels'], reason: '解析飞书外发文件所在工作区根目录',
-      });
-      const wsRoot = path.resolve(channelsDir, `ws_${safeWs}`);
-      const inWs = path.resolve(wsRoot, rawPath);
-      if (pathGuard.严格位于目录内({ rootPath: wsRoot, targetPath: inWs, allowRoot: false }) && fs.existsSync(inWs)) {
-        candidatePath = inWs;
-      }
-    }
-    if (!isAbs && candidatePath.length === 0 && input.allowTrustedLocalPath === true) {
-      const dataDir = bus.ReadVal({ from: 'ch_feishu', plugin: 'resources', key: 'root', reason: '解析数据目录下相对文件路径' });
-      const inData = path.resolve(dataDir, rawPath);
-      if (pathGuard.严格位于目录内({ rootPath: dataDir, targetPath: inData, allowRoot: false }) && fs.existsSync(inData)) {
-        candidatePath = inData;
-      }
-    }
+    const candidatePath = resolveLocalFileCandidate(bus, input, rawPath);
     if (candidatePath.length > 0) assertSafeLocalReadPath(candidatePath);
     if (candidatePath.length === 0 || !fs.existsSync(candidatePath)) {
       throw createHttpError(404, `待发送文件不存在：${path.basename(rawPath)}`);
@@ -243,56 +207,20 @@ async function resolveOutboundPayload(
     return { buffer, fileName: sanitizeDisplayFileName(explicitName || baseName, baseName) };
   }
 
-
-  // 5. 来源五：公网 HTTP(S) 直链抓取（已由 parseSafeRemoteUrl 拦截内网 SSRF）
   if (typeof input.url === 'string' && input.url.trim().length > 0) {
     const parsedUrl = parseSafeRemoteUrl(input.url.trim());
     const resp = await fetch(parsedUrl.toString(), { signal: AbortSignal.timeout(REMOTE_FETCH_TIMEOUT_MS) });
     if (!resp.ok) throw createHttpError(502, `抓取远端文件失败：HTTP ${String(resp.status)}`);
     const rawArrBuf = await resp.arrayBuffer();
     const buffer = Buffer.from(rawArrBuf);
-    if (buffer.byteLength === 0) throw createHttpError(400, '远端文件为空');
-    if (buffer.byteLength > MAX_OUTBOUND_FILE_BYTES) throw createHttpError(413, '远端文件超过 30 MiB 飞书上限');
+    assertValidFileBuffer(buffer, '远端文件为空', '远端文件超过 30 MiB 飞书上限');
     const urlBase = decodeURIComponent(path.basename(parsedUrl.pathname || '') || '');
     const ct = ((resp.headers.get('content-type') ?? '').split(';')[0] ?? '').trim().toLowerCase();
     const fallbackExt = OUTBOUND_MIME_TO_EXT.get(ct) ?? '.bin';
-    const fileName = sanitizeDisplayFileName(explicitName || urlBase, `remote_${String(Date.now())}${fallbackExt}`);
-    return { buffer, fileName };
+    const fallbackName = `remote_${String(Date.now())}${fallbackExt}`;
+    return { buffer, fileName: sanitizeDisplayFileName(explicitName || urlBase, fallbackName) };
   }
-
   throw createHttpError(400, '请至少提供 base64、content、attachmentId、filePath 或 url 之一作为待发送文件来源');
-}
-
-/** 通过 message.reply（优先，失败自动回退 message.create）投递单条飞书消息。 */
-async function deliverFeishuMessage(input: {
-  readonly client: larkSdk.Client;       /** 飞书客户端 */
-  readonly chatId: string;               /** 目标聊天 ID */
-  readonly msgType: string;              /** 消息类型 */
-  readonly contentJson: string;          /** JSON 正文 */
-  readonly replyToMessageId?: string;    /** 可选引用消息 ID */
-}): Promise<string> {
-  const receiveIdType: 'chat_id' | 'open_id' = input.chatId.startsWith('ou_') ? 'open_id' : 'chat_id';
-  const replyTarget = typeof input.replyToMessageId === 'string' ? input.replyToMessageId.trim() : '';
-  if (replyTarget.length > 0) {
-    try {
-      const r = await input.client.im.v1.message.reply({
-        path: { message_id: replyTarget }, data: { msg_type: input.msgType, content: input.contentJson },
-      });
-      if (r.code === undefined || r.code === 0) {
-        return recordUtils.readTextWithFallback({
-          record: recordUtils.toPlainObject(r.data), keys: ['message_id'], fallback: '',
-        });
-      }
-    } catch { /* 引用回复失败无缝回退直发 */ }
-  }
-  const c = await input.client.im.v1.message.create({
-    params: { receive_id_type: receiveIdType },
-    data: { receive_id: input.chatId, msg_type: input.msgType, content: input.contentJson },
-  });
-  if (typeof c.code === 'number' && c.code !== 0) {
-    throw new Error(`飞书消息发送失败: code=${String(c.code)} ${String(c.msg ?? '')}`.trim());
-  }
-  return recordUtils.readStringField({ record: recordUtils.toPlainObject(c.data), keys: ['message_id'] });
 }
 
 /** 决策飞书媒体发送类型。 */
@@ -325,21 +253,19 @@ function toSanitizedHttpError(err: unknown, secrets: readonly string[]): HttpErr
 
 /** 将已外发的媒体副本存档至 `channels/ch_feishu_<botId>/YYYY-MM-DD/attachments/` 并按需写入 Web 聊天流留痕。 */
 async function archiveAndRecordOutbound(input: {
-  readonly bus: Bus;                   /** 总线门面 */
-  readonly botId: string;              /** 归属机器人 ID */
-  readonly sessionId?: string;         /** 可选关联会话 ID */
-  readonly fileName: string;           /** 文件名 */
-  readonly buffer?: Buffer;            /** 可选二进制内容 */
-  readonly summaryLine: string;        /** Web 留痕摘要 */
-  readonly recordToWeb: boolean;       /** 是否写入 Web 聊天流 */
+  readonly bus: Bus;                /** 总线门面 */
+  readonly botId: string;           /** 归属机器人 ID */
+  readonly sessionId?: string;      /** 可选关联会话 ID */
+  readonly fileName: string;        /** 文件名 */
+  readonly buffer?: Buffer;         /** 可选二进制内容 */
+  readonly summaryLine: string;     /** Web 留痕摘要 */
+  readonly recordToWeb: boolean;    /** 是否写入 Web 聊天流 */
 }): Promise<string> {
-  // 1. 若携带二进制载荷则写入当日渠道附件目录归档
   let savedRelPath = '';
   const safeBot = channelPathUtils.sanitizeChannelSegment(input.botId) || 'default';
   if (input.buffer !== undefined && input.buffer.byteLength > 0) {
     try {
-      const dayDir = tracer.FormatDateStamp({ separator: '-' });
-      const relDir = `channels/ch_feishu_${safeBot}/${dayDir}/attachments`;
+      const relDir = `channels/ch_feishu_${safeBot}/${tracer.FormatDateStamp({ separator: '-' })}/attachments`;
       const absDir = input.bus.CallFn({
         from: 'ch_feishu', plugin: 'resources', fn: 'getRuntimeDir', args: [relDir], reason: '确保飞书出站附件归档目录存在',
       });
@@ -349,9 +275,6 @@ async function archiveAndRecordOutbound(input: {
     } catch { savedRelPath = ''; }
   }
   if (!input.recordToWeb) return savedRelPath;
-
-
-  // 2. 当 session-store 在线时将外发记录镜像写入 Web 聊天流供审计回溯
   try {
     const storeOnline = input.bus.CallFn({
       from: 'ch_feishu', plugin: 'resources', fn: 'isPluginOnline', args: ['session-store'],
@@ -376,17 +299,20 @@ async function archiveAndRecordOutbound(input: {
   return savedRelPath;
 }
 
+/** 上传图片缓冲区到飞书并返回 `image_key`。 */
+async function uploadFeishuImageKey(client: larkSdk.Client, image: Buffer): Promise<string> {
+  const res = await client.im.v1.image.create({ data: { image_type: 'message', image } });
+  return recordUtils.readStringField({ record: recordUtils.toPlainObject(res), keys: ['image_key'] });
+}
+
 /** 尝试上传视频封面图并返回 `image_key`（失败或超限时静默降级为空串）。 */
 async function uploadOptionalVideoCover(client: larkSdk.Client, coverBase64: string | undefined): Promise<string> {
   if (typeof coverBase64 !== 'string' || coverBase64.trim().length === 0) return '';
   try {
     const coverBuf = Buffer.from(coverBase64.replace(/^data:[^;]+;base64,/iu, '').trim(), 'base64');
     if (coverBuf.byteLength === 0 || coverBuf.byteLength > MAX_INLINE_IMAGE_BYTES) return '';
-    const covRes = await client.im.v1.image.create({ data: { image_type: 'message', image: coverBuf } });
-    return recordUtils.readStringField({ record: recordUtils.toPlainObject(covRes), keys: ['image_key'] });
-  } catch {
-    return '';
-  }
+    return await uploadFeishuImageKey(client, coverBuf);
+  } catch { return ''; }
 }
 
 /** 尝试将本地图片作为 `image` 或 `post` 图文投递飞书；失败返回 `undefined` 以便自动降级为原文件发送。 */
@@ -399,38 +325,28 @@ async function tryDeliverImageOrPost(input: {
   readonly title: string;                      /** 富文本标题 */
   readonly caption: string;                    /** 附带说明文本 */
   readonly replyToMessageId?: string;          /** 可选引用消息 ID */
-}): Promise<{ readonly imageKey: string; readonly sentMsgId: string; readonly finalMsgType: string } | undefined> {
+}) {
   try {
-    const imgRes = await input.client.im.v1.image.create({ data: { image_type: 'message', image: input.buffer } });
-    const imageKey = recordUtils.readStringField({ record: recordUtils.toPlainObject(imgRes), keys: ['image_key'] });
+    const imageKey = await uploadFeishuImageKey(input.client, input.buffer);
     if (imageKey.length === 0) throw new Error('飞书图片上传未返回 image_key');
+    let contentJson = JSON.stringify({ image_key: imageKey });
     if (input.effectiveType === 'post') {
       const captionLines = input.caption.length > 0 ? input.caption.split(/\r?\n/u) : [];
       const paragraphs: Array<Array<Record<string, string>>> = captionLines.map(
         (line) => [{ tag: 'text', text: line }],
       );
       paragraphs.push([{ tag: 'img', image_key: imageKey }]);
-      const postContent = JSON.stringify({ zh_cn: { title: input.title || input.fileName, content: paragraphs } });
-      const sentMsgId = await deliverFeishuMessage({
-        client: input.client, chatId: input.chatId, msgType: 'post',
-        contentJson: postContent, replyToMessageId: input.replyToMessageId,
-      });
-      return { imageKey, sentMsgId, finalMsgType: 'post' };
+      contentJson = JSON.stringify({ zh_cn: { title: input.title || input.fileName, content: paragraphs } });
     }
-    const sentMsgId = await deliverFeishuMessage({
-      client: input.client, chatId: input.chatId, msgType: 'image',
-      contentJson: JSON.stringify({ image_key: imageKey }), replyToMessageId: input.replyToMessageId,
+    const sentMsgId = await rt.deliverFeishuMessage({
+      client: input.client, chatId: input.chatId, msgType: input.effectiveType,
+      contentJson, replyToMessageId: input.replyToMessageId,
     });
-    return { imageKey, sentMsgId, finalMsgType: 'image' };
-  } catch {
-    return undefined;
-  }
+    return { imageKey, sentMsgId, finalMsgType: input.effectiveType };
+  } catch { return undefined; }
 }
 
-/**
- * 上传并发送飞书图片、文档、语音、视频或图文富文本消息（支持自动降级与出站归档留痕）。
- * 调用方：`ChFeishu.sendFile`（服务于内建工具 `feishu_send_file` 与 Web API 路由）。
- */
+/** 上传并发送飞书图片、文档、语音、视频或图文富文本消息（支持自动降级与出站归档留痕）。 */
 export async function sendOutboundFile(params: {
   readonly bus: Bus;                           /** 总线门面 */
   readonly entry: rt.FeishuAppRuntimeEntry;    /** 应用运行条目 */
@@ -438,7 +354,6 @@ export async function sendOutboundFile(params: {
   readonly secrets: readonly string[];         /** 脱敏密钥列表 */
   readonly input: FeishuSendFileInput;         /** 发送入参 */
 }): Promise<FeishuSendFileResult> {
-  // 1. 校验飞书客户端在线状态与目标 chatId
   const { bus, entry, resolvedBotId, secrets, input } = params;
   const client = entry.client;
   if (client === undefined) throw createHttpError(503, '飞书应用客户端未就绪，无法发送文件');
@@ -446,19 +361,15 @@ export async function sendOutboundFile(params: {
   if (chatId.length === 0) throw createHttpError(400, 'sendFile 要求非空 chatId');
 
   try {
-    // 2. 加载待发送二进制载荷并决策最佳飞书消息类型
     const { buffer, fileName } = await resolveOutboundPayload(bus, input);
-    const ext = path.extname(fileName).toLowerCase();
     const caption = typeof input.caption === 'string' ? input.caption.trim() : '';
     const title = typeof input.title === 'string' ? input.title.trim() : '';
-    let effectiveType = pickEffectiveMsgType(input, ext, buffer.byteLength);
+    let effectiveType = pickEffectiveMsgType(input, path.extname(fileName).toLowerCase(), buffer.byteLength);
     let fileKey = '';
     let imageKey = '';
     let sentMsgId = '';
     let finalMsgType: string = effectiveType;
 
-
-    // 3. 图片/图文模式先尝试 im.v1.image.create，失败时无缝降级为原文件发送
     if (effectiveType === 'image' || effectiveType === 'post') {
       const imgDelivery = await tryDeliverImageOrPost({
         client, chatId, effectiveType, buffer, fileName, title, caption, replyToMessageId: input.replyToMessageId,
@@ -467,27 +378,28 @@ export async function sendOutboundFile(params: {
         imageKey = imgDelivery.imageKey;
         sentMsgId = imgDelivery.sentMsgId;
         finalMsgType = imgDelivery.finalMsgType;
-      } else {
-        effectiveType = 'file';
-      }
+      } else { effectiveType = 'file'; }
     }
 
-
-    // 4. 音频/视频/普通文件模式上传文件换取 file_key 并按形态投递（视频失败自动降级 file）
     const needFileUpload = effectiveType === 'audio' || effectiveType === 'media' || effectiveType === 'file';
+    const deliver = (msgType: string, payload: Record<string, string>): Promise<string> => rt.deliverFeishuMessage({
+      client, chatId, msgType, contentJson: JSON.stringify(payload), replyToMessageId: input.replyToMessageId,
+    });
     if (needFileUpload) {
       let uploadType = resolveFeishuUploadFileType(fileName);
       if (effectiveType === 'audio') uploadType = 'opus';
       else if (effectiveType === 'media') uploadType = 'mp4';
+      let duration: number | undefined;
+      if (typeof input.durationMs === 'number' && Number.isFinite(input.durationMs) && input.durationMs > 0) {
+        duration = Math.floor(input.durationMs);
+      }
       const uploadData: {
         file_type: 'opus' | 'mp4' | 'pdf' | 'doc' | 'xls' | 'ppt' | 'stream';    /** 飞书上传类型 */
         file_name: string;                                                       /** 展示文件名 */
         file: Buffer;                                                            /** 文件二进制内容 */
         duration?: number;                                                       /** 可选时长毫秒 */
       } = { file_type: uploadType, file_name: fileName, file: buffer };
-      if (typeof input.durationMs === 'number' && Number.isFinite(input.durationMs) && input.durationMs > 0) {
-        uploadData.duration = Math.floor(input.durationMs);
-      }
+      if (duration !== undefined) uploadData.duration = duration;
       const fileRes = await client.im.v1.file.create({ data: uploadData });
       fileKey = recordUtils.readStringField({ record: recordUtils.toPlainObject(fileRes), keys: ['file_key'] });
       if (fileKey.length === 0) throw new Error('飞书文件上传未返回有效 file_key');
@@ -498,35 +410,22 @@ export async function sendOutboundFile(params: {
       const mediaPayload: Record<string, string> = { file_key: fileKey };
       if (imageKey.length > 0) mediaPayload.image_key = imageKey;
       try {
-        sentMsgId = await deliverFeishuMessage({
-          client, chatId, msgType: 'media', contentJson: JSON.stringify(mediaPayload),
-          replyToMessageId: input.replyToMessageId,
-        });
+        sentMsgId = await deliver('media', mediaPayload);
         finalMsgType = 'media';
       } catch {
-        sentMsgId = await deliverFeishuMessage({
-          client, chatId, msgType: 'file', contentJson: JSON.stringify({ file_key: fileKey }),
-          replyToMessageId: input.replyToMessageId,
-        });
+        sentMsgId = await deliver('file', { file_key: fileKey });
         finalMsgType = 'file';
       }
     } else if (needFileUpload) {
       finalMsgType = effectiveType === 'audio' ? 'audio' : 'file';
-      sentMsgId = await deliverFeishuMessage({
-        client, chatId, msgType: finalMsgType, contentJson: JSON.stringify({ file_key: fileKey }),
-        replyToMessageId: input.replyToMessageId,
-      });
+      sentMsgId = await deliver(finalMsgType, { file_key: fileKey });
     }
 
-
-    // 5. 补发独立说明文字、归档出站副本并同步 Web 聊天流审计记录
-    const messageIds: string[] = [];
-    if (sentMsgId.length > 0) messageIds.push(sentMsgId);
+    const messageIds: string[] = sentMsgId.length > 0 ? [sentMsgId] : [];
     if (caption.length > 0 && finalMsgType !== 'post') {
       const capRes = await rt.sendReply({ client, chatId, text: caption });
       messageIds.push(...capRes.messageIds);
     }
-
     const typeLabel = finalMsgType === 'image' || finalMsgType === 'post' ? '图片' : '文件';
     const summaryBase = `[已向飞书发送${typeLabel}: ${fileName} (${String(buffer.byteLength)} bytes)]`;
     const summaryLine = caption.length > 0 ? `${summaryBase}\n${caption}` : summaryBase;
@@ -540,9 +439,7 @@ export async function sendOutboundFile(params: {
       ...(imageKey.length > 0 ? { imageKey } : {}),
       ...(savedRelPath.length > 0 ? { savedRelPath } : {}),
     };
-  } catch (err) {
-    throw toSanitizedHttpError(err, secrets);
-  }
+  } catch (err) { throw toSanitizedHttpError(err, secrets); }
 }
 
 /** 发送飞书交互式 Markdown 卡片消息。 */
@@ -564,14 +461,12 @@ export async function sendOutboundCard(params: {
     const title = typeof input.title === 'string' ? input.title.trim() : '';
     const rawTpl = typeof input.template === 'string' ? input.template.trim().toLowerCase() : 'blue';
     const template = ALLOWED_CARD_TEMPLATES.has(rawTpl) ? rawTpl : 'blue';
-    const cleanMd = rt.normalizeCjkBoldMarkdown(markdown);
     const cardPayload: Record<string, unknown> = {
-      schema: '2.0',
-      config: { wide_screen_mode: true },
-      body: { elements: [{ tag: 'markdown', content: cleanMd }] },
+      schema: '2.0', config: { wide_screen_mode: true },
+      body: { elements: [{ tag: 'markdown', content: rt.normalizeCjkBoldMarkdown(markdown) }] },
     };
     if (title.length > 0) cardPayload.header = { template, title: { tag: 'plain_text', content: title } };
-    const messageId = await deliverFeishuMessage({
+    const messageId = await rt.deliverFeishuMessage({
       client, chatId, msgType: 'interactive', contentJson: JSON.stringify(cardPayload),
       replyToMessageId: input.replyToMessageId,
     });
@@ -581,9 +476,7 @@ export async function sendOutboundCard(params: {
       summaryLine, recordToWeb: input.recordToWeb !== false,
     });
     return { ok: true, appIdPrefix: entry.appIdPrefix, botId: resolvedBotId, chatId, messageId };
-  } catch (err) {
-    throw toSanitizedHttpError(err, secrets);
-  }
+  } catch (err) { throw toSanitizedHttpError(err, secrets); }
 }
 
 
@@ -594,12 +487,9 @@ export class ChFeishu extends cordis.Service {
   static inject = ['resources', 'store', 'bots'];
 
   static manifest: ModuleManifest = {
-    name: 'ch_feishu',
-    serviceKey: 'feishu',
+    name: 'ch_feishu', serviceKey: 'feishu',
     summary: '飞书多应用 WS 长连接渠道插件（去重、媒体落盘、安全隔离与连发合并）',
-    inject: ['resources', 'store', 'bots'],
-    emits: [],
-    listens: [],
+    inject: ['resources', 'store', 'bots'], emits: [], listens: [],
     exports: [
       { name: 'status', kind: 'method', description: '查询飞书多应用脱敏运行状态快照' },
       { name: 'reconnect', kind: 'method', description: '触发指定或全部启用飞书应用重连' },
@@ -609,17 +499,11 @@ export class ChFeishu extends cordis.Service {
     ],
   };
 
-  /** 总线门面，用于与 resources / store / bots 插件受控通信。 */
   private readonly bus: Bus;
-  /** 停机标记：置 `true` 后拒绝入站/出站操作。 */
   private disposed = false;
-  /** 解析后的飞书渠道配置快照。 */
   private readonly feishuConfig: rt.FeishuConfig;
-  /** SQLite 原子去重存储器。 */
   private readonly dedupe: dedupeStore.FeishuDedupeStore;
-  /** 多应用 WS 长连接运行时管理器。 */
   private readonly runtime: rt.FeishuClientRuntime;
-  /** 外置中继尚未发出最终回复前暂留的 Typing 敲键盘表情表（按入站 messageId 索引）。 */
   private readonly pendingReactions = new Map<string, {
     readonly entry: rt.FeishuAppRuntimeEntry;    /** 所属应用 */
     readonly chatId: string;                     /** 聊天编号 */
@@ -637,15 +521,12 @@ export class ChFeishu extends cordis.Service {
   ) {
     super(ctx, 'feishu');
     this.bus = config.bus;
-
     this.feishuConfig = rt.parseFeishuConfig({ config: config.snapshot });
     this.warnIfWhitelistEmpty();
-
     this.dedupe = new dedupeStore.FeishuDedupeStore({ bus: this.bus });
     this.dedupe.startAutoCleanup();
     this.runtime = new rt.FeishuClientRuntime({
-      feishuConfig: this.feishuConfig,
-      sdkFactory: config.sdkFactory,
+      feishuConfig: this.feishuConfig, sdkFactory: config.sdkFactory,
       onInboundEvent: async ({ entry, event }) => {
         if (this.disposed) return;
         await handleInboundEvent({
@@ -654,7 +535,6 @@ export class ChFeishu extends cordis.Service {
         });
       },
     });
-
     this.ctx.effect(() => async () => {
       this.disposed = true;
       this.dedupe.stop();
@@ -671,9 +551,10 @@ export class ChFeishu extends cordis.Service {
   private warnIfWhitelistEmpty(): void {
     if (!this.feishuConfig.enabled) return;
     for (const app of this.feishuConfig.apps) {
-      const noWhitelist = app.enabled && this.feishuConfig.ownerOpenIds.length === 0
-        && app.allowedOpenIds.length === 0 && app.allowAllUsers !== true;
-      if (noWhitelist) {
+      if (
+        app.enabled && this.feishuConfig.ownerOpenIds.length === 0
+        && app.allowedOpenIds.length === 0 && app.allowAllUsers !== true
+      ) {
         const masked = rt.maskAppId({ appId: app.appId });
         console.warn(
           `[ch_feishu] 安全警告：app=${masked} 的 owner_open_ids 与 allowed_open_ids 均为空`
@@ -684,9 +565,7 @@ export class ChFeishu extends cordis.Service {
   }
 
   /** 返回飞书渠道全部应用的脱敏状态快照。 */
-  status(): FeishuStatusSnapshot {
-    return this.runtime.getStatus();
-  }
+  status(): FeishuStatusSnapshot { return this.runtime.getStatus(); }
 
   /** 触发指定或全部已启用飞书应用重建长连接。 */
   reconnect(input: FeishuReconnectInput = {}): Promise<FeishuReconnectResult> {
@@ -695,17 +574,10 @@ export class ChFeishu extends cordis.Service {
 
   /** 撤回指定聊天或被回复消息上仍挂起的 Typing 敲键盘表情。 */
   private async clearPendingReactions(chatId: string, replyToMessageId?: string): Promise<void> {
-    const targets: { msgId: string; entry: rt.FeishuAppRuntimeEntry; reactionId: string }[] = [];
     const cleanReplyId = (replyToMessageId ?? '').trim();
-    if (cleanReplyId.length > 0) {
-      const hit = this.pendingReactions.get(cleanReplyId);
-      if (hit !== undefined) {
-        this.pendingReactions.delete(cleanReplyId);
-        targets.push({ msgId: cleanReplyId, entry: hit.entry, reactionId: hit.reactionId });
-      }
-    }
+    const targets: { msgId: string; entry: rt.FeishuAppRuntimeEntry; reactionId: string }[] = [];
     for (const [mId, item] of this.pendingReactions.entries()) {
-      if (item.chatId !== chatId) continue;
+      if (item.chatId !== chatId && (cleanReplyId.length === 0 || mId !== cleanReplyId)) continue;
       this.pendingReactions.delete(mId);
       targets.push({ msgId: mId, entry: item.entry, reactionId: item.reactionId });
     }
@@ -738,22 +610,17 @@ export class ChFeishu extends cordis.Service {
     const liveCfg = this.bus.ReadVal({
       from: 'ch_feishu', plugin: 'resources', key: 'config', reason: '解析飞书出站归属机器人',
     });
-    const bound = channelPathUtils.resolveBoundFeishuBot({
-      bots: liveCfg.bots, chatId, senderOpenId: chatId,
-    });
-    const targetBotId = botId || bound?.id;
-    const entry = this.runtime.resolveEntry({ appId, botId: targetBotId });
+    const bound = channelPathUtils.resolveBoundFeishuBot({ bots: liveCfg.bots, chatId, senderOpenId: chatId });
+    const entry = this.runtime.resolveEntry({ appId, botId: botId || bound?.id });
     if (entry === undefined || entry.client === undefined) throw createHttpError(503, errMsg);
-    let resolvedBotId = bound !== undefined ? bound.id : entry.app.botId;
+    let resolvedBotId = bound ? bound.id : entry.app.botId;
     if (typeof botId === 'string' && botId.trim().length > 0) resolvedBotId = botId.trim();
     return { entry, resolvedBotId, secrets: this.feishuConfig.apps.map((item) => item.appSecret) };
   }
 
   /** 主动向飞书聊天上传并发送图片、文档、语音、视频或富文本图文消息。 */
   async sendFile(input: FeishuSendFileInput): Promise<FeishuSendFileResult> {
-    const target = this.resolveOutboundTarget(
-      input.chatId, input.appId, input.botId, '飞书应用客户端未就绪，无法发送文件',
-    );
+    const target = this.resolveOutboundTarget(input.chatId, input.appId, input.botId, '飞书应用客户端未就绪，无法发送文件');
     const res = await sendOutboundFile({ bus: this.bus, ...target, input });
     void this.clearPendingReactions(input.chatId.trim());
     return res;
@@ -761,9 +628,7 @@ export class ChFeishu extends cordis.Service {
 
   /** 主动向飞书聊天发送交互式 Markdown 消息卡片。 */
   async sendCard(input: FeishuSendCardInput): Promise<FeishuSendCardResult> {
-    const target = this.resolveOutboundTarget(
-      input.chatId, input.appId, input.botId, '飞书应用客户端未就绪，无法发送卡片',
-    );
+    const target = this.resolveOutboundTarget(input.chatId, input.appId, input.botId, '飞书应用客户端未就绪，无法发送卡片');
     const res = await sendOutboundCard({ bus: this.bus, ...target, input });
     void this.clearPendingReactions(input.chatId.trim());
     return res;

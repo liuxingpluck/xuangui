@@ -70,10 +70,8 @@ export interface AcpRunnerDeps {
   };                                                                                     /** 可执行路径与超时解析器 */
   readonly buildChildEnv: (rawProxy: string | undefined) => NodeJS.ProcessEnv;           /** 子进程代理环境变量构造器 */
   readonly buildPrompt: (
-    systemPrompts: readonly string[],
-    messages: readonly SessionMessage[],
-    hasConversation: boolean,
-    reviewFeedback?: string,
+    systemPrompts: readonly string[], messages: readonly SessionMessage[],
+    hasConversation: boolean, reviewFeedback?: string,
   ) => string;                                                                           /** 首轮与续聊提示词拼装器 */
 }
 
@@ -85,24 +83,14 @@ function createEmptyBindings(): AcpBindingsState {
   return { botSeeds: {}, claimedSeeds: {}, scopeSessions: {}, migratedNotified: {} };
 }
 
-/** 从普通对象安全提取字符串字典（过滤非字符串条目与原型保留键）。 */
-function readStringMap(raw: unknown): Record<string, string> {
-  const out: Record<string, string> = {};
+/** 从普通对象按过滤器安全提取键值映射（自动剔除原型保留键）。 */
+function readFilteredMap<T>(raw: unknown, pick: (v: unknown) => T | undefined): Record<string, T> {
+  const out: Record<string, T> = {};
   if (!recordUtils.isPlainObject(raw)) return out;
   for (const [k, v] of Object.entries(raw)) {
-    if (!recordUtils.RESERVED_PROTO_KEYS.has(k) && typeof v === 'string' && v.trim().length > 0) {
-      out[k] = v.trim();
-    }
-  }
-  return out;
-}
-
-/** 从普通对象安全提取布尔字典（仅保留值为 true 的条目）。 */
-function readBoolMap(raw: unknown): Record<string, boolean> {
-  const out: Record<string, boolean> = {};
-  if (!recordUtils.isPlainObject(raw)) return out;
-  for (const [k, v] of Object.entries(raw)) {
-    if (!recordUtils.RESERVED_PROTO_KEYS.has(k) && v === true) out[k] = true;
+    if (recordUtils.RESERVED_PROTO_KEYS.has(k)) continue;
+    const picked = pick(v);
+    if (picked !== undefined) out[k] = picked;
   }
   return out;
 }
@@ -113,15 +101,18 @@ function loadBindingsFile(filePath: string): AcpBindingsState {
   try {
     const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'));
     if (!recordUtils.isPlainObject(parsed)) return createEmptyBindings();
-    return {
-      botSeeds: readStringMap(parsed.botSeeds),
-      claimedSeeds: readStringMap(parsed.claimedSeeds),
-      scopeSessions: readStringMap(parsed.scopeSessions),
-      migratedNotified: readBoolMap(parsed.migratedNotified),
+    const pickStr = (v: unknown): string | undefined => {
+      if (typeof v === 'string' && v.trim()) return v.trim();
+      return undefined;
     };
-  } catch {
-    return createEmptyBindings();
-  }
+    const pickTrue = (v: unknown): boolean | undefined => (v === true ? true : undefined);
+    return {
+      botSeeds: readFilteredMap(parsed.botSeeds, pickStr),
+      claimedSeeds: readFilteredMap(parsed.claimedSeeds, pickStr),
+      scopeSessions: readFilteredMap(parsed.scopeSessions, pickStr),
+      migratedNotified: readFilteredMap(parsed.migratedNotified, pickTrue),
+    };
+  } catch { return createEmptyBindings(); }
 }
 
 /** 将 ACP 会话绑定表原子写入磁盘（先写临时文件再替换，避免中途断电损坏）。 */
@@ -142,7 +133,7 @@ function pickAllowOptionId(rawOptions: unknown): string {
     if (firstId.length === 0 && optionId.length > 0) firstId = optionId;
     if (optionId.length > 0 && kind.startsWith('allow')) return optionId;
   }
-  return firstId.length > 0 ? firstId : 'allow_once';
+  return firstId || 'allow_once';
 }
 
 
@@ -172,24 +163,15 @@ class AcpConnection {
     this.child = childProcess.spawn(input.executablePath, ['acp', '--dangerously-skip-permissions'], {
       env: input.env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
     });
-    this.child.stdout?.on('data', (chunk: Uint8Array) => {
-      this.handleStdoutChunk(Buffer.from(chunk).toString('utf8'));
-    });
-    this.child.stderr?.on('data', () => {
-      // 持续消费 stderr 避免管道写满阻塞，详细日志已由 agy 自身写入 log/acp-*.log。
-    });
-    this.child.on('error', (err) => {
-      this.failAllPending(`启动 agy acp 进程失败：${recordUtils.getErrorMessage(err)}`);
-    });
-    this.child.on('close', (code) => {
-      this.failAllPending(`常驻 agy acp 进程已退出（退出码 ${String(code)}）`);
-    });
+    const conn = this.child;
+    conn.stdout?.on('data', (chunk: Uint8Array) => this.handleStdoutChunk(Buffer.from(chunk).toString('utf8')));
+    conn.stderr?.on('data', () => { /* 持续消费 stderr 避免管道写满阻塞 */ });
+    conn.on('error', (err) => this.failAllPending(`启动 agy acp 进程失败：${recordUtils.getErrorMessage(err)}`));
+    conn.on('close', (code) => this.failAllPending(`常驻 agy acp 进程已退出（退出码 ${String(code)}）`));
   }
 
   /** 判断当前 ACP 常驻连接是否仍健康可用。 */
-  isAlive(): boolean {
-    return !this.closed && this.child.exitCode === null;
-  }
+  isAlive(): boolean { return !this.closed && this.child.exitCode === null; }
 
   /** 判断当前常驻连接是否已无在途任务且连续空闲超过 45 分钟阈值。 */
   isIdleExpired(nowMs: number): boolean {
@@ -200,17 +182,13 @@ class AcpConnection {
   ensureInitialized(): Promise<void> {
     if (this.initPromise !== undefined) return this.initPromise;
     this.initPromise = this.sendRpc(
-      'initialize',
-      { protocolVersion: 1, clientCapabilities: {} },
-      ACP_CONTROL_TIMEOUT_MS,
+      'initialize', { protocolVersion: 1, clientCapabilities: {} }, ACP_CONTROL_TIMEOUT_MS,
     ).then(() => undefined);
     return this.initPromise;
   }
 
   /** 开始收集指定 ACP 会话本轮流式吐出的正文分片。 */
-  beginTurnCapture(sessionId: string): void {
-    this.turnChunks.set(sessionId, []);
-  }
+  beginTurnCapture(sessionId: string): void { this.turnChunks.set(sessionId, []); }
 
   /** 结束并返回指定 ACP 会话本轮收集到的完整流式正文。 */
   endTurnCapture(sessionId: string): string {
@@ -234,19 +212,15 @@ class AcpConnection {
         reject(new Error(`agy acp 请求 ${method} 超时（>${String(timeoutMs)}ms）`));
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
-      const payload = `${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`;
-      this.child.stdin?.write(payload, 'utf8');
+      this.child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`, 'utf8');
     });
   }
 
   /** 向常驻 `agy acp` 进程发送无需回执的 JSON-RPC 通知（如 `session/cancel`）。 */
   sendNotification(method: string, params: Record<string, unknown>): void {
     if (!this.isAlive() || this.child.stdin === null) return;
-    const payload = `${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`;
-    try {
-      this.child.stdin.write(payload, 'utf8');
-    } catch {
-      // 连接已断开时忽略通知写入异常。
+    try { this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`, 'utf8'); } catch {
+      /* 连接已断开时忽略通知写入异常 */
     }
   }
 
@@ -256,13 +230,10 @@ class AcpConnection {
     try { this.child.stdin?.end(); } catch { /* 忽略已关闭管道异常 */ }
     if (process.platform === 'win32' && typeof this.child.pid === 'number' && this.child.exitCode === null) {
       try {
-        const killer = childProcess.spawn('taskkill.exe', ['/T', '/F', '/PID', String(this.child.pid)], {
+        childProcess.spawn('taskkill.exe', ['/T', '/F', '/PID', String(this.child.pid)], {
           windowsHide: true, stdio: 'ignore',
-        });
-        killer.unref();
-      } catch {
-        // taskkill 不可用时回退标准 kill。
-      }
+        }).unref();
+      } catch { /* taskkill 不可用时回退标准 kill */ }
     }
     try { this.child.kill(); } catch { /* 忽略已退出进程异常 */ }
   }
@@ -299,24 +270,11 @@ class AcpConnection {
   /** 解析并分发单行 JSON-RPC 消息（响应、流式更新通知或反向权限请求）。 */
   private dispatchJsonLine(line: string): void {
     let msg: Record<string, unknown>;
-    try {
-      msg = recordUtils.toPlainObject(JSON.parse(line) as unknown);
-    } catch {
-      return;
-    }
-
+    try { msg = recordUtils.toPlainObject(JSON.parse(line) as unknown); } catch { return; }
     const method = typeof msg.method === 'string' ? msg.method : '';
-    if (method === 'session/update') {
-      this.handleSessionUpdate(msg.params);
-      return;
-    }
-    if (method.length > 0 && msg.id !== undefined) {
-      this.handleServerRequest(msg.id, method, msg.params);
-      return;
-    }
-    if (typeof msg.id === 'number') {
-      this.handleRpcResponse(msg.id, msg);
-    }
+    if (method === 'session/update') { this.handleSessionUpdate(msg.params); return; }
+    if (method.length > 0 && msg.id !== undefined) { this.handleServerRequest(msg.id, method, msg.params); return; }
+    if (typeof msg.id === 'number') this.handleRpcResponse(msg.id, msg);
   }
 
   /** 处理 `session/update` 通知：提取 `agent_message_chunk` 文本分片写入本轮缓冲。 */
@@ -327,9 +285,7 @@ class AcpConnection {
     if (chunks === undefined || !recordUtils.isPlainObject(rawParams.update)) return;
     const update = rawParams.update;
     if (update.sessionUpdate !== 'agent_message_chunk' || !recordUtils.isPlainObject(update.content)) return;
-    if (update.content.type === 'text' && typeof update.content.text === 'string') {
-      chunks.push(update.content.text);
-    }
+    if (update.content.type === 'text' && typeof update.content.text === 'string') chunks.push(update.content.text);
   }
 
   /** 处理服务端反向发起的 RPC 请求（例如无头权限确认自动选择允许项防死锁）。 */
@@ -383,10 +339,9 @@ export class AcpRunnerManager {
     this.idleSweepTimer = setInterval(() => {
       const nowMs = Date.now();
       for (const [key, conn] of this.connections.entries()) {
-        if (conn.isIdleExpired(nowMs)) {
-          this.connections.delete(key);
-          conn.dispose();
-        }
+        if (!conn.isIdleExpired(nowMs)) continue;
+        this.connections.delete(key);
+        conn.dispose();
       }
     }, ACP_IDLE_SWEEP_MS);
     this.idleSweepTimer.unref?.();
@@ -408,7 +363,6 @@ export class AcpRunnerManager {
     readonly modelId: string;             /** 纯模型 ID */
     readonly request: ChatRequest;        /** 当前会话模型请求 */
   }): Promise<ModelAnswer> {
-    // 1. 解析工作区隔离目录与持久化 ACP 会话绑定，并在同会话互斥锁内顺序执行
     const { provider, modelId, request } = input;
     const cwd = this.resolveWorkspaceCwd(request);
     const bindingsPath = this.getBindingsFilePath();
@@ -417,48 +371,36 @@ export class AcpRunnerManager {
 
     return this.withSessionLock(lockKey, async () => {
       const execCfg = this.deps.resolveExecConfig(provider);
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        const { conn, reused } = await this.getOrCreateConnection(provider, execCfg.executablePath);
-        try {
-          // 2. 创建或恢复 ACP 会话并同步切换目标模型
-          const opened = await this.ensureAcpSession(conn, binding.existingId, cwd);
-          const sessionId = opened.sessionId;
-          const isResumed = binding.isResumed && opened.resumed;
+      return this.runWithStaleRetry(provider, execCfg.executablePath, request.signal, '会话推理', async (conn) => {
+        const opened = await this.ensureAcpSession(conn, binding.existingId, cwd);
+        const sessionId = opened.sessionId;
+        const isResumed = binding.isResumed && opened.resumed;
 
-          request.session.写入扩展数据({ key: 'agyConversationId', value: sessionId });
-          const latestState = binding.scopeToken.length > 0 ? loadBindingsFile(bindingsPath) : undefined;
-          if (latestState && latestState.scopeSessions[binding.scopeToken] !== sessionId) {
+        request.session.写入扩展数据({ key: 'agyConversationId', value: sessionId });
+        if (binding.scopeToken.length > 0) {
+          const latestState = loadBindingsFile(bindingsPath);
+          if (latestState.scopeSessions[binding.scopeToken] !== sessionId) {
             latestState.scopeSessions[binding.scopeToken] = sessionId;
             saveBindingsFile(bindingsPath, latestState);
           }
-          await this.ensureSessionModel(conn, sessionId, modelId);
-
-
-          // 3. 拼装本轮提示词（迁移原会话首轮附带宿主机切换声明）并发起可取消的 session/prompt
-          const stateBeforePrompt = loadBindingsFile(bindingsPath);
-          const alreadyNotified = stateBeforePrompt.migratedNotified[sessionId] === true;
-          const needsCutoverNotice = binding.isSeeded && isResumed && !alreadyNotified;
-          let promptText = this.deps.buildPrompt(request.system, request.messages, isResumed, request.reviewFeedback);
-          if (needsCutoverNotice) promptText = `${MIGRATED_CUTOVER_NOTICE}\n\n${promptText}`;
-
-          const replyText = await this.runPromptWithCancel({
-            conn, sessionId, promptText, timeoutMs: execCfg.timeoutMs, signal: request.signal,
-          });
-          if (needsCutoverNotice) {
-            const stateAfter = loadBindingsFile(bindingsPath);
-            stateAfter.migratedNotified[sessionId] = true;
-            saveBindingsFile(bindingsPath, stateAfter);
-          }
-          return { text: replyText, toolCalls: [] };
-        } catch (err: unknown) {
-          if (attempt === 0 && reused && !request.signal.aborted && isRetryableStaleConnError(err)) {
-            conn.dispose();
-            continue;
-          }
-          throw err;
         }
-      }
-      throw new Error('agy acp 会话推理重连后仍未返回有效结果');
+        await this.ensureSessionModel(conn, sessionId, modelId);
+
+        const alreadyNotified = loadBindingsFile(bindingsPath).migratedNotified[sessionId] === true;
+        const needsCutoverNotice = binding.isSeeded && isResumed && !alreadyNotified;
+        let promptText = this.deps.buildPrompt(request.system, request.messages, isResumed, request.reviewFeedback);
+        if (needsCutoverNotice) promptText = `${MIGRATED_CUTOVER_NOTICE}\n\n${promptText}`;
+
+        const replyText = await this.runPromptWithCancel({
+          conn, sessionId, promptText, timeoutMs: execCfg.timeoutMs, signal: request.signal,
+        });
+        if (needsCutoverNotice) {
+          const stateAfter = loadBindingsFile(bindingsPath);
+          stateAfter.migratedNotified[sessionId] = true;
+          saveBindingsFile(bindingsPath, stateAfter);
+        }
+        return { text: replyText, toolCalls: [] };
+      });
     });
   }
 
@@ -473,37 +415,44 @@ export class AcpRunnerManager {
   }): Promise<string> {
     const execCfg = this.deps.resolveExecConfig(input.provider);
     const cwd = this.resolveDefaultSafeDir();
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const { conn, reused } = await this.getOrCreateConnection(input.provider, execCfg.executablePath);
+    return this.runWithStaleRetry(input.provider, execCfg.executablePath, input.signal, '轻量补全', async (conn) => {
+      const created = await conn.sendRpc('session/new', { cwd, mcpServers: [] }, ACP_CONTROL_TIMEOUT_MS);
+      const sessionId = recordUtils.readStringField({ record: created, keys: ['sessionId'] });
+      if (sessionId.length === 0) throw new Error('agy acp session/new 未返回有效的 sessionId');
       try {
-        const created = await conn.sendRpc('session/new', { cwd, mcpServers: [] }, ACP_CONTROL_TIMEOUT_MS);
-        const sessionId = recordUtils.readStringField({ record: created, keys: ['sessionId'] });
-        if (sessionId.length === 0) throw new Error('agy acp session/new 未返回有效的 sessionId');
+        await this.ensureSessionModel(conn, sessionId, input.modelId);
+        const promptText = this.deps.buildPrompt(
+          [input.systemPrompt], [{ role: 'user', text: input.userPrompt, timestamp: Date.now() }], false,
+        );
+        return await this.runPromptWithCancel({
+          conn, sessionId, promptText, timeoutMs: input.timeoutMs, signal: input.signal,
+        });
+      } finally {
+        conn.openedSessions.delete(sessionId);
+        conn.sessionModels.delete(sessionId);
+        void conn.sendRpc('session/close', { sessionId }, 5000).catch(() => undefined);
+      }
+    });
+  }
 
-        try {
-          await this.ensureSessionModel(conn, sessionId, input.modelId);
-          const promptText = this.deps.buildPrompt(
-            [input.systemPrompt],
-            [{ role: 'user', text: input.userPrompt, timestamp: Date.now() }],
-            false,
-          );
-          return await this.runPromptWithCancel({
-            conn, sessionId, promptText, timeoutMs: input.timeoutMs, signal: input.signal,
-          });
-        } finally {
-          conn.openedSessions.delete(sessionId);
-          conn.sessionModels.delete(sessionId);
-          void conn.sendRpc('session/close', { sessionId }, 5000).catch(() => undefined);
-        }
+  /** 获取连接并执行任务，若复用连接发生可重试断管/假死错误则销毁后透明重连 1 次。 */
+  private async runWithStaleRetry<T>(
+    provider: ProviderConfig, executablePath: string, signal: AbortSignal,
+    label: string, task: (conn: AcpConnection) => Promise<T>,
+  ): Promise<T> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const { conn, reused } = await this.getOrCreateConnection(provider, executablePath);
+      try {
+        return await task(conn);
       } catch (err: unknown) {
-        if (attempt === 0 && reused && !input.signal.aborted && isRetryableStaleConnError(err)) {
+        if (attempt === 0 && reused && !signal.aborted && isRetryableStaleConnError(err)) {
           conn.dispose();
           continue;
         }
         throw err;
       }
     }
-    throw new Error('agy acp 轻量补全重连后仍未返回有效结果');
+    throw new Error(`agy acp ${label}重连后仍未返回有效结果`);
   }
 
   /** 计算 `<dataDir>/acp-session-bindings.json` 路径。 */
@@ -514,15 +463,19 @@ export class AcpRunnerManager {
     return path.join(dataRoot, ACP_BINDINGS_FILE_NAME);
   }
 
-  /** 解析默认受控目录（供无状态 `completeSimple` 使用）。 */
-  private resolveDefaultSafeDir(): string {
+  /** 获取并创建受控 channels 隔离工作目录。 */
+  private ensureChannelsWsDir(safeWs: string, reason: string): string {
     const channelsRoot = this.deps.bus.CallFn({
-      from: 'model-runner', plugin: 'resources', fn: 'getRuntimeDir', args: ['channels'],
-      reason: '获取受控 channels 目录作为轻量 ACP 会话工作目录',
+      from: 'model-runner', plugin: 'resources', fn: 'getRuntimeDir', args: ['channels'], reason,
     });
-    const dirPath = path.resolve(channelsRoot, 'ws_default');
+    const dirPath = path.resolve(channelsRoot, `ws_${safeWs}`);
     fs.mkdirSync(dirPath, { recursive: true });
     return dirPath;
+  }
+
+  /** 解析默认受控目录（供无状态 `completeSimple` 使用）。 */
+  private resolveDefaultSafeDir(): string {
+    return this.ensureChannelsWsDir('default', '获取受控 channels 目录作为轻量 ACP 会话工作目录');
   }
 
   /** 按工作区与主人身份解析 ACP 会话隔离工作目录 `cwd`。 */
@@ -531,59 +484,37 @@ export class AcpRunnerManager {
     const isOwner = request.session.读取扩展数据('isOwner') !== false;
     if (rawWsId === 'default' && isOwner) {
       const cfg = this.deps.bus.ReadVal({
-        from: 'model-runner', plugin: 'resources', key: 'config',
-        reason: '读取配置快照解析主人默认工作区的源码根目录',
+        from: 'model-runner', plugin: 'resources', key: 'config', reason: '读取配置快照解析主人默认工作区的源码根目录',
       });
       const playground = recordUtils.isPlainObject(cfg.raw.playground) ? cfg.raw.playground : undefined;
       let sourceRoot = '';
-      if (playground !== undefined) {
+      if (playground) {
         sourceRoot = recordUtils.readStringField({ record: playground, keys: ['source_root', 'sourceRoot'] });
       }
       if (sourceRoot.length > 0 && fs.existsSync(sourceRoot)) return path.resolve(sourceRoot);
     }
-    const channelsRoot = this.deps.bus.CallFn({
-      from: 'model-runner', plugin: 'resources', fn: 'getRuntimeDir', args: ['channels'],
-      reason: '获取受控 channels 根目录定位隔离工作区物理路径',
-    });
     const safeWs = rawWsId.replace(/[^A-Za-z0-9_-]/gu, '_') || 'default';
-    const wsDir = path.resolve(channelsRoot, `ws_${safeWs}`);
-    fs.mkdirSync(wsDir, { recursive: true });
-    return wsDir;
+    return this.ensureChannelsWsDir(safeWs, '获取受控 channels 根目录定位隔离工作区物理路径');
   }
 
   /** 结合当前会话扩展字段与持久化绑定表解析目标 ACP 会话 ID。 */
   private resolveSessionBinding(
-    providerId: string,
-    request: ChatRequest,
-    bindingsPath: string,
+    providerId: string, request: ChatRequest, bindingsPath: string,
   ): ResolvedAcpSessionBinding {
-    // 1. 优先复用当前会话实例已绑定的 agyConversationId（Web 多轮续聊直通）
     const state = loadBindingsFile(bindingsPath);
     const seedSet = new Set(Object.values(state.botSeeds));
-    const rawExt = request.session.读取扩展数据('agyConversationId');
-    const extId = typeof rawExt === 'string' ? rawExt.trim() : '';
-    if (extId.length > 0) {
-      return { existingId: extId, scopeToken: '', isSeeded: seedSet.has(extId), isResumed: true };
-    }
-
-
-    // 2. 飞书等按回合建会话的渠道通过 scopeSessions 与一次性 botSeeds 持久衔接原记忆
-    const rawChan = request.session.读取扩展数据('channel');
-    const channel = typeof rawChan === 'string' ? rawChan.trim() : '';
-    const rawBot = request.session.读取扩展数据('botId');
-    const botId = typeof rawBot === 'string' ? rawBot.trim() : '';
-    const rawScope = request.session.读取扩展数据('scopeKey');
-    const scopeKey = typeof rawScope === 'string' ? rawScope.trim() : '';
+    const readExt = (key: string): string => recordUtils.readNonEmptyText({ value: request.session.读取扩展数据(key) });
+    const extId = readExt('agyConversationId');
+    if (extId.length > 0) return { existingId: extId, scopeToken: '', isSeeded: seedSet.has(extId), isResumed: true };
+    const [channel, botId, scopeKey] = [readExt('channel'), readExt('botId'), readExt('scopeKey')];
     if (channel !== 'feishu' || botId.length === 0 || scopeKey.length === 0) {
       return { existingId: '', scopeToken: '', isSeeded: false, isResumed: false };
     }
-
     const scopeToken = `${providerId}:${botId}:${scopeKey}`;
     const boundId = state.scopeSessions[scopeToken];
     if (typeof boundId === 'string' && boundId.length > 0) {
       return { existingId: boundId, scopeToken, isSeeded: seedSet.has(boundId), isResumed: true };
     }
-
     const seededId = state.botSeeds[botId];
     const claimedBy = state.claimedSeeds[botId] ?? '';
     if (typeof seededId === 'string' && seededId.length > 0 && (claimedBy.length === 0 || claimedBy === scopeToken)) {
@@ -595,69 +526,51 @@ export class AcpRunnerManager {
     return { existingId: '', scopeToken, isSeeded: false, isResumed: false };
   }
 
+  /** 新建并登记一条 `AcpConnection`。 */
+  private spawnConnection(connKey: string, executablePath: string, proxy: string | undefined): AcpConnection {
+    const conn = new AcpConnection({
+      executablePath, env: this.deps.buildChildEnv(proxy),
+      onDead: () => { if (this.connections.get(connKey) === conn) this.connections.delete(connKey); },
+    });
+    this.connections.set(connKey, conn);
+    return conn;
+  }
+
   /** 获取或懒启动目标供应商对应的常驻 `AcpConnection` 并完成握手（空闲超 45 分钟自动换新）。 */
-  private async getOrCreateConnection(
-    provider: ProviderConfig,
-    executablePath: string,
-  ): Promise<{ readonly conn: AcpConnection; readonly reused: boolean }> {
+  private async getOrCreateConnection(provider: ProviderConfig, executablePath: string) {
     const connKey = `${provider.id}|${executablePath}|${provider.proxy ?? ''}`;
     let conn = this.connections.get(connKey);
-    let reused = false;
     if (conn !== undefined && conn.isAlive() && conn.isIdleExpired(Date.now())) {
       this.connections.delete(connKey);
       conn.dispose();
       conn = undefined;
     }
-    if (conn !== undefined && conn.isAlive()) {
-      reused = true;
-    } else {
-      conn = new AcpConnection({
-        executablePath,
-        env: this.deps.buildChildEnv(provider.proxy),
-        onDead: () => {
-          if (this.connections.get(connKey) === conn) this.connections.delete(connKey);
-        },
-      });
-      this.connections.set(connKey, conn);
-    }
+    const reused = conn !== undefined && conn.isAlive();
+    if (!reused) conn = this.spawnConnection(connKey, executablePath, provider.proxy);
+    const activeConn = conn as AcpConnection;
     try {
-      await conn.ensureInitialized();
+      await activeConn.ensureInitialized();
+      return { conn: activeConn, reused };
     } catch (err: unknown) {
       if (reused && isRetryableStaleConnError(err)) {
-        conn.dispose();
-        const fresh = new AcpConnection({
-          executablePath,
-          env: this.deps.buildChildEnv(provider.proxy),
-          onDead: () => {
-            if (this.connections.get(connKey) === fresh) this.connections.delete(connKey);
-          },
-        });
-        this.connections.set(connKey, fresh);
+        activeConn.dispose();
+        const fresh = this.spawnConnection(connKey, executablePath, provider.proxy);
         await fresh.ensureInitialized();
         return { conn: fresh, reused: false };
       }
       throw err;
     }
-    return { conn, reused };
   }
 
   /** 在常驻连接中确保目标会话已通过 `session/resume` 恢复或通过 `session/new` 新建。 */
-  private async ensureAcpSession(
-    conn: AcpConnection,
-    existingId: string,
-    cwd: string,
-  ): Promise<{ readonly sessionId: string; readonly resumed: boolean }> {
-    if (existingId.length > 0 && conn.openedSessions.has(existingId)) {
-      return { sessionId: existingId, resumed: true };
-    }
+  private async ensureAcpSession(conn: AcpConnection, existingId: string, cwd: string) {
+    if (existingId.length > 0 && conn.openedSessions.has(existingId)) return { sessionId: existingId, resumed: true };
     if (existingId.length > 0) {
       try {
         await conn.sendRpc('session/resume', { sessionId: existingId, cwd, mcpServers: [] }, ACP_CONTROL_TIMEOUT_MS);
         conn.openedSessions.add(existingId);
         return { sessionId: existingId, resumed: true };
-      } catch {
-        // 历史会话文件缺失或损坏时自动回退新建会话，避免阻断用户回复。
-      }
+      } catch { /* 历史会话文件缺失或损坏时自动回退新建会话 */ }
     }
     const created = await conn.sendRpc('session/new', { cwd, mcpServers: [] }, ACP_CONTROL_TIMEOUT_MS);
     const newId = recordUtils.readStringField({ record: created, keys: ['sessionId'] });
@@ -682,17 +595,12 @@ export class AcpRunnerManager {
     readonly signal: AbortSignal;     /** 中止信号 */
   }): Promise<string> {
     if (input.signal.aborted) throw new Error('上游模型请求已中止');
-    const onAbort = (): void => {
-      input.conn.sendNotification('session/cancel', { sessionId: input.sessionId });
-    };
+    const onAbort = (): void => { input.conn.sendNotification('session/cancel', { sessionId: input.sessionId }); };
     input.signal.addEventListener('abort', onAbort, { once: true });
     input.conn.beginTurnCapture(input.sessionId);
     try {
-      await input.conn.sendRpc(
-        'session/prompt',
-        { sessionId: input.sessionId, prompt: [{ type: 'text', text: input.promptText }] },
-        input.timeoutMs,
-      );
+      const prompt = [{ type: 'text', text: input.promptText }];
+      await input.conn.sendRpc('session/prompt', { sessionId: input.sessionId, prompt }, input.timeoutMs);
       return input.conn.endTurnCapture(input.sessionId).trim();
     } catch (err) {
       input.conn.endTurnCapture(input.sessionId);

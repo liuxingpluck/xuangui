@@ -1,70 +1,35 @@
-/**
- * 积木 AI 机器人提示词分段、独立提示词文件、外置中继路由与自动标题助手（归属 `bots` 插件，v0.8.106）：
- * 1. 提示词与文件：维护 DeepSeek Harness 基础段、积木 AI 覆盖段（含画布/前后台分工）与 `prompts/` 目录按序解析；
- * 2. 中继：提供 `config.yaml` `relay` 多级动态分流路由；
- * 3. 静默标题：每轮对话收敛后在 `bus.trace.RunSilent` 静默域中异步提炼 8~16 字目的标题并落盘；
- * 4. 上游调用方：由 `src/plugins/bots/Index.ts` 与 `src/flow/B1_Message.ts` 调用。
- */
-
-
-// ======================================= 0. 提示词模板、窗口与标题常量 =======================================
+/** 机器人提示词分段、独立提示词文件、外置中继路由与自动标题助手（归属 `bots` 插件）。 */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Bus } from '../../Bus.ts';
 import * as tracer from '../../trace/Tracer.ts';
-import type {
-  ConfigSnapshot,
-  PromptSegmentRecord,
-  SessionInstance,
-} from '../../types/Types.ts';
+import type { ConfigSnapshot, PromptSegmentRecord, SessionInstance } from '../../types/Types.ts';
 import * as pathGuard from '../../utils/PathGuard.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 
-/** 运行中会话摘要里用户首句的最大保留字符数。 */
+
+// ======================================= 0. 提示词模板、窗口与标题常量 =======================================
+
 const FIRST_TEXT_MAX_CHARS = 60;
-
-/** 提示词存储相对根目录前缀（统一展示给前端与轨迹日志）。 */
 export const PROMPT_DIR_PREFIX = 'prompts/';
-
-/** 第一段 DeepSeek Harness 原始英文基础提示词默认文件名。 */
 export const DSH_BASE_FILE_NAME = '01_dsh_base.md';
-
-/** 第二段积木 AI 身份、工具与画布覆盖提示词默认文件名。 */
 export const JIMU_OVERRIDE_FILE_NAME = '02_jimu_override.md';
-
-/** 机器人专属提示词文件所在子目录名。 */
 const BOTS_SUBDIR_NAME = 'bots';
-
-/** 机器人文件 ID 安全白名单正则（防止目录穿越）。 */
 const SAFE_BOT_ID_RE = /^[\p{L}\p{N}_-]{1,64}$/u;
-
-
-/** 自动提炼纯文本标题的最大保留字符数。 */
 const MAX_AUTO_TITLE_CHARS = 24;
-
-/** 提炼标题时附带最近用户与助手文本的最大摘要长度。 */
 const TITLE_SNIPPET_CHARS = 350;
-
-/** 轻量标题提炼单次请求的回复 Token 上限。 */
 const TITLE_MAX_TOKENS = 512;
-
-/** 不支持直接走 HTTP 轻量单轮总结的非直连模型协议集合。 */
 const NON_DIRECT_TITLE_APIS = new Set<string>(['external-relay', 'agy-cli', 'agy-acp']);
 
-/** 标题提炼专用轻量系统提示词。 */
-const TITLE_SYSTEM_PROMPT = [
-  '你是对话标题提炼器。请结合最近指令、助手回复与已有标题，提炼一个 8~16 个字的简短目的标题',
-  '（准确说明用户想完成什么目标或任务）。只输出纯文本标题本身，不要输出引号、书名号、标点符号、序号或 Markdown。',
-].join('');
+const TITLE_SYSTEM_PROMPT = '你是对话标题提炼器。请结合最近指令、助手回复与已有标题，提炼一个 8~16 个字的简短目的标题'
+  + '（准确说明用户想完成什么目标或任务）。只输出纯文本标题本身，不要输出引号、书名号、标点符号、序号或 Markdown。';
 
-/** DeepSeek Harness 英文基础身份段。 */
 export const HARNESS_BASE_PROMPT = [
   'You are an AI agent powered by DeepSeek Harness.',
   'You are a helpful, accurate, and reliable AI assistant.',
   'Follow the persona, user preferences, and available tool definitions provided below.',
 ].join('\n');
 
-/** 内嵌交互画布协议引导段（拼入 JIMU_OVERRIDE_PROMPT）。 */
 export const JIMU_CANVAS_PROMPT = [
   '【内嵌交互画布】',
   '当回复涉及复杂流程、规则分支、系统架构或层级知识拆解，或用户要求画成画布/流程图/思维导图时，',
@@ -81,7 +46,6 @@ export const JIMU_CANVAS_PROMPT = [
   '要求：jimu-canvas 代码块内 JSON 必须严格合法（双引号、无尾逗号、无注释）。',
 ].join('\n');
 
-/** 前后台会话分工与模型思考强度默认准则段。 */
 export const JIMU_WORK_DELEGATION_PROMPT = [
   '【前后台会话分工与思考强度规则】',
   '前台会话（front）负责快速承接与最终汇总；当任务涉及拆解创建多条工作清单、多文件检索修改、'
@@ -91,7 +55,6 @@ export const JIMU_WORK_DELEGATION_PROMPT = [
     + '不支持思考档位的模型默认不传思考参数。',
 ].join('\n');
 
-/** 积木 AI 身份、并发工具、画布与前后台分工覆盖段。 */
 export const JIMU_OVERRIDE_PROMPT = [
   '【身份与工具覆盖】',
   '以上基础段中的身份描述与任何旧工具名称一律以本段为准：你是「积木 AI」平台上的机器人助手。',
@@ -100,19 +63,14 @@ export const JIMU_OVERRIDE_PROMPT = [
   '若下文出现「同机器人运行中会话」段，请据此判断用户这句新消息是否在补充、纠正或取消前序任务；',
   '需要时可调用 listRunningSessions 查看最新状态，调用 stopSession 停止已过时的前序会话，但不能停止当前会话自身。',
   '若需要将补充指令或追问投递给同机器人的其他运行中或已结束会话继续处理，可调用 append_to_session（不能投递给当前会话自身或已归档会话）。',
-  '',
-  JIMU_CANVAS_PROMPT,
-  '',
-  JIMU_WORK_DELEGATION_PROMPT,
+  '', JIMU_CANVAS_PROMPT, '', JIMU_WORK_DELEGATION_PROMPT,
 ].join('\n');
 
 
 // ======================================= 1. 提示词分段格式化与独立 prompts/ 文件管理 =======================================
 
 /** 读取会话归属的机器人 ID（未写入时返回 default）。 */
-export function 读取机器人编号(input: {
-  readonly session: SessionInstance;  /** 目标会话实例 */
-}): string {
+export function 读取机器人编号(input: { readonly session: SessionInstance /** 目标会话实例 */ }): string {
   const rawBotId = input.session.读取扩展数据('botId');
   return typeof rawBotId === 'string' && rawBotId.length > 0 ? rawBotId : 'default';
 }
@@ -124,16 +82,14 @@ export function 构造运行中会话段(input: {
   readonly nowMs: number;                           /** 当前时间戳 */
 }): string {
   if (input.sessions.length === 0) return '';
-  const lines: string[] = [
-    `【同机器人运行中会话】除当前会话 ${input.currentId} 外，还有 ${String(input.sessions.length)} 个会话正在运行：`,
-  ];
+  const lines = [`【同机器人运行中会话】除当前会话 ${input.currentId} 外，还有 ${String(input.sessions.length)} 个会话正在运行：`];
   for (const session of input.sessions) {
     const startedAt = session.runStartedAt;
     const startClock = tracer.FormatClockMs(new Date(startedAt)).slice(0, 8);
     const elapsedSec = Math.max(0, Math.round((input.nowMs - startedAt) / 1000));
     const userMsgs = session.messages.filter((m) => m.role === 'user');
-    const lastUserText = userMsgs[userMsgs.length - 1]?.text ?? '';
-    const headline = recordUtils.clipSingleLine({ text: lastUserText, maxChars: FIRST_TEXT_MAX_CHARS });
+    const rawLast = userMsgs[userMsgs.length - 1]?.text ?? '';
+    const headline = recordUtils.clipSingleLine({ text: rawLast, maxChars: FIRST_TEXT_MAX_CHARS });
     lines.push(`- ${session.row.id} | 开始 ${startClock} | 已运行 ${String(elapsedSec)} 秒 | 用户首句：${headline}`);
   }
   return lines.join('\n');
@@ -154,36 +110,25 @@ function writeDefaultPromptIfMissing(filePath: string, content: string): void {
 function readSafePromptText(filePath: string): string {
   const stat = pathGuard.安全读取链接状态({ targetPath: filePath });
   if (stat === undefined || stat.isSymbolicLink() || !stat.isFile()) return '';
-  try {
-    return fs.readFileSync(filePath, 'utf8').trim();
-  } catch {
-    return '';
-  }
+  try { return fs.readFileSync(filePath, 'utf8').trim(); } catch { return ''; }
 }
 
 /** 按优先级解析机器人专属提示词段：磁盘 `prompts/bots/<botId>.md` 优先，否则回退内联 `systemPrompt`。 */
-function resolveBotSpecificPrompt(promptsDir: string, botId: string, botSystemPrompt: string): {
-  readonly text: string;       /** 命中的提示词正文 */
-  readonly relPath: string;    /** 相对来源路径标识 */
-} | undefined {
+function resolveBotSpecificPrompt(promptsDir: string, botId: string, botSystemPrompt: string) {
   const inlineText = botSystemPrompt.trim();
   let fallback: { readonly text: string; readonly relPath: string } | undefined;
   if (inlineText.length > 0) fallback = { text: inlineText, relPath: 'inline:config.yaml' };
   if (promptsDir.length === 0 || !SAFE_BOT_ID_RE.test(botId)) return fallback;
-
   const botsDir = path.resolve(promptsDir, BOTS_SUBDIR_NAME);
   const botFile = path.resolve(botsDir, `${botId}.md`);
   if (!pathGuard.严格位于目录内({ rootPath: botsDir, targetPath: botFile, allowRoot: false })) return fallback;
-
   const diskText = readSafePromptText(botFile);
-  if (diskText.length === 0) return fallback;
-  return { text: diskText, relPath: `${PROMPT_DIR_PREFIX}${BOTS_SUBDIR_NAME}/${botId}.md` };
+  if (diskText.length > 0) return { text: diskText, relPath: `${PROMPT_DIR_PREFIX}${BOTS_SUBDIR_NAME}/${botId}.md` };
+  return fallback;
 }
 
 /** 确保独立提示词目录 <dataDir>/prompts/ 存在，并自动种入 01_dsh_base.md 与 02_jimu_override.md。 */
-export function 初始化提示词目录(input: {
-  readonly bus: Bus;  /** 强类型总线门面 */
-}): string {
+export function 初始化提示词目录(input: { readonly bus: Bus /** 强类型总线门面 */ }): string {
   const promptsDir = input.bus.CallFn({
     from: 'bots', plugin: 'resources', fn: 'getRuntimeDir', args: ['prompts'],
     reason: '初始化：确保独立系统提示词目录 <dataDir>/prompts/ 存在',
@@ -203,17 +148,12 @@ export function 解析机器人提示词清单(input: {
   readonly segments: PromptSegmentRecord[];    /** 结构化分段明细 */
   readonly paths: string[];                    /** 相对路径列表 */
 } {
-  let baseText = '';
-  if (input.promptsDir.length > 0) {
-    baseText = readSafePromptText(path.join(input.promptsDir, DSH_BASE_FILE_NAME));
-  }
-  if (baseText.length === 0) baseText = HARNESS_BASE_PROMPT;
-  let overrideText = '';
-  if (input.promptsDir.length > 0) {
-    overrideText = readSafePromptText(path.join(input.promptsDir, JIMU_OVERRIDE_FILE_NAME));
-  }
-  if (overrideText.length === 0) overrideText = JIMU_OVERRIDE_PROMPT;
-
+  const loadOrFallback = (fileName: string, fallback: string): string => {
+    if (input.promptsDir.length === 0) return fallback;
+    return readSafePromptText(path.join(input.promptsDir, fileName)) || fallback;
+  };
+  const baseText = loadOrFallback(DSH_BASE_FILE_NAME, HARNESS_BASE_PROMPT);
+  const overrideText = loadOrFallback(JIMU_OVERRIDE_FILE_NAME, JIMU_OVERRIDE_PROMPT);
   const baseRel = `${PROMPT_DIR_PREFIX}${DSH_BASE_FILE_NAME}`;
   const overrideRel = `${PROMPT_DIR_PREFIX}${JIMU_OVERRIDE_FILE_NAME}`;
   const contents = [baseText, overrideText];
@@ -222,7 +162,6 @@ export function 解析机器人提示词清单(input: {
     { order: 2, name: 'jimu_override', path: overrideRel, chars: overrideText.length },
   ];
   const paths = [baseRel, overrideRel];
-
   const botSpecific = resolveBotSpecificPrompt(input.promptsDir, input.botId, input.botSystemPrompt);
   if (botSpecific !== undefined) {
     contents.push(botSpecific.text);
@@ -235,36 +174,36 @@ export function 解析机器人提示词清单(input: {
 
 // ======================================= 2. 外置中继路由 =======================================
 
+/** 从对象读取候选字符串字段。 */
+function str(record: Record<string, unknown>, keys: readonly string[]): string {
+  return recordUtils.readStringField({ record, keys });
+}
+
 /** 判断入站规则列表首条命中项并返回目标 helper 名称。 */
 function matchRuleList(list: unknown, match: (rec: Record<string, unknown>) => boolean): string {
   if (!Array.isArray(list)) return '';
   for (const item of list) {
     if (!recordUtils.isPlainObject(item) || !match(item)) continue;
-    const helper = recordUtils.readStringField({ record: item, keys: ['helper', 'worker', 'workerId'] });
+    const helper = str(item, ['helper', 'worker', 'workerId']);
     if (helper.length > 0) return helper;
   }
   return '';
 }
 
 /** 检查消息正文是否命中 `relay.helpers[]` 中声明的前缀指令，命中则剥离前缀并返回目标 helper。 */
-function matchHelperPrefix(helpers: unknown, text: string, hasRelayBinding: boolean): {
-  readonly workerId: string;    /** 命中的外置节点名 */
-  readonly text: string;        /** 剥离前缀后的正文 */
-} | undefined {
+function matchHelperPrefix(helpers: unknown, text: string, hasRelayBinding: boolean) {
   if (!Array.isArray(helpers)) return undefined;
   const trimmed = text.trimStart();
   for (const item of helpers) {
-    if (!recordUtils.isPlainObject(item)) continue;
-    if (item.enabled === false) continue;
+    if (!recordUtils.isPlainObject(item) || item.enabled === false) continue;
     if (item.only_relay_bots === true && !hasRelayBinding) continue;
-    const helperName = recordUtils.readStringField({ record: item, keys: ['name', 'helper', 'worker'] });
+    const helperName = str(item, ['name', 'helper', 'worker']);
     if (helperName.length === 0 || !Array.isArray(item.prefixes)) continue;
     const hitPrefix = item.prefixes.find(
       (p): p is string => typeof p === 'string' && p.length > 0 && trimmed.startsWith(p),
     );
     if (hitPrefix === undefined) continue;
-    const stripped = trimmed.slice(hitPrefix.length).trim();
-    return { workerId: helperName, text: stripped.length > 0 ? stripped : text };
+    return { workerId: helperName, text: trimmed.slice(hitPrefix.length).trim() || text };
   }
   return undefined;
 }
@@ -278,52 +217,37 @@ export function 解析外置中继路由(input: {
   readonly sender: string;                        /** 发信人标识 */
   readonly metadata?: Record<string, unknown>;    /** 可选渠道元数据 */
   readonly text: string;                          /** 原始入站正文 */
-}): {
-  readonly workerId: string;    /** 最终目标中继工作节点 */
-  readonly text: string;        /** 最终透传正文 */
-} {
+}): { readonly workerId: string; readonly text: string } {
   const fallback = { workerId: input.defaultWorker, text: input.text };
-  if (!recordUtils.isPlainObject(input.config.raw) || !recordUtils.isPlainObject(input.config.raw.relay)) {
-    return fallback;
-  }
-  const rawRelay = input.config.raw.relay;
+  const rawCfg = input.config.raw;
+  if (!recordUtils.isPlainObject(rawCfg) || !recordUtils.isPlainObject(rawCfg.relay)) return fallback;
+  const rawRelay = rawCfg.relay;
   const meta = recordUtils.toPlainObject(input.metadata);
-  const chatId = recordUtils.readStringField({ record: meta, keys: ['chatId', 'chat_id'] });
-  const chatType = recordUtils.readStringField({ record: meta, keys: ['chatType', 'chat_type'] });
-  let senderOpenId = recordUtils.readStringField({ record: meta, keys: ['senderOpenId', 'sender_open_id'] });
+  const chatId = str(meta, ['chatId', 'chat_id']);
+  const chatType = str(meta, ['chatType', 'chat_type']);
+  let senderOpenId = str(meta, ['senderOpenId', 'sender_open_id']);
   if (senderOpenId.length === 0 && input.sender.startsWith('ou_')) senderOpenId = input.sender;
   const isOwner = meta.isOwner === true;
   const isP2p = chatType === 'p2p' || (chatType.length === 0 && senderOpenId.length > 0);
+  const matchesBot = (r: Record<string, unknown>): boolean => str(r, ['bot', 'bot_id']) === input.botId;
 
   if (isOwner && chatId.length > 0) {
-    const ownerGroupWorker = matchRuleList(
-      rawRelay.owner_group_direct,
-      (r) => recordUtils.readStringField({ record: r, keys: ['bot', 'bot_id'] }) === input.botId
-        && recordUtils.readStringField({ record: r, keys: ['chat_id', 'chatId'] }) === chatId,
-    );
-    if (ownerGroupWorker.length > 0) return { workerId: ownerGroupWorker, text: input.text };
+    const matchGrp = (r: Record<string, unknown>): boolean => matchesBot(r) && str(r, ['chat_id', 'chatId']) === chatId;
+    const w = matchRuleList(rawRelay.owner_group_direct, matchGrp);
+    if (w.length > 0) return { workerId: w, text: input.text };
   }
   if (isOwner && isP2p) {
-    const ownerP2pWorker = matchRuleList(
-      rawRelay.owner_p2p_direct,
-      (r) => recordUtils.readStringField({ record: r, keys: ['bot', 'bot_id'] }) === input.botId,
-    );
-    if (ownerP2pWorker.length > 0) return { workerId: ownerP2pWorker, text: input.text };
+    const w = matchRuleList(rawRelay.owner_p2p_direct, matchesBot);
+    if (w.length > 0) return { workerId: w, text: input.text };
   }
-
-  const exclusiveWorker = matchRuleList(
-    rawRelay.exclusive_bots,
-    (r) => recordUtils.readStringField({ record: r, keys: ['bot', 'bot_id'] }) === input.botId,
-  );
-  const hasRelayBinding = input.defaultWorker.length > 0 || exclusiveWorker.length > 0;
-  const prefixHit = matchHelperPrefix(rawRelay.helpers, input.text, hasRelayBinding);
+  const exclusiveWorker = matchRuleList(rawRelay.exclusive_bots, matchesBot);
+  const hasRelay = input.defaultWorker.length > 0 || exclusiveWorker.length > 0;
+  const prefixHit = matchHelperPrefix(rawRelay.helpers, input.text, hasRelay);
   if (prefixHit !== undefined) {
     if (isOwner || input.channel === 'web') return prefixHit;
     if (input.defaultWorker.length > 0 && prefixHit.workerId === input.defaultWorker) return prefixHit;
   }
-
-  if (exclusiveWorker.length > 0) return { workerId: exclusiveWorker, text: input.text };
-  return fallback;
+  return exclusiveWorker.length > 0 ? { workerId: exclusiveWorker, text: input.text } : fallback;
 }
 
 
@@ -332,14 +256,12 @@ export function 解析外置中继路由(input: {
 /** 清洗模型返回的候选标题文本：去除引号、书名号、Markdown/列表前缀与换行，截断至最多 24 字符。 */
 export function cleanSessionTitleText(rawText: string): string {
   if (typeof rawText !== 'string') return '';
-  const lines = rawText.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line.length > 0);
-  const firstLine = lines[0];
+  const firstLine = rawText.split(/\r?\n/u).map((l) => l.trim()).find((l) => l.length > 0);
   if (firstLine === undefined) return '';
-  let cleaned = firstLine.replace(/\s{2,}/gu, ' ').trim();
-  cleaned = cleaned.replace(/^(?:\d+[.、]\s*|[-*•]\s+)/u, '').trim();
+  let cleaned = firstLine.replace(/\s{2,}/gu, ' ').trim().replace(/^(?:\d+[.、]\s*|[-*•]\s+)/u, '').trim();
   for (let pass = 0; pass < 2; pass += 1) {
-    cleaned = cleaned.replace(/^["'“”‘’《》「」【】`*#\s]+/gu, '');
-    cleaned = cleaned.replace(/["'“”‘’《》「」【】`*。.,，！!？?:：;；\s]+$/gu, '').trim();
+    cleaned = cleaned.replace(/^["'“”‘’《》「」【】`*#\s]+/gu, '')
+      .replace(/["'“”‘’《》「」【】`*。.,，！!？?:：;；\s]+$/gu, '').trim();
   }
   if (cleaned.length <= MAX_AUTO_TITLE_CHARS) return cleaned;
   return cleaned.slice(0, MAX_AUTO_TITLE_CHARS).trim();
@@ -349,18 +271,14 @@ export function cleanSessionTitleText(rawText: string): string {
 function buildTitleUserPrompt(session: SessionInstance): string {
   const parts: string[] = [];
   const rawExisting = session.读取扩展数据('title');
-  if (typeof rawExisting === 'string' && rawExisting.trim().length > 0) {
-    parts.push(`当前已有标题：${rawExisting.trim()}`);
-  }
-  let lastUserText = '';
+  if (typeof rawExisting === 'string' && rawExisting.trim().length > 0) parts.push(`当前已有标题：${rawExisting.trim()}`);
   for (let i = session.messages.length - 1; i >= 0; i -= 1) {
     const msg = session.messages[i];
     if (msg !== undefined && msg.role === 'user' && msg.text.trim().length > 0) {
-      lastUserText = msg.text.trim().slice(0, TITLE_SNIPPET_CHARS);
+      parts.push(`最近用户提问：${msg.text.trim().slice(0, TITLE_SNIPPET_CHARS)}`);
       break;
     }
   }
-  if (lastUserText.length > 0) parts.push(`最近用户提问：${lastUserText}`);
   const replySnippet = session.row.reply.trim().slice(0, TITLE_SNIPPET_CHARS);
   if (replySnippet.length > 0) parts.push(`本轮回复摘要：${replySnippet}`);
   return parts.join('\n');
@@ -368,7 +286,6 @@ function buildTitleUserPrompt(session: SessionInstance): string {
 
 /** 解析可用于本轮异步标题提炼的实际轻量直连模型标识（优先本会话直连模型，其次 flash/mini 轻量模型）。 */
 function resolveTitleSummaryModel(bus: Bus, sessionModel: string): string {
-  // 1. 若会话自身使用直连模型协议，优先复用以保持一致
   const ownModel = sessionModel.trim();
   if (ownModel.length > 0) {
     const resolved = bus.CallFn({
@@ -377,23 +294,14 @@ function resolveTitleSummaryModel(bus: Bus, sessionModel: string): string {
     });
     if (resolved !== undefined && !NON_DIRECT_TITLE_APIS.has(resolved.provider.api)) return ownModel;
   }
-
-
-  // 2. 外置中继等非直连会话回退扫描直连供应商，优先挑 flash/mini 轻量档
   const config = bus.ReadVal({ from: 'bots', plugin: 'resources', key: 'config', reason: '外置中继会话自动提炼标题时查找默认可用轻量模型' });
   const directModels = Object.entries(config.providers)
-    .filter(([, provider]) => !NON_DIRECT_TITLE_APIS.has(provider.api))
-    .flatMap(([providerId, provider]) =>
-      provider.models
-        .map((m) => m.trim())
-        .filter((id) => id.length > 0)
-        .map((id) => ({ id, full: `${providerId}/${id}` })),
-    );
-  const fastHit = directModels.find((m) => {
-    const lower = m.id.toLowerCase();
-    return lower.includes('flash') || lower.includes('mini');
-  });
-  return fastHit !== undefined ? fastHit.full : (directModels[0]?.full ?? '');
+    .filter(([, p]) => !NON_DIRECT_TITLE_APIS.has(p.api))
+    .flatMap(([pid, p]) => p.models.map((m) => m.trim())
+      .filter((id) => id.length > 0)
+      .map((id) => ({ id, full: `${pid}/${id}` })));
+  const fastHit = directModels.find((m) => m.id.toLowerCase().includes('flash') || m.id.toLowerCase().includes('mini'));
+  return fastHit?.full ?? directModels[0]?.full ?? '';
 }
 
 /** 响应 `session/change` 事件：若满足条件，在 `bus.trace.RunSilent` 静默上下文触发后台标题提炼。 */
@@ -403,46 +311,31 @@ export function scheduleSessionTitleUpdate(input: {
   readonly signal: AbortSignal;          /** 停机中止信号 */
   readonly isDisposed: () => boolean;    /** 卸载状态谓词 */
 }): void {
-  // 1. 过滤停机态、非 done 态、归档会话、手动标题与 CLI 临时对话
   const { bus, session, signal, isDisposed } = input;
-  if (isDisposed() || signal.aborted) return;
-  if (session.row.state !== 'done' || session.row.reply.trim().length === 0) return;
+  if (isDisposed() || signal.aborted || session.row.state !== 'done' || session.row.reply.trim().length === 0) return;
   if (session.row.archived === true || session.读取扩展数据('archived') === true) return;
   if (session.读取扩展数据('titleSource') === 'manual' || session.读取扩展数据('channel') === 'cli') return;
   const modelName = session.row.model.trim();
   if (modelName.length === 0) return;
-
-
-  // 2. 确认 model-runner 在线并解析可用轻量直连模型与提炼提示词
   const runnerOnline = bus.CallFn({
     from: 'bots', plugin: 'resources', fn: 'isPluginOnline', args: ['model-runner'],
     reason: '自动提炼会话标题前检查 model-runner 是否在线',
   });
   if (!runnerOnline) return;
   const summaryModel = resolveTitleSummaryModel(bus, modelName);
-  if (summaryModel.length === 0) return;
-  const userPrompt = buildTitleUserPrompt(session);
-  if (userPrompt.trim().length === 0) return;
+  const userPrompt = summaryModel.length > 0 ? buildTitleUserPrompt(session) : '';
+  if (summaryModel.length === 0 || userPrompt.trim().length === 0) return;
 
-
-  // 3. 在静默总线域异步请求模型并回写自动标题（任何异常均静默消化）
   bus.trace.RunSilent(() => {
     void (async () => {
+      const req = {
+        model: summaryModel, systemPrompt: TITLE_SYSTEM_PROMPT, userPrompt, maxTokens: TITLE_MAX_TOKENS, signal,
+      };
       const rawTitle = await bus.CallFn({
-        from: 'bots',
-        plugin: 'model',
-        fn: 'completeSimple',
-        args: [{
-          model: summaryModel,
-          systemPrompt: TITLE_SYSTEM_PROMPT,
-          userPrompt,
-          maxTokens: TITLE_MAX_TOKENS,
-          signal,
-        }],
+        from: 'bots', plugin: 'model', fn: 'completeSimple', args: [req],
         reason: '对话完成后调用轻量模型单轮提炼会话目的标题',
       });
-      if (isDisposed() || signal.aborted) return;
-      if (session.读取扩展数据('titleSource') === 'manual') return;
+      if (isDisposed() || signal.aborted || session.读取扩展数据('titleSource') === 'manual') return;
       if (session.row.archived === true || session.读取扩展数据('archived') === true) return;
       const cleaned = cleanSessionTitleText(rawTitle);
       if (cleaned.length === 0) return;
@@ -450,8 +343,6 @@ export function scheduleSessionTitleUpdate(input: {
         from: 'bots', plugin: 'sessions', fn: 'setTitle',
         args: [{ sessionId: session.row.id, title: cleaned, source: 'auto' }], reason: '持久化并缓存每轮异步提炼的简短会话目的标题',
       });
-    })().catch(() => {
-      // 标题提炼属于静默后台增强，网络或停机取消错误绝不外抛影响主对话。
-    });
+    })().catch(() => { /* 标题提炼异常静默消化 */ });
   });
 }

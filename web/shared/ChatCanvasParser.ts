@@ -10,32 +10,20 @@ import type * as canvasTypes from '../types/DomainTypes.ts';
 
 // ======================================= 常量定义与基础对象/文本测量工具 =======================================
 
-/** 触发聊天内嵌画布渲染的 Markdown 代码块语言白名单。 */
-export const CANVAS_CODE_LANGUAGES: ReadonlySet<string> = new Set(['jimu-canvas', 'mindmap', 'flowchart']);
-
-/** 画布视口缩放最小与最大倍率。 */
+const CANVAS_CODE_LANGUAGES: ReadonlySet<string> = new Set(['jimu-canvas', 'mindmap', 'flowchart']);
 export const CANVAS_MIN_SCALE = 0.2;
 export const CANVAS_MAX_SCALE = 3.0;
-
-/** 内嵌卡片高度、顶栏与世界画布留白常量（像素）。 */
 const INLINE_MIN_H = 300;
 const INLINE_HEAD_H = 44;
 const WORLD_PAD = 36;
-
-/** 合法流程图节点视觉类别集合。 */
 const VALID_FLOW_KINDS = new Set<string>(['start', 'decision', 'step', 'end']);
 
-/** 判断 Markdown 围栏代码块语言标识是否属于内嵌交互画布协议。 */
 export function isChatCanvasLanguage(input: { readonly lang: string }): boolean {
   return CANVAS_CODE_LANGUAGES.has(input.lang.trim().toLowerCase());
 }
 
-/** 判断未知值是否为非数组普通对象。 */
-function isRec(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
+const isRec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** 从对象按候选键名顺序提取首个非空裁剪字符串。 */
 function readStr(rec: Record<string, unknown>, keys: readonly string[]): string {
   for (const k of keys) {
     const v = rec[k];
@@ -45,7 +33,6 @@ function readStr(rec: Record<string, unknown>, keys: readonly string[]): string 
   return '';
 }
 
-/** 估算单个字符的视觉宽度单位（全角 1.0，大写 0.66，其余 0.56）。 */
 function charUnits(ch: string): number {
   const c = ch.codePointAt(0);
   if (c === undefined) return 0.56;
@@ -53,12 +40,9 @@ function charUnits(ch: string): number {
   return c >= 65 && c <= 90 ? 0.66 : 0.56;
 }
 
-/** 按最大视觉行宽对节点文案进行中英文兼容折行并计算节点盒尺寸。 */
 function measureBox(
-  label: string,
-  cfg: canvasTypes.NodeTextMeasureConfig,
+  label: string, cfg: canvasTypes.NodeTextMeasureConfig,
 ): { readonly lines: readonly string[]; readonly width: number; readonly height: number } {
-  // 1. 逐段按字符视觉宽度切分折行，并在达到 maxLines 上限时标记截断
   const lines: string[] = [];
   let truncated = false;
   for (const para of label.replace(/\r\n/gu, '\n').split('\n')) {
@@ -78,9 +62,6 @@ function measureBox(
     if (cur && lines.length < cfg.maxLines) lines.push(cur);
     if (truncated) break;
   }
-
-
-  // 2. 处理空文案兜底与截断省略号，再估算节点盒宽高
   if (lines.length === 0) lines.push('未命名');
   if (truncated) {
     const last = Array.from(lines[lines.length - 1] ?? '');
@@ -190,29 +171,52 @@ export function parseChatCanvasSpec(input: {
 
 // ======================================= 思维导图与流程图自动排版引擎 =======================================
 
+const MINDMAP_CFGS: readonly canvasTypes.NodeTextMeasureConfig[] = [
+  {
+    fontSize: 14.5, lineHeight: 21, maxUnitsPerLine: 14, maxLines: 3,
+    padX: 22, padY: 13, minWidth: 136, maxWidth: 264,
+  },
+  {
+    fontSize: 13, lineHeight: 19, maxUnitsPerLine: 13, maxLines: 3,
+    padX: 16, padY: 10, minWidth: 104, maxWidth: 220,
+  },
+  {
+    fontSize: 12.5, lineHeight: 18, maxUnitsPerLine: 12, maxLines: 4,
+    padX: 14, padY: 9, minWidth: 92, maxWidth: 204,
+  },
+];
+const FLOW_CFGS: Record<'decision' | 'terminal' | 'step', canvasTypes.NodeTextMeasureConfig> = {
+  decision: {
+    fontSize: 13, lineHeight: 19, maxUnitsPerLine: 11.5, maxLines: 3,
+    padX: 28, padY: 12, minWidth: 140, maxWidth: 256,
+  },
+  terminal: {
+    fontSize: 13, lineHeight: 19, maxUnitsPerLine: 12.5, maxLines: 2,
+    padX: 24, padY: 10, minWidth: 112, maxWidth: 224,
+  },
+  step: {
+    fontSize: 13, lineHeight: 19, maxUnitsPerLine: 14, maxLines: 4,
+    padX: 16, padY: 11, minWidth: 128, maxWidth: 248,
+  },
+};
+const MM_VARIANTS = ['root', 'branch', 'sub', 'leaf'] as const;
+
+function makeLayoutEdge(input: {
+  id: string; source: string; target: string; hasArrow: boolean; isBackEdge: boolean; depth: number; label: string;
+}): canvasTypes.CanvasLayoutEdge {
+  return { ...input, pathD: '', startX: 0, startY: 0, endX: 0, endY: 0, labelX: 0, labelY: 0, labelWidth: 0 };
+}
+
 /** 思维导图自顶向下居中树状排版。 */
 function layoutMindmap(spec: canvasTypes.MindmapCanvasSpec): canvasTypes.ChatCanvasLayoutResult {
-  // 1. 按节点深度定义文本测宽配置并自底向上递归测算子树总宽度
   type MNode = {
     readonly spec: canvasTypes.MindmapNodeSpec; readonly lines: readonly string[];
     readonly width: number; readonly height: number; readonly fontSize: number; readonly lineHeight: number;
     readonly children: readonly MNode[]; readonly subtreeW: number; readonly childrenW: number;
     x: number; y: number;
   };
-  const getCfgByDepth = (d: number): canvasTypes.NodeTextMeasureConfig => {
-    if (d === 0) return {
-      fontSize: 14.5, lineHeight: 21, maxUnitsPerLine: 14, maxLines: 3,
-      padX: 22, padY: 13, minWidth: 136, maxWidth: 264,
-    };
-    if (d === 1) return {
-      fontSize: 13, lineHeight: 19, maxUnitsPerLine: 13, maxLines: 3, padX: 16, padY: 10, minWidth: 104, maxWidth: 220,
-    };
-    return {
-      fontSize: 12.5, lineHeight: 18, maxUnitsPerLine: 12, maxLines: 4, padX: 14, padY: 9, minWidth: 92, maxWidth: 204,
-    };
-  };
   const measure = (s: canvasTypes.MindmapNodeSpec): MNode => {
-    const cfg = getCfgByDepth(s.depth);
+    const cfg = MINDMAP_CFGS[Math.min(2, s.depth)]!;
     const box = measureBox(s.label, cfg);
     const children = s.children.map(measure);
     const childrenW = children.reduce((acc, c, i) => acc + c.subtreeW + (i > 0 ? 24 : 0), 0);
@@ -222,32 +226,24 @@ function layoutMindmap(spec: canvasTypes.MindmapCanvasSpec): canvasTypes.ChatCan
     };
   };
 
-
-  // 2. 自顶向下居中摆放全部节点并收集父子连线，最后计算画布外包围盒
   const nodes: canvasTypes.CanvasLayoutNode[] = [];
   const edges: canvasTypes.CanvasLayoutEdge[] = [];
-  const getVariant = (d: number): 'root' | 'branch' | 'sub' | 'leaf' => {
-    if (d === 0) return 'root';
-    if (d === 1) return 'branch';
-    return d === 2 ? 'sub' : 'leaf';
-  };
   const place = (n: MNode, leftX: number, topY: number): void => {
     n.x = Math.round(leftX + n.subtreeW / 2 - n.width / 2);
     n.y = Math.round(topY);
     nodes.push({
       id: n.spec.id, label: n.spec.label, lines: n.lines, x: n.x, y: n.y, width: n.width, height: n.height,
-      fontSize: n.fontSize, lineHeight: n.lineHeight, variant: getVariant(n.spec.depth),
+      fontSize: n.fontSize, lineHeight: n.lineHeight, variant: MM_VARIANTS[Math.min(3, n.spec.depth)]!,
       depth: n.spec.depth, branchIndex: n.spec.branchIndex,
     });
     let cx = leftX + (n.subtreeW - n.childrenW) / 2;
     const cy = n.y + n.height + 54;
     for (const ch of n.children) {
       place(ch, cx, cy);
-      edges.push({
-        id: `${n.spec.id}->${ch.spec.id}`, source: n.spec.id, target: ch.spec.id, pathD: '',
-        startX: 0, startY: 0, endX: 0, endY: 0, hasArrow: false, isBackEdge: false,
-        depth: n.spec.depth, label: '', labelX: 0, labelY: 0, labelWidth: 0,
-      });
+      edges.push(makeLayoutEdge({
+        id: `${n.spec.id}->${ch.spec.id}`, source: n.spec.id, target: ch.spec.id,
+        hasArrow: false, isBackEdge: false, depth: n.spec.depth, label: '',
+      }));
       cx += ch.subtreeW + 24;
     }
   };
@@ -263,13 +259,9 @@ function layoutMindmap(spec: canvasTypes.MindmapCanvasSpec): canvasTypes.ChatCan
 
 /** 流程图 DFS 回边检测、Kahn 拓扑分层、重心排序与居中摆放。 */
 function layoutFlowchart(spec: canvasTypes.FlowchartCanvasSpec): canvasTypes.ChatCanvasLayoutResult {
-  // 1. 构建邻接表与入度表，执行 DFS 识别有向环回边集合
   const outEdges = new Map<string, number[]>(spec.nodes.map((n) => [n.id, []]));
   const inDeg = new Map<string, number>(spec.nodes.map((n) => [n.id, 0]));
-  spec.edges.forEach((e, i) => {
-    outEdges.get(e.from)?.push(i);
-    inDeg.set(e.to, (inDeg.get(e.to) ?? 0) + 1);
-  });
+  spec.edges.forEach((e, i) => { outEdges.get(e.from)?.push(i); inDeg.set(e.to, (inDeg.get(e.to) ?? 0) + 1); });
   const prio = (n: canvasTypes.FlowchartNodeSpec): number => {
     if (n.kind === 'start') return 0;
     return (inDeg.get(n.id) ?? 0) === 0 ? 1 : 2;
@@ -288,12 +280,8 @@ function layoutFlowchart(spec: canvasTypes.FlowchartCanvasSpec): canvasTypes.Cha
     }
     onStack.delete(id);
   };
-  for (const n of [...spec.nodes].sort((a, b) => prio(a) - prio(b))) {
-    if (!visited.has(n.id)) dfs(n.id);
-  }
+  for (const n of [...spec.nodes].sort((a, b) => prio(a) - prio(b))) if (!visited.has(n.id)) dfs(n.id);
 
-
-  // 2. 剔除回边后执行 Kahn 拓扑分层并按前驱重心对每层节点重排以减少交叉
   const orderMap = new Map(spec.nodes.map((n, i) => [n.id, i]));
   const fwdOut = new Map<string, string[]>(spec.nodes.map((n) => [n.id, []]));
   const fwdIn = new Map<string, string[]>(spec.nodes.map((n) => [n.id, []]));
@@ -317,8 +305,8 @@ function layoutFlowchart(spec: canvasTypes.FlowchartCanvasSpec): canvasTypes.Cha
       if (left === 0) queue.push(nxt);
     }
   }
-  const maxLv = Math.max(0, ...layerMap.values());
-  const layers: canvasTypes.FlowchartNodeSpec[][] = Array.from({ length: maxLv + 1 }, () => []);
+  const layerCount = Math.max(0, ...layerMap.values()) + 1;
+  const layers: canvasTypes.FlowchartNodeSpec[][] = Array.from({ length: layerCount }, () => []);
   for (const n of spec.nodes) layers[layerMap.get(n.id) ?? 0]?.push(n);
   const slotMap = new Map<string, number>();
   const bary = (id: string): number => {
@@ -337,23 +325,10 @@ function layoutFlowchart(spec: canvasTypes.FlowchartCanvasSpec): canvasTypes.Cha
     bucket.forEach((n, slot) => slotMap.set(n.id, slot));
   });
 
-
-  // 3. 测算各节点盒模型并按层水平居中摆放，随后生成有向边与画布边界
-  const getCfg = (k: canvasTypes.FlowNodeKind): canvasTypes.NodeTextMeasureConfig => {
-    if (k === 'decision') return {
-      fontSize: 13, lineHeight: 19, maxUnitsPerLine: 11.5, maxLines: 3,
-      padX: 28, padY: 12, minWidth: 140, maxWidth: 256,
-    };
-    if (k === 'start' || k === 'end') return {
-      fontSize: 13, lineHeight: 19, maxUnitsPerLine: 12.5, maxLines: 2,
-      padX: 24, padY: 10, minWidth: 112, maxWidth: 224,
-    };
-    return {
-      fontSize: 13, lineHeight: 19, maxUnitsPerLine: 14, maxLines: 4, padX: 16, padY: 11, minWidth: 128, maxWidth: 248,
-    };
-  };
   const boxes = new Map(spec.nodes.map((n) => {
-    const cfg = getCfg(n.kind);
+    let cfg = FLOW_CFGS.step;
+    if (n.kind === 'decision') cfg = FLOW_CFGS.decision;
+    else if (n.kind === 'start' || n.kind === 'end') cfg = FLOW_CFGS.terminal;
     return [n.id, { ...measureBox(n.label, cfg), fontSize: cfg.fontSize, lineHeight: cfg.lineHeight }] as const;
   }));
   const rowSizes = layers.map((b) => ({
@@ -387,11 +362,10 @@ function layoutFlowchart(spec: canvasTypes.FlowchartCanvasSpec): canvasTypes.Cha
     const src = byId.get(e.from);
     const dst = byId.get(e.to);
     if (!src || !dst) return;
-    edges.push({
-      id: `flow-edge-${String(idx)}-${src.id}-${dst.id}`, source: src.id, target: dst.id, pathD: '',
-      startX: 0, startY: 0, endX: 0, endY: 0, hasArrow: true, isBackEdge: backSet.has(idx) || dst.depth < src.depth,
-      depth: src.depth, label: e.label ?? '', labelX: 0, labelY: 0, labelWidth: 0,
-    });
+    edges.push(makeLayoutEdge({
+      id: `flow-edge-${String(idx)}-${src.id}-${dst.id}`, source: src.id, target: dst.id, hasArrow: true,
+      isBackEdge: backSet.has(idx) || dst.depth < src.depth, depth: src.depth, label: e.label ?? '',
+    }));
   });
   const maxR = layoutNodes.reduce((m, i) => Math.max(m, i.x + i.width), WORLD_PAD + maxW);
   const maxB = layoutNodes.reduce((m, i) => Math.max(m, i.y + i.height), Math.max(WORLD_PAD + 80, cy - 66));

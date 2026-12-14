@@ -1,11 +1,4 @@
-/**
- * 积木 AI 零脚本执行文档纯文本提取与受控附件解析工具（归属 `src/utils/`，零总线与零插件耦合，v0.8.109）：
- * 1. 纯内存与 `node:zlib` 结构化解析 `.docx` / `.xlsx` / `.pptx` / `.pdf` 及纯文本（UTF-8 / GB18030）；
- * 2. 严格限制原始文件 ≤20 MiB、解压总字节 ≤16 MiB、ZIP 条目 ≤256，免疫 Zip Bomb 且绝不执行宏或外部脚本；
- * 3. 提供按 Bot / 工作区白名单严格隔离的入站附件引用扫描与文本提取拼装，供中继队列、内置模型与 HTTP 接口复用；
- * 4. 核心导出：`isOfficeOrPdfFileName`、`isExtractableDocFileName`、`extractDocTextFromBuffer`、
- *    `extractDocTextFromFile`、`resolveScopedAttachmentExtracts`。
- */
+/** 零脚本执行文档纯文本提取与受控附件解析工具（支持 Office/PDF/纯文本，带 Zip Bomb 防护与作用域隔离）。 */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
@@ -15,41 +8,24 @@ import * as pathGuard from './PathGuard.ts';
 
 // ======================================= 一、安全预算常量、支持格式集合与结果契约 =======================================
 
-/** 支持文档提取的单个原始文件最大体积（20 MiB，兼容含图片的 Word/PDF）。 */
 export const MAX_DOC_RAW_BYTES = 20 * 1024 * 1024;
-/** 单份 ZIP / PDF 解压累计输出字节预算上限（16 MiB，防 Zip Bomb / 压缩炸弹）。 */
 const MAX_UNZIP_TOTAL_BYTES = 16 * 1024 * 1024;
-/** 单份 ZIP 中央目录最多扫描条目数上限。 */
 const MAX_ZIP_ENTRIES = 256;
-/** 单份附件自动注入提示词时的默认最大字符数。 */
 export const DEFAULT_EXTRACT_MAX_CHARS = 12_000;
-/** 单轮消息自动扫描并提取的最大附件数量。 */
 const MAX_SCOPED_ATTACHMENTS = 6;
 
-/** 需要结构化解压提取的办公文档、电子书与 PDF 后缀集合。 */
-const OFFICE_OR_PDF_EXTS = new Set<string>([
-  '.docx', '.xlsx', '.xls', '.ods', '.pptx', '.pdf', '.epub', '.rtf',
-]);
-
-/** 支持直接按纯文本读取的常见文本与代码文件后缀集合。 */
+const OFFICE_OR_PDF_EXTS = new Set<string>(['.docx', '.xlsx', '.xls', '.ods', '.pptx', '.pdf', '.epub', '.rtf']);
 const PLAIN_TEXT_EXTS = new Set<string>([
   '.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.jsonl', '.yaml', '.yml',
   '.xml', '.html', '.htm', '.log', '.ini', '.conf', '.ts', '.tsx', '.js', '.mjs',
   '.py', '.rs', '.go', '.java', '.sql', '.sh',
 ]);
-
-/** 常见 XML 命名实体映射表。 */
-const XML_ENTITY_MAP: Record<string, string> = {
-  lt: '<', gt: '>', amp: '&', quot: '"', apos: "'", nbsp: ' ',
-};
-
-/** 匹配消息文本中飞书或本地渠道保存的相对附件路径正则。 */
+const XML_ENTITY_MAP: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'", nbsp: ' ' };
+const PDF_ESC_BYTES: Record<string, number> = { n: 10, r: 13, t: 9, b: 8, f: 12 };
 const CHANNEL_ATT_REF_RE = new RegExp(
   'channels/((?:ch_feishu_|ch_bot_|ws_)[^\\s\\]"\'>\\\\/]+)/(\\d{4}-\\d{2}-\\d{2})/attachments/([^\\s\\]"\'>\\\\/]+)',
   'gu',
 );
-
-/** 匹配消息文本中 Web 端上传的站内附件编号正则。 */
 const WEB_ATT_REF_RE = /(?:\.\/|\/)?api\/attachments\/(att_(\d{8})_[a-f0-9]{12})\b/gu;
 
 /** 提取出的文档逻辑类别。 */
@@ -77,16 +53,22 @@ export function isExtractableDocFileName(fileName: string): boolean {
   return OFFICE_OR_PDF_EXTS.has(ext) || PLAIN_TEXT_EXTS.has(ext);
 }
 
+/** 校验目标路径是否为受控根目录内的真实普通文件（拒绝符号链接与越界）。 */
+function resolveRealFileInsideRoot(rootPath: string, targetPath: string): string | undefined {
+  if (!pathGuard.严格位于目录内({ rootPath, targetPath, allowRoot: false })) return undefined;
+  const stat = pathGuard.安全读取链接状态({ targetPath });
+  if (stat === undefined || stat.isSymbolicLink() || !stat.isFile()) return undefined;
+  const realFile = fs.realpathSync.native(targetPath);
+  if (!pathGuard.严格位于目录内({ rootPath, targetPath: realFile, allowRoot: false })) return undefined;
+  return realFile;
+}
+
 /** 解码 XML 命名实体与十进制/十六进制字符引用。 */
 function decodeXmlEntities(raw: string): string {
   return raw.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/gu, (full, body: string) => {
-    if (body.startsWith('#x') || body.startsWith('#X')) {
-      const code = Number.parseInt(body.slice(2), 16);
-      if (Number.isFinite(code) && code > 0 && code <= 0x10ffff) return String.fromCodePoint(code);
-      return full;
-    }
     if (body.startsWith('#')) {
-      const code = Number.parseInt(body.slice(1), 10);
+      const isHex = body[1] === 'x' || body[1] === 'X';
+      const code = Number.parseInt(body.slice(isHex ? 2 : 1), isHex ? 16 : 10);
       if (Number.isFinite(code) && code > 0 && code <= 0x10ffff) return String.fromCodePoint(code);
       return full;
     }
@@ -102,8 +84,7 @@ function normalizeExtractedText(raw: string): string {
     const code = unified.charCodeAt(i);
     if (code >= 32 || code === 9 || code === 10) cleaned += unified[i] ?? '';
   }
-  const lines = cleaned.split('\n').map((line) => line.replace(/[ \t]+$/u, ''));
-  return lines.join('\n').replace(/\n{3,}/gu, '\n\n').trim();
+  return cleaned.split('\n').map((line) => line.replace(/[ \t]+$/u, '')).join('\n').replace(/\n{3,}/gu, '\n\n').trim();
 }
 
 /** 将提取文本按可选字符上限封口为标准 `DocExtractResult`。 */
@@ -117,9 +98,17 @@ function clipDocResult(kind: DocExtractKind, rawText: string, maxChars?: number)
   return { kind, text: normalized, totalChars, truncated: false };
 }
 
+/** 按压缩方法解压单个 ZIP 条目切片（仅支持 STORED=0 与 DEFLATE=8）。 */
+function inflateZipSlice(slice: Buffer, method: number, maxOutputLength: number): Buffer | undefined {
+  try {
+    if (method === 0) return slice.length <= maxOutputLength ? slice : undefined;
+    if (method === 8) return zlib.inflateRawSync(slice, { maxOutputLength });
+    return undefined;
+  } catch { return undefined; }
+}
+
 /** 从 PKZIP 缓冲区按中央目录安全解压匹配条目（严格受总解压字节与条目数上限保护）。 */
 function readZipEntries(buffer: Buffer, filterFn: (name: string) => boolean): Map<string, Buffer> {
-  // 1. 从文件尾部定位 EOCD 签名（0x06054b50），兼容最长 64KB 注释区
   const out = new Map<string, Buffer>();
   if (buffer.length < 22) return out;
   const minPos = Math.max(0, buffer.length - 65_557);
@@ -128,8 +117,6 @@ function readZipEntries(buffer: Buffer, filterFn: (name: string) => boolean): Ma
     if (buffer.readUInt32LE(pos) === 0x06054b50) { eocd = pos; break; }
   }
   if (eocd < 0) return out;
-
-  // 2. 遍历中央目录并在解压总预算内提取命中条目
   const cdCount = Math.min(buffer.readUInt16LE(eocd + 10), MAX_ZIP_ENTRIES);
   let cursor = buffer.readUInt32LE(eocd + 16);
   let usedBytes = 0;
@@ -147,24 +134,12 @@ function readZipEntries(buffer: Buffer, filterFn: (name: string) => boolean): Ma
     const dataStart = lhOff + 30 + buffer.readUInt16LE(lhOff + 26) + buffer.readUInt16LE(lhOff + 28);
     if (dataStart + compSize > buffer.length || usedBytes >= MAX_UNZIP_TOTAL_BYTES) continue;
     const rawSlice = buffer.subarray(dataStart, dataStart + compSize);
-    const remain = MAX_UNZIP_TOTAL_BYTES - usedBytes;
-    const inflated = inflateZipSlice(rawSlice, method, remain);
+    const inflated = inflateZipSlice(rawSlice, method, MAX_UNZIP_TOTAL_BYTES - usedBytes);
     if (inflated === undefined) continue;
     usedBytes += inflated.length;
     out.set(name, inflated);
   }
   return out;
-}
-
-/** 按压缩方法解压单个 ZIP 条目切片（仅支持 STORED=0 与 DEFLATE=8）。 */
-function inflateZipSlice(slice: Buffer, method: number, maxOutputLength: number): Buffer | undefined {
-  try {
-    if (method === 0) return slice.length <= maxOutputLength ? slice : undefined;
-    if (method === 8) return zlib.inflateRawSync(slice, { maxOutputLength });
-    return undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 /** 提取名称末尾数字序号，供工作表与幻灯片自然升序排列。 */
@@ -176,32 +151,27 @@ function trailingNumber(name: string): number {
 
 // ===================================== 三、Office（DOCX / XLSX / PPTX）与 PDF 纯文本解析器 =====================================
 
-/** 将 WordprocessingML XML 转换为按段落与表格保留换行的纯文本。 */
-function wordXmlToText(xml: string): string {
-  const withBreaks = xml
-    .replace(/<\/w:(?:p|tr)>|<w:(?:br|cr)[^>]*\/>/gu, '\n')
-    .replace(/<\/w:tc>|<w:tab[^>]*\/>/gu, '\t')
-    .replace(/<[^>]+>/gu, '');
-  return decodeXmlEntities(withBreaks);
-}
-
 /** 提取 `.docx` 缓冲区正文（依次包含页眉、主文档与页脚）。 */
 function extractDocxText(buffer: Buffer): string {
-  const entries = readZipEntries(buffer, (name) => (
-    name === 'word/document.xml'
-    || /^word\/(?:header|footer)\d*\.xml$/u.test(name)
+  const entries = readZipEntries(buffer, (n) => (
+    n === 'word/document.xml' || /^word\/(?:header|footer)\d*\.xml$/u.test(n)
   ));
   if (entries.size === 0) return '';
-  const headers = [...entries.keys()].filter((k) => k.startsWith('word/header')).sort();
-  const footers = [...entries.keys()].filter((k) => k.startsWith('word/footer')).sort();
-  const ordered = [...headers];
-  if (entries.has('word/document.xml')) ordered.push('word/document.xml');
-  ordered.push(...footers);
+  const keys = [...entries.keys()];
+  const ordered = [
+    ...keys.filter((k) => k.startsWith('word/header')).sort(),
+    ...(entries.has('word/document.xml') ? ['word/document.xml'] : []),
+    ...keys.filter((k) => k.startsWith('word/footer')).sort(),
+  ];
   const parts: string[] = [];
   for (const key of ordered) {
     const raw = entries.get(key);
     if (raw === undefined) continue;
-    const text = normalizeExtractedText(wordXmlToText(raw.toString('utf8')));
+    const xml = raw.toString('utf8')
+      .replace(/<\/w:(?:p|tr)>|<w:(?:br|cr)[^>]*\/>/gu, '\n')
+      .replace(/<\/w:tc>|<w:tab[^>]*\/>/gu, '\t')
+      .replace(/<[^>]+>/gu, '');
+    const text = normalizeExtractedText(decodeXmlEntities(xml));
     if (text.length > 0) parts.push(text);
   }
   return parts.join('\n\n');
@@ -218,8 +188,8 @@ function extractXlsxCellValue(attrs: string, body: string, sharedStrings: readon
   return rawV.trim();
 }
 
-/** 解析 `.xlsx` 单个工作表 XML 中的单元格行文本。 */
-function parseXlsxSheetText(xml: string, sharedStrings: readonly string[]): string {
+/** 解析单个工作表 XML 为制表符分隔文本。 */
+function parseXlsxSheet(xml: string, sharedStrings: readonly string[]): string {
   const rows: string[] = [];
   for (const rowMatch of xml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/gu)) {
     const cells: string[] = [];
@@ -234,52 +204,45 @@ function parseXlsxSheetText(xml: string, sharedStrings: readonly string[]): stri
 
 /** 提取 `.xlsx` 缓冲区全部工作表纯文本。 */
 function extractXlsxText(buffer: Buffer): string {
-  const entries = readZipEntries(buffer, (name) => (
-    name === 'xl/sharedStrings.xml' || /^xl\/worksheets\/sheet\d+\.xml$/u.test(name)
+  const entries = readZipEntries(buffer, (n) => (
+    n === 'xl/sharedStrings.xml' || /^xl\/worksheets\/sheet\d+\.xml$/u.test(n)
   ));
   const sharedStrings: string[] = [];
   const ssBuf = entries.get('xl/sharedStrings.xml');
   if (ssBuf !== undefined) {
     for (const si of ssBuf.toString('utf8').matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/gu)) {
-      const joined = [...(si[1] ?? '').matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/gu)]
-        .map((m) => decodeXmlEntities(m[1] ?? ''))
-        .join('');
-      sharedStrings.push(joined);
+      const tMatches = [...(si[1] ?? '').matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/gu)];
+      sharedStrings.push(tMatches.map((m) => decodeXmlEntities(m[1] ?? '')).join(''));
     }
   }
   const sheetNames = [...entries.keys()]
     .filter((k) => k.startsWith('xl/worksheets/sheet'))
     .sort((a, b) => trailingNumber(a) - trailingNumber(b));
   const parts: string[] = [];
-  for (let i = 0; i < sheetNames.length; i += 1) {
-    const key = sheetNames[i];
-    const sheetBuf = key !== undefined ? entries.get(key) : undefined;
-    if (sheetBuf === undefined) continue;
-    const text = parseXlsxSheetText(sheetBuf.toString('utf8'), sharedStrings);
+  sheetNames.forEach((name, i) => {
+    const sheetBuf = entries.get(name);
+    const text = sheetBuf ? parseXlsxSheet(sheetBuf.toString('utf8'), sharedStrings) : '';
     if (text.length > 0) parts.push(`[工作表 ${String(i + 1)}]\n${text}`);
-  }
+  });
   return parts.join('\n\n');
 }
 
 /** 提取 `.pptx` 缓冲区全部幻灯片纯文本。 */
 function extractPptxText(buffer: Buffer): string {
-  const entries = readZipEntries(buffer, (name) => /^ppt\/slides\/slide\d+\.xml$/u.test(name));
+  const entries = readZipEntries(buffer, (n) => /^ppt\/slides\/slide\d+\.xml$/u.test(n));
   const slideNames = [...entries.keys()].sort((a, b) => trailingNumber(a) - trailingNumber(b));
   const parts: string[] = [];
-  for (let i = 0; i < slideNames.length; i += 1) {
-    const key = slideNames[i];
-    const buf = key !== undefined ? entries.get(key) : undefined;
-    if (buf === undefined) continue;
+  slideNames.forEach((name, i) => {
+    const buf = entries.get(name);
+    if (buf === undefined) return;
     const paragraphs: string[] = [];
     for (const pMatch of buf.toString('utf8').matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/gu)) {
       const line = [...(pMatch[1] ?? '').matchAll(/<a:t>([\s\S]*?)<\/a:t>/gu)]
-        .map((m) => decodeXmlEntities(m[1] ?? ''))
-        .join('')
-        .trim();
+        .map((m) => decodeXmlEntities(m[1] ?? '')).join('').trim();
       if (line.length > 0) paragraphs.push(line);
     }
     if (paragraphs.length > 0) parts.push(`[幻灯片 ${String(i + 1)}]\n${paragraphs.join('\n')}`);
-  }
+  });
   return parts.join('\n\n');
 }
 
@@ -306,10 +269,9 @@ function applyPdfBfRangeMatch(m: RegExpExecArray, cmap: Map<string, string>): vo
   if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi < lo || hi - lo > 2048) return;
   if (m[3] !== undefined) {
     const baseDst = Number.parseInt(m[3], 16);
-    const dstWidth = m[3].length;
     for (let k = lo; k <= hi; k += 1) {
       const srcKey = k.toString(16).toUpperCase().padStart(loHex.length, '0');
-      const dstHex = (baseDst + (k - lo)).toString(16).padStart(dstWidth, '0');
+      const dstHex = (baseDst + (k - lo)).toString(16).padStart(m[3].length, '0');
       cmap.set(srcKey, decodeHexCodeUnits(dstHex));
     }
     return;
@@ -345,11 +307,8 @@ function decodePdfLiteralString(raw: string): string {
     if (ch !== '\\') { bytes.push(ch.charCodeAt(0) & 0xff); continue; }
     i += 1;
     const next = raw[i] ?? '';
-    if (next === 'n') bytes.push(10);
-    else if (next === 'r') bytes.push(13);
-    else if (next === 't') bytes.push(9);
-    else if (next === 'b') bytes.push(8);
-    else if (next === 'f') bytes.push(12);
+    const mapped = PDF_ESC_BYTES[next];
+    if (mapped !== undefined) { bytes.push(mapped); }
     else if (next === '\r' || next === '\n') { /* 续行转义忽略 */ }
     else if (next >= '0' && next <= '7') {
       const oct = raw.slice(i, i + 3).match(/^[0-7]{1,3}/u)?.[0] ?? next;
@@ -390,6 +349,17 @@ function decodePdfHexString(hexRaw: string, cmap: ReadonlyMap<string, string>): 
   return Buffer.from(hex, 'hex').toString('latin1');
 }
 
+/** 解码单个 PDF 对象流（识别 `/FlateDecode` 压缩与普通未压缩文本流）。 */
+function decodePdfStreamSlice(rawSlice: Buffer, dictSlice: string, remain: number): Buffer | undefined {
+  if (/\/Subtype\s*\/Image\b/u.test(dictSlice)) return undefined;
+  if (!/\/FlateDecode\b/u.test(dictSlice)) return rawSlice.length <= remain ? rawSlice : undefined;
+  try {
+    return zlib.inflateSync(rawSlice, { maxOutputLength: remain });
+  } catch {
+    try { return zlib.inflateRawSync(rawSlice, { maxOutputLength: remain }); } catch { return undefined; }
+  }
+}
+
 /** 扫描 PDF 中全部原始与 FlateDecode 对象流文本（受解压总字节上限约束）。 */
 function collectPdfStreamTexts(buffer: Buffer): string[] {
   const streamToken = Buffer.from('stream');
@@ -419,19 +389,6 @@ function collectPdfStreamTexts(buffer: Buffer): string[] {
     texts.push(decoded.toString('latin1'));
   }
   return texts;
-}
-
-/** 解码单个 PDF 对象流（识别 `/FlateDecode` 压缩与普通未压缩文本流）。 */
-function decodePdfStreamSlice(rawSlice: Buffer, dictSlice: string, remain: number): Buffer | undefined {
-  const isFlate = /\/FlateDecode\b/u.test(dictSlice);
-  const isImage = /\/Subtype\s*\/Image\b/u.test(dictSlice);
-  if (isImage) return undefined;
-  if (!isFlate) return rawSlice.length <= remain ? rawSlice : undefined;
-  try {
-    return zlib.inflateSync(rawSlice, { maxOutputLength: remain });
-  } catch {
-    try { return zlib.inflateRawSync(rawSlice, { maxOutputLength: remain }); } catch { return undefined; }
-  }
 }
 
 /** 解码单个 PDF 文本字面量或十六进制 token。 */
@@ -480,8 +437,7 @@ function extractPdfText(buffer: Buffer): string {
 
 /** 解码纯文本缓冲区（优先严格 UTF-8，回退 GB18030，拒绝含 NUL 字节的二进制文件）。 */
 function decodePlainTextBuffer(buffer: Buffer): string | undefined {
-  if (buffer.length === 0) return undefined;
-  if (buffer.includes(0)) return undefined;
+  if (buffer.length === 0 || buffer.includes(0)) return undefined;
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(buffer);
   } catch {
@@ -492,10 +448,7 @@ function decodePlainTextBuffer(buffer: Buffer): string | undefined {
 
 // ======================================= 四、公开文档提取与受控作用域附件扫描 API =======================================
 
-/**
- * 从内存 Buffer 中零脚本提取常见办公文档、PDF 或纯文本正文。
- * 调用方：`extractDocTextFromFile`、单元测试探针与 HTTP 附件文本视图接口。
- */
+/** 从内存 Buffer 中零脚本提取常见办公文档、PDF 或纯文本正文。 */
 export function extractDocTextFromBuffer(input: {
   readonly buffer: Buffer;        /** 原始文件字节缓冲区 */
   readonly fileName: string;      /** 文件名（用于判定文档后缀） */
@@ -525,19 +478,13 @@ export function extractDocTextFromBuffer(input: {
 function mapRustDocKind(rawKind: string, ext: string): DocExtractKind {
   const k = rawKind.trim().toLowerCase();
   if (k === 'docx' || ext === '.docx') return 'docx';
-  if (k === 'xlsx' || k === 'xls' || k === 'ods' || ext === '.xlsx' || ext === '.xls' || ext === '.ods') {
-    return 'xlsx';
-  }
+  if (k === 'xlsx' || k === 'xls' || k === 'ods' || ext === '.xlsx' || ext === '.xls' || ext === '.ods') return 'xlsx';
   if (k === 'pptx' || ext === '.pptx') return 'pptx';
   if (k === 'pdf' || ext === '.pdf') return 'pdf';
   return 'text';
 }
 
-/**
- * 从本地普通文件安全读取并提取纯文本正文（禁止符号链接、限制 ≤20 MiB）。
- * 三级解析管线：1）优先纯 Rust `xgai-docparse`（<15ms）；2）回退内置零依赖 TS 提取器；3）扫描件 PDF/PPTX 回退 MinerU。
- * 调用方：`read_file` 工具、`GET /api/attachments/channel` 与 `resolveScopedAttachmentExtracts`。
- */
+/** 从本地普通文件安全读取并提取纯文本正文（禁止符号链接、限制 ≤20 MiB；三级管线：Rust -> TS -> MinerU）。 */
 export function extractDocTextFromFile(input: {
   readonly filePath: string;           /** 目标磁盘绝对路径 */
   readonly fileName?: string;          /** 可选展示文件名（缺省取路径 basename） */
@@ -549,14 +496,13 @@ export function extractDocTextFromFile(input: {
   if (stat.size <= 0 || stat.size > MAX_DOC_RAW_BYTES) return undefined;
   const displayName = input.fileName ?? path.basename(input.filePath);
   const ext = path.extname(displayName.trim()).toLowerCase();
-  const hasD3Root = typeof input.d3RuntimeRoot === 'string' && input.d3RuntimeRoot.length > 0;
+  let d3Root: string | undefined;
+  if (typeof input.d3RuntimeRoot === 'string' && input.d3RuntimeRoot.length > 0) d3Root = input.d3RuntimeRoot;
 
-  // 第一级：纯 Rust 极速文档解析器（非扫描件且正文非空直接短路返回）
   let rustScannedPdf = false;
-  const isRustTarget = OFFICE_OR_PDF_EXTS.has(ext) || ext === '.html' || ext === '.htm';
-  if (hasD3Root && input.d3RuntimeRoot !== undefined && isRustTarget) {
+  if (d3Root !== undefined && (OFFICE_OR_PDF_EXTS.has(ext) || ext === '.html' || ext === '.htm')) {
     const rustRes = d3RuntimeManager.tryExtractWithRustDocparse({
-      filePath: input.filePath, d3Root: input.d3RuntimeRoot, maxChars: input.maxChars,
+      filePath: input.filePath, d3Root, maxChars: input.maxChars,
     });
     if (rustRes !== undefined) {
       rustScannedPdf = rustRes.scannedPdf;
@@ -566,20 +512,17 @@ export function extractDocTextFromFile(input: {
     }
   }
 
-  // 第二级：内置零依赖 TS 结构化解析器
-  const buffer = fs.readFileSync(input.filePath);
-  const builtIn = extractDocTextFromBuffer({ buffer, fileName: displayName, maxChars: input.maxChars });
-
-  // 第三级：扫描图片型 PDF 或正文过短的复杂 PDF/PPTX 回退 MinerU OCR
+  const builtIn = extractDocTextFromBuffer({
+    buffer: fs.readFileSync(input.filePath), fileName: displayName, maxChars: input.maxChars,
+  });
   const needMinerU = (ext === '.pdf' || ext === '.pptx')
     && (rustScannedPdf || builtIn === undefined || builtIn.text.trim().length < 32);
-  if (needMinerU && hasD3Root && input.d3RuntimeRoot !== undefined) {
+  if (needMinerU && d3Root !== undefined) {
     const mineruText = d3RuntimeManager.tryExtractWithMinerU({
-      filePath: input.filePath, d3Root: input.d3RuntimeRoot, maxChars: input.maxChars,
+      filePath: input.filePath, d3Root, maxChars: input.maxChars,
     });
     if (mineruText !== undefined && mineruText.length > 0) {
-      const kind: DocExtractKind = ext === '.pptx' ? 'pptx' : 'pdf';
-      return clipDocResult(kind, mineruText, input.maxChars);
+      return clipDocResult(ext === '.pptx' ? 'pptx' : 'pdf', mineruText, input.maxChars);
     }
   }
   return builtIn;
@@ -587,31 +530,22 @@ export function extractDocTextFromFile(input: {
 
 /** 在受控渠道目录集合内解析单个 Web 站内附件（`att_YYYYMMDD_...`）实体路径与展示名。 */
 function locateScopedWebAttachment(
-  realChannelsRoot: string,
-  allowedChannelDirs: ReadonlySet<string>,
-  attId: string,
-  dayStamp: string,
-): { readonly filePath: string; readonly displayName: string } | undefined {
+  realChannelsRoot: string, allowedChannelDirs: ReadonlySet<string>, attId: string, dayStamp: string,
+) {
   const dayFolder = `${dayStamp.slice(0, 4)}-${dayStamp.slice(4, 6)}-${dayStamp.slice(6, 8)}`;
   for (const chDir of allowedChannelDirs) {
     const attDir = path.resolve(realChannelsRoot, chDir, dayFolder, 'attachments');
-    const metaPath = path.resolve(attDir, `${attId}.meta.json`);
-    if (!pathGuard.严格位于目录内({ rootPath: realChannelsRoot, targetPath: metaPath, allowRoot: false })) continue;
-    const metaStat = pathGuard.安全读取链接状态({ targetPath: metaPath });
-    if (metaStat === undefined || metaStat.isSymbolicLink() || !metaStat.isFile()) continue;
+    const metaPath = resolveRealFileInsideRoot(realChannelsRoot, path.resolve(attDir, `${attId}.meta.json`));
+    if (metaPath === undefined) continue;
     let fileName = '';
     try {
       const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as { readonly fileName?: unknown };
       if (typeof parsed.fileName === 'string') fileName = parsed.fileName.trim();
     } catch { continue; }
     if (fileName.length === 0 || !isExtractableDocFileName(fileName)) continue;
-    const ext = path.extname(fileName).toLowerCase();
-    const candidate = path.resolve(attDir, `${attId}${ext}`);
-    const fileStat = pathGuard.安全读取链接状态({ targetPath: candidate });
-    if (fileStat === undefined || fileStat.isSymbolicLink() || !fileStat.isFile()) continue;
-    const realFile = fs.realpathSync.native(candidate);
-    if (!pathGuard.严格位于目录内({ rootPath: realChannelsRoot, targetPath: realFile, allowRoot: false })) continue;
-    return { filePath: realFile, displayName: fileName };
+    const targetFile = path.resolve(attDir, `${attId}${path.extname(fileName).toLowerCase()}`);
+    const realFile = resolveRealFileInsideRoot(realChannelsRoot, targetFile);
+    if (realFile !== undefined) return { filePath: realFile, displayName: fileName };
   }
   return undefined;
 }
@@ -635,16 +569,11 @@ export function buildAllowedChannelDirs(input: {
   addBotId(input.botId ?? '');
   for (const childId of input.extraChildBotIds ?? []) addBotId(childId);
   const rawWs = (input.workspace ?? '').trim();
-  if (rawWs.length > 0 && pathGuard.SAFE_WORKSPACE_ID_RE.test(rawWs)) {
-    allowed.add(`ws_${rawWs}`);
-  }
+  if (rawWs.length > 0 && pathGuard.SAFE_WORKSPACE_ID_RE.test(rawWs)) allowed.add(`ws_${rawWs}`);
   return allowed;
 }
 
-/**
- * 扫描消息文本中引用的本作用域渠道附件与 Web 附件，在严格边界校验下提取并拼装只读正文块。
- * 安全边界：仅放行 `allowedChannelDirs` 白名单目录内的普通非敏感文件，杜绝跨 Bot / 越界读取。
- */
+/** 扫描消息文本中引用的本作用域渠道附件与 Web 附件，在严格边界校验下提取并拼装只读正文块。 */
 export function resolveScopedAttachmentExtracts(input: {
   readonly channelsRoot: string;                       /** 运行时 channels 根目录 */
   readonly messageTexts: readonly string[];            /** 待扫描的消息文本数组 */
@@ -652,7 +581,6 @@ export function resolveScopedAttachmentExtracts(input: {
   readonly maxPerFileChars?: number;                   /** 单附件提取字符上限（默认 12000） */
   readonly maxTotalChars?: number;                     /** 总提取字符上限（默认 24000） */
 }): string {
-  // 1. 快速短路：消息无附件路径或站内附件链接时零磁盘 I/O 返回
   const joined = input.messageTexts.join('\n');
   if (!joined.includes('channels/') && !joined.includes('/api/attachments/att_')) return '';
   if (!fs.existsSync(input.channelsRoot)) return '';
@@ -660,8 +588,7 @@ export function resolveScopedAttachmentExtracts(input: {
   const perFileCap = input.maxPerFileChars ?? DEFAULT_EXTRACT_MAX_CHARS;
   const totalCap = input.maxTotalChars ?? DEFAULT_EXTRACT_MAX_CHARS * 2;
 
-  // 2. 收集本作用域内合法且可提取的附件文件目标（去重，最多 6 个）
-  const targets: { readonly key: string; readonly filePath: string; readonly displayName: string }[] = [];
+  const targets: { readonly filePath: string; readonly displayName: string }[] = [];
   const seen = new Set<string>();
   for (const m of joined.matchAll(CHANNEL_ATT_REF_RE)) {
     if (targets.length >= MAX_SCOPED_ATTACHMENTS) break;
@@ -672,27 +599,22 @@ export function resolveScopedAttachmentExtracts(input: {
     if (seen.has(key) || !input.allowedChannelDirs.has(chDir)) continue;
     if (pathGuard.是否敏感文件名({ fileName }) || !isExtractableDocFileName(fileName)) continue;
     const fullPath = path.resolve(realChannelsRoot, chDir, dayDir, 'attachments', fileName);
-    if (!pathGuard.严格位于目录内({ rootPath: realChannelsRoot, targetPath: fullPath, allowRoot: false })) continue;
-    const stat = pathGuard.安全读取链接状态({ targetPath: fullPath });
-    if (stat === undefined || stat.isSymbolicLink() || !stat.isFile()) continue;
-    const realFile = fs.realpathSync.native(fullPath);
-    if (!pathGuard.严格位于目录内({ rootPath: realChannelsRoot, targetPath: realFile, allowRoot: false })) continue;
+    const realFile = resolveRealFileInsideRoot(realChannelsRoot, fullPath);
+    if (realFile === undefined) continue;
     seen.add(key);
-    targets.push({ key, filePath: realFile, displayName: fileName });
+    targets.push({ filePath: realFile, displayName: fileName });
   }
   for (const m of joined.matchAll(WEB_ATT_REF_RE)) {
     if (targets.length >= MAX_SCOPED_ATTACHMENTS) break;
     const attId = m[1] ?? '';
-    const dayStamp = m[2] ?? '';
     const key = `att:${attId}`;
     if (seen.has(key)) continue;
-    const found = locateScopedWebAttachment(realChannelsRoot, input.allowedChannelDirs, attId, dayStamp);
+    const found = locateScopedWebAttachment(realChannelsRoot, input.allowedChannelDirs, attId, m[2] ?? '');
     if (found === undefined) continue;
     seen.add(key);
-    targets.push({ key, filePath: found.filePath, displayName: found.displayName });
+    targets.push(found);
   }
 
-  // 3. 在总字符预算内逐个提取正文并格式化输出（若 d3runtime/mineru 已就绪则自动增强复杂 PDF/PPTX）
   const d3RuntimeRoot = path.resolve(realChannelsRoot, '..', 'd3runtime');
   const blocks: string[] = [];
   let usedChars = 0;
