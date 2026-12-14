@@ -173,6 +173,7 @@ export interface RunningSessionQuery {
 export interface MergedTurn {
   readonly session: SessionInstance;          /** 合并后开跑的会话实例 */
   readonly runResult: Promise<SessionRow>;    /** 会话主循环收工承诺 */
+  readonly baseTranscriptLen?: number;        /** 复用会话追加前的历史条数 */
 }
 
 /** 单条碎片消息在窗口收口后得到的结果。 */
@@ -196,6 +197,7 @@ export interface ReceiveMessageInput {
   readonly scopeKey?: string;                     /** 可选多租户/访客隔离域键 */
   readonly metadata?: Record<string, unknown>;    /** 可选渠道附加扩展元数据 */
   readonly mergeKey?: string;                     /** 可选自定义合并分组键 */
+  readonly newSession?: boolean;                  /** 是否强制新开独立前台会话 */
   readonly entryTrace?: EntryTraceSnapshot;       /** 可选入站入口与调用链追踪快照 */
 }
 

@@ -41,7 +41,7 @@ export function useVoiceInput(options: VoiceOptions) {
     if (!navigator.mediaDevices?.getUserMedia) {
       let msg = '当前环境不支持麦克风采集';
       if (typeof window !== 'undefined' && !window.isSecureContext) {
-        msg = '非 HTTPS 局域网地址被浏览器禁用麦克风，请用 https://192.168.3.106:30443/ 或 https://app.xuanguiyl.top/V100/ 访问';
+        msg = '非 HTTPS 局域网地址被浏览器禁用麦克风，请用 https://192.168.3.106:30086/ 或 https://app.xuanguiyl.top/V100/ 访问';
       }
       void message.warning(msg);
       return;

@@ -103,16 +103,22 @@ export const fetchSessionDetail = (
   'session', undefined as unknown as types.SessionDetail, '读取会话详情', i.silent,
 );
 
+const normSendAccepted = (r: types.SendMessageAsyncResult): types.SendMessageAsyncResult => ({
+  ...r,
+  baseTranscriptLen: asNum(r.baseTranscriptLen, 0),
+});
+
 export function sendMessageAsync(i: {
   readonly botId: string; readonly model?: string; readonly thinkingEffort?: types.ThinkingEffort;
   readonly executionMode?: 'auto' | 'approve'; readonly sessionId?: string;
-  readonly forkFromSessionId?: string; readonly text: string;
+  readonly forkFromSessionId?: string; readonly newSession?: boolean; readonly text: string;
 }): Promise<types.SendMessageAsyncResult> {
-  const body: Record<string, string> = { bot: i.botId, text: i.text, ...pickTrimmed(i, ['model', 'thinkingEffort']) };
+  const body: Record<string, unknown> = { bot: i.botId, text: i.text, ...pickTrimmed(i, ['model', 'thinkingEffort']) };
   if (i.executionMode === 'auto' || i.executionMode === 'approve') body.executionMode = i.executionMode;
   if (i.forkFromSessionId?.trim()) body.forkFromSessionId = i.forkFromSessionId.trim();
   else if (i.sessionId?.trim()) body.sessionId = i.sessionId.trim();
-  return post('./api/message/async', body, '提交异步对话消息');
+  if (i.newSession === true) body.newSession = true;
+  return post<types.SendMessageAsyncResult>('./api/message/async', body, '提交异步对话消息').then(normSendAccepted);
 }
 
 export const appendSessionMessage = (i: types.AppendSessionMessageInput): Promise<types.AppendSessionMessageResult> =>

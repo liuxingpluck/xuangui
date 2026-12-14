@@ -102,6 +102,7 @@ export class Bots extends cordis.Service {
 
   private readonly bus: Bus;
   private readonly batches = new Map<string, messageFlow.MergeBatchSlot>();
+  private readonly activeFrontByScope = new Map<string, string>();
   private readonly titleAbortController = new AbortController();
   private disposed = false;
   private readonly promptsDir: string;
@@ -161,13 +162,16 @@ export class Bots extends cordis.Service {
         item.reject(new Error('服务已关闭，消息尚未派发'));
       }
       this.batches.clear();
+      this.activeFrontByScope.clear();
       await this.readableDoc.close();
     });
   }
 
   /** 统一渠道收件入口：1 秒合并并开跑 20 位并发会话或投递至外置中继队列。 */
   receiveMessage(input: ReceiveMessageInput): Promise<MergeOutcome> {
-    return messageFlow.接收渠道消息({ bus: this.bus, batches: this.batches, input });
+    return messageFlow.接收渠道消息({
+      bus: this.bus, batches: this.batches, activeFrontByScope: this.activeFrontByScope, input,
+    });
   }
 
   /** 查询指定机器人当前实际生效的提示词相对路径列表。 */

@@ -242,9 +242,10 @@ function ChatCanvasInteractiveBody(props: {
 
   if (isFullscreen && typeof document !== 'undefined') {
     return (<>
-      <div className="jb-canvas-card jb-canvas-card--inline"
-        style={{ height: 56, alignItems: 'center', justifyContent: 'center' }}>
-        <span>画布正在全屏查看中…（按 Esc 退出）</span></div>
+      <div className="jb-canvas-card jb-canvas-card--inline jb-canvas-card--placeholder">
+        <span>画布正在全屏查看中…（按 Esc 退出）</span>
+        <antd.Button size="small" onClick={() => setIsFullscreen(false)}>退出全屏</antd.Button>
+      </div>
       {reactDom.createPortal(
         <div className="jb-canvas-fullscreen-portal" role="dialog" aria-modal="true" aria-label={layout.title}>
           {renderCard(true)}</div>, document.body,

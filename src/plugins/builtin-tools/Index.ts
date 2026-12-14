@@ -100,6 +100,7 @@ export function 构造内建工具清单(deps: {
       name: 'create_work_session', owner: 'builtin-tools', requiredParams: ['task'], sessionKinds: FRONT_ONLY_KINDS,
       description: '从当前前台会话一键创建并执行一个完整 work 并发工作会话（继承工作区与模型并记录分叉血缘）。',
       parameters: objSchema({
+        title: pStr('必填：8~18 字明确简短的子会话任务标题（展示在工作区与会话树中）'),
         task: pStr('交由 work 子会话执行的完整任务说明'),
         thinkingEffort: pStr('可选：后台 work 会话的思考强度，默认取次高档', recordUtils.ORDERED_THINKING_LEVELS),
       }, ['task']),

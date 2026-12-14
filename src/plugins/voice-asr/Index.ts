@@ -339,29 +339,45 @@ function cosineSim(a: readonly number[], b: readonly number[]): number {
   return denom > 0 ? dot / denom : 0;
 }
 
+function normalizeVec(vec: readonly number[]): number[] {
+  let normSq = 0;
+  for (const v of vec) normSq += v * v;
+  const norm = Math.sqrt(normSq);
+  return norm > 0 ? vec.map((v) => v / norm) : [...vec];
+}
+
 function createSpeakerRegistry() {
-  const centroids: { vector: number[]; count: number }[] = [];
+  const centroids: number[][] = [];
   return {
     count: (): number => centroids.length,
-    identify: (emb: readonly number[]): number => {
-      let bestIdx = -1; let bestSim = 0.5;
-      let fbIdx = 0; let fbSim = -2;
+    identify: (emb: readonly number[], sampleCount: number): number => {
+      const normEmb = normalizeVec(emb);
+      let bestIdx = -1; let bestSim = -2;
       for (let i = 0; i < centroids.length; i += 1) {
-        const sim = cosineSim(centroids[i].vector, emb);
+        const sim = cosineSim(centroids[i], normEmb);
         if (sim > bestSim) { bestSim = sim; bestIdx = i; }
-        if (sim > fbSim) { fbSim = sim; fbIdx = i; }
       }
-      if (bestIdx >= 0) {
-        const c = centroids[bestIdx]; const n = c.count + 1;
-        c.vector = c.vector.map((v, idx) => (v * c.count + (emb[idx] ?? 0)) / n);
-        c.count = n;
+      if (bestIdx >= 0 && bestSim >= 0.42) {
+        centroids[bestIdx] = normalizeVec(centroids[bestIdx].map((v, idx) => 0.82 * v + 0.18 * (normEmb[idx] ?? 0)));
         return bestIdx + 1;
       }
-      if (centroids.length < 8) { centroids.push({ vector: [...emb], count: 1 }); return centroids.length; }
-      return fbIdx + 1;
+      if (centroids.length >= 1 && sampleCount < 25_600) return bestSim >= 0.22 ? bestIdx + 1 : 0;
+      if (centroids.length < 8) { centroids.push(normEmb); return centroids.length; }
+      return bestIdx + 1;
     },
     reset: (): void => { centroids.length = 0; },
   };
+}
+
+async function postAudioPreview(previewUrl: string, wav: ArrayBuffer): Promise<string> {
+  try {
+    const form = new FormData();
+    form.append('file', new Blob([wav], { type: 'audio/wav' }), 'preview.wav');
+    const resp = await fetch(previewUrl, { method: 'POST', body: form, signal: AbortSignal.timeout(2_500) });
+    if (!resp.ok) return '';
+    const rawBody: unknown = await resp.json().catch(() => ({}));
+    return recordUtils.readStringField({ record: recordUtils.toPlainObject(rawBody), keys: ['text'] });
+  } catch { return ''; }
 }
 
 async function postAudioTranscription(
@@ -436,6 +452,8 @@ function computeRms(samples: Float32Array): number {
 
 function buildLocalServiceHandle(serviceUrl: string, serviceModel: string): VoiceAsrStreamHandle {
   const MIN_SEG = 2560;
+  let previewUrl = serviceUrl.replace(/\/transcriptions(?=\?|$)/u, '/preview');
+  if (previewUrl === serviceUrl) previewUrl = `${serviceUrl.replace(/\/+$/u, '')}/preview`;
   triggerLocalServiceWarmup(serviceUrl, serviceModel);
   let preRoll: Float32Array[] = [];
   let preRollLen = 0;
@@ -463,7 +481,7 @@ function buildLocalServiceHandle(serviceUrl: string, serviceModel: string): Voic
         while (preRollLen > 3200 && preRoll.length > 1) preRollLen -= preRoll.shift()?.length ?? 0;
         if (rms >= 0.012) {
           onsetLen += copy.length;
-          if (onsetLen >= 1600) {
+          if (onsetLen >= 960) {
             speaking = true; speechChunks = [...preRoll]; speechLen = preRollLen;
             preRoll = []; preRollLen = 0; silenceLen = 0;
           }
@@ -472,7 +490,7 @@ function buildLocalServiceHandle(serviceUrl: string, serviceModel: string): Voic
       }
       speechChunks.push(copy); speechLen += copy.length;
       if (rms < 0.008) silenceLen += copy.length; else silenceLen = 0;
-      if (silenceLen >= 10_880 || speechLen >= 288_000) commitSpeech();
+      if (silenceLen >= 6_720 || speechLen >= 288_000) commitSpeech();
       return '';
     },
     isSpeaking: () => !freed && speaking,
@@ -488,14 +506,20 @@ function buildLocalServiceHandle(serviceUrl: string, serviceModel: string): Voic
       const out = readySegments; readySegments = [];
       return out;
     },
+    previewSegmentAsync: async () => {
+      if (freed || !speaking || speechLen < 3_200) return '';
+      const all = concatFloatChunks(speechChunks);
+      const tail = all.length > 96_000 ? all.subarray(all.length - 96_000) : all;
+      return postAudioPreview(previewUrl, encodePcm16Wav(tail, SAMPLE_RATE_HZ));
+    },
     decodeSegmentAsync: async (samples) => {
       if (freed || samples.length < MIN_SEG) return '';
       const res = await transcribeViaLocalService(serviceUrl, serviceModel, samples, hotwordsPrompt);
       const text = res.text.trim();
       if (!text) return '';
       if (!res.multiSpeaker && res.embedding !== undefined) {
-        const spkId = speakerRegistry.identify(res.embedding);
-        if (speakerRegistry.count() >= 2 && !/^\[说话人\d+\]/u.test(text)) {
+        const spkId = speakerRegistry.identify(res.embedding, samples.length);
+        if (spkId > 0 && speakerRegistry.count() >= 2 && !/^\[说话人\d+\]/u.test(text)) {
           return `[说话人${String(spkId)}] ${text}`;
         }
       }

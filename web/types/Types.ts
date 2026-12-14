@@ -163,6 +163,7 @@ export interface SendMessageAsyncResult {
   readonly botId: string; readonly botName: string; readonly model?: string;
   readonly thinkingEffort?: ThinkingEffort; readonly forkFromSessionId?: string;
   readonly status: SessionState | 'merged'; readonly messageId?: string;
+  readonly baseTranscriptLen?: number;
 }
 export interface AppendSessionMessageInput {
   readonly sessionId: string; readonly text: string; readonly model?: string;

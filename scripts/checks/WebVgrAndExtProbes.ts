@@ -453,7 +453,9 @@ export async function 检查思考强度与可读审计文档({ errors }: h.ErrI
       await h.withApp(tempDir, { configYaml: yaml, withWeb: true }, async ({ app }) => {
         const api = h.mkApi(h.getTestFastify(app.ctx));
         const rMax = await api.post('/api/message/async', { text: 'max测试', botId: 'demo-bot', thinkingEffort: 'max' });
-        const rInv = await api.post('/api/message/async', { text: '非法测试', botId: 'demo-bot', thinkingEffort: 'super-x' });
+        const rInv = await api.post('/api/message/async', {
+          text: '非法测试', botId: 'demo-bot', thinkingEffort: 'super-x', newSession: true,
+        });
         const rWs = await api.post('/api/workspaces/ws-think/sessions', { text: 'ws测试', botId: 'demo-bot', thinkingEffort: 'medium' });
         maxSid = h.field(rMax.body, 'sessionId');
         wsSid = h.field(rWs.body, 'sessionId');

@@ -432,9 +432,24 @@ export async function 检查会话地图与分叉血缘({ errors, getFastify }: 
     const resA = await api.post('/api/message/async', { text: '母会话：请对比方案A与方案B', bot: 'demo-bot' });
     const rootId = h.field(resA.body, 'sessionId');
     if (resA.status !== 202 || !/^\d{20}$/u.test(rootId)) { errors.push(`[地图探针] 母会话失败 ${resA.raw}`); return; }
+    if (!(await h.waitDone(app, rootId, 3000))) { errors.push('[地图探针] 母会话未完成'); return; }
+    const rootSessInitial = h.getProbeSession(app, rootId);
+    const rootTitle = String(rootSessInitial?.读取扩展数据('title') ?? '').trim();
+    ok(rootTitle.length > 0, '[会话初始标题缺失] 新建前台会话未写入可读标题');
+
+    const followRes = await api.post('/api/message/async', { text: '继续追问：请补充成本对比', bot: 'demo-bot' });
+    const reusedId = h.field(followRes.body, 'sessionId');
+    const reusedBaseLen = Number(followRes.body.baseTranscriptLen ?? 0);
+    ok(followRes.status === 202 && reusedId === rootId && reusedBaseLen >= 2,
+      `[256K 持续复用失败] reusedId=${reusedId} rootId=${rootId} baseLen=${String(reusedBaseLen)}`);
+    if (!(await h.waitDone(app, rootId, 3000))) { errors.push('[地图探针] 复用续聊未完成'); return; }
 
     await h.sleep(1100);
-    const sibId = h.field((await api.post('/api/message/async', { text: '并发兄弟会话：同步检查性能指标', bot: 'demo-bot' })).body, 'sessionId');
+    const sibRes = await api.post('/api/message/async', {
+      text: '并发兄弟会话：同步检查性能指标', bot: 'demo-bot', newSession: true,
+    });
+    const sibId = h.field(sibRes.body, 'sessionId');
+    ok(/^\d{20}$/u.test(sibId) && sibId !== rootId, `[显式新开会话失败] sibId=${sibId} rootId=${rootId}`);
     if (!(await h.waitDone(app, [rootId, sibId], 3000))) { errors.push('[地图探针] 并发会话未完成'); return; }
     const rootSess = h.getProbeSession(app, rootId);
     const rootMsgsBefore = rootSess?.messages.length ?? 0;

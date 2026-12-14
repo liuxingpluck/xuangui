@@ -17,6 +17,8 @@ export const JIMU_OVERRIDE_FILE_NAME = '02_jimu_override.md';
 const BOTS_SUBDIR_NAME = 'bots';
 const SAFE_BOT_ID_RE = /^[\p{L}\p{N}_-]{1,64}$/u;
 const MAX_AUTO_TITLE_CHARS = 24;
+const PROVISIONAL_TITLE_MAX_CHARS = 20;
+const FALLBACK_SESSION_TITLE = '新对话任务';
 const TITLE_SNIPPET_CHARS = 350;
 const TITLE_MAX_TOKENS = 512;
 const NON_DIRECT_TITLE_APIS = new Set<string>(['external-relay', 'agy-cli', 'agy-acp']);
@@ -49,8 +51,11 @@ export const JIMU_CANVAS_PROMPT = [
 
 export const JIMU_WORK_DELEGATION_PROMPT = [
   '【前后台会话分工与思考强度规则】',
-  '前台会话（front）负责快速承接与最终汇总；当任务涉及拆解创建多条工作清单、多文件检索修改、'
+  '日常连续对话默认复用同一个持续前台会话（front，单会话上下文承载上限 256K Token，逼近上限时系统自动平滑滚动新建并保留衔接）；',
+  '前台会话负责快速承接与最终汇总；当任务涉及拆解创建多条工作清单、多文件检索修改、'
     + '知识库沉淀整理或复杂分析时，优先调用 `create_work_session` 派生后台 work 子会话执行。',
+  '每次调用 `create_work_session` 时，务必显式传入清晰具体的 `title` 参数（8~18 字，准确说明该子会话要完成的目标），'
+    + '确保工作区与会话树中的每条子会话均具备一目了然的标题。',
   '所有支持思考档位的模型（前台与后台）默认均自动采用最高档之下的第二档（次高档）；'
     + '简单机械任务可显式指定 `low`，极难架构任务可指定最高档（如 `max` / `ultra`），'
     + '不支持思考档位的模型默认不传思考参数。',
@@ -258,6 +263,39 @@ export function 解析外置中继路由(input: {
 
 // ======================================= 3. 会话简短目的标题异步提炼（原 SessionTitleHelper） =======================================
 
+/** 从首条原始用户消息快速提取可读临时标题（剥离说话人标签、@提及、代码块与口语填充词，最长 20 字）。 */
+export function deriveProvisionalTitle(rawText: string): string {
+  if (typeof rawText !== 'string') return FALLBACK_SESSION_TITLE;
+  const withoutFences = rawText
+    .replace(/```[\s\S]*?```/gu, ' ')
+    .replace(/```[^\n]*/gu, ' ');
+  const lines = withoutFences.split(/\r?\n/u);
+  let meaningfulLine = '';
+  for (const rawLine of lines) {
+    let line = rawLine.replace(/\[说话人\d+\]\s*[:：]?\s*/gu, ' ').trim();
+    line = line.replace(/^(?:@\S+\s*)+/gu, '').trim();
+    line = line.replace(/^(?:(?:嗯+|呃+|额+|啊+|那个|就是说|就是|然后呢|然后)[，,、。\s]*)+/gu, '').trim();
+    if (line.length > 0) {
+      meaningfulLine = line;
+      break;
+    }
+  }
+  if (meaningfulLine.length === 0) return FALLBACK_SESSION_TITLE;
+
+  const clauses = meaningfulLine
+    .split(/[。！？!?；;]+/u)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  let candidate = clauses[0] ?? meaningfulLine;
+  if (candidate.length < 4 && clauses.length > 1) {
+    candidate = clauses.slice(0, 2).join(' ');
+  }
+  const cleaned = cleanSessionTitleText(candidate);
+  if (cleaned.length === 0) return FALLBACK_SESSION_TITLE;
+  if (cleaned.length <= PROVISIONAL_TITLE_MAX_CHARS) return cleaned;
+  return cleaned.slice(0, PROVISIONAL_TITLE_MAX_CHARS).trim() || FALLBACK_SESSION_TITLE;
+}
+
 /** 清洗模型返回的候选标题文本：去除引号、书名号、Markdown/列表前缀与换行，截断至最多 24 字符。 */
 export function cleanSessionTitleText(rawText: string): string {
   if (typeof rawText !== 'string') return '';
@@ -289,17 +327,32 @@ function buildTitleUserPrompt(session: SessionInstance): string {
   return parts.join('\n');
 }
 
-/** 解析可用于本轮异步标题提炼的实际轻量直连模型标识（优先本会话直连模型，其次 flash/mini 轻量模型）。 */
+/** 判断给定模型标识是否可解析为直接 HTTP 供应商（非 ACP / CLI / 外置中继）。 */
+function isDirectSummaryModel(bus: Bus, candidateModel: string): boolean {
+  const clean = candidateModel.trim();
+  if (clean.length === 0) return false;
+  const resolved = bus.CallFn({
+    from: 'bots', plugin: 'resources', fn: 'resolveModel', args: [clean],
+    reason: '自动提炼会话标题前确认模型属于直连非 ACP 供应商',
+  });
+  return resolved !== undefined && !NON_DIRECT_TITLE_APIS.has(resolved.provider.api);
+}
+
+/** 解析可用于本轮异步标题提炼的实际轻量直连模型标识（优先本会话直连模型、decision/default 模型，其次 flash/mini）。 */
 function resolveTitleSummaryModel(bus: Bus, sessionModel: string): string {
   const ownModel = sessionModel.trim();
-  if (ownModel.length > 0) {
-    const resolved = bus.CallFn({
-      from: 'bots', plugin: 'resources', fn: 'resolveModel', args: [ownModel],
-      reason: '自动提炼会话标题前确认模型已在 providers 中配置',
-    });
-    if (resolved !== undefined && !NON_DIRECT_TITLE_APIS.has(resolved.provider.api)) return ownModel;
+  if (ownModel.length > 0 && isDirectSummaryModel(bus, ownModel)) return ownModel;
+
+  const config = bus.ReadVal({
+    from: 'bots', plugin: 'resources', key: 'config', reason: '为非直连会话自动提炼标题时查找决策或默认直连模型',
+  });
+  const preferredModels = [config.raw.decision_model, config.raw.default_model];
+  for (const preferred of preferredModels) {
+    if (typeof preferred !== 'string') continue;
+    const cleanPreferred = preferred.trim();
+    if (cleanPreferred.length > 0 && isDirectSummaryModel(bus, cleanPreferred)) return cleanPreferred;
   }
-  const config = bus.ReadVal({ from: 'bots', plugin: 'resources', key: 'config', reason: '外置中继会话自动提炼标题时查找默认可用轻量模型' });
+
   const directModels = Object.entries(config.providers)
     .filter(([, p]) => !NON_DIRECT_TITLE_APIS.has(p.api))
     .flatMap(([pid, p]) => p.models.map((m) => m.trim())

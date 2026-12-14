@@ -39,11 +39,26 @@ export async function 创建并等待工作子会话({ bus, input }: { bus: Bus;
 
 
   // ======================================= 3. 创建工作子会话 =======================================
+  let rawTitle = '';
+  if (typeof input.args.title === 'string') {
+    rawTitle = harnessPrompt.cleanSessionTitleText(input.args.title);
+  }
+  const workTitle = rawTitle.length > 0 ? rawTitle : harnessPrompt.deriveProvisionalTitle(rawTask);
+  const workTitleSource: 'manual' | 'auto' = rawTitle.length > 0 ? 'manual' : 'auto';
+
   const childSession = createFlowSession({
     bus, from: 'builtin-tools', kind: 'work', model: current.row.model, thinkingEffort,
     botId, botName, workspace, channel, forkFromSessionId: parentId,
+    extraMeta: { title: workTitle, titleSource: workTitleSource },
     reason: '前台会话派生完整 work 20 位并发工作会话并写入 forkFromSessionId 分叉血缘',
   });
+  try {
+    await bus.CallFn({
+      from: 'builtin-tools', plugin: 'sessions', fn: 'setTitle',
+      args: [{ sessionId: childSession.row.id, title: workTitle, source: workTitleSource }],
+      reason: '工作子会话创建即写入清晰任务标题以便工作区与会话树展示',
+    });
+  } catch { /* 离线或精简探针环境跳过标题落盘 */ }
   childSession.send(rawTask.trim());
   if (input.signal.aborted) throw new Error('父会话已停止，取消派生工作会话');
 

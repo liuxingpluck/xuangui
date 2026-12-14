@@ -9,7 +9,9 @@ import jaJP from 'antd/locale/ja_JP';
 import zhCN from 'antd/locale/zh_CN';
 import zhTW from 'antd/locale/zh_TW';
 import * as react from 'react';
+import * as reactDom from 'react-dom';
 import * as apiClient from './core/ApiClient.ts';
+import * as httpBase from './core/HttpBase.ts';
 import * as logger from './core/Logger.ts';
 import * as flow from './flow.ts';
 import * as i18nStoreMod from './i18n/I18nStore.ts';
@@ -35,21 +37,14 @@ const ANTD_LOCALE_MAP: Readonly<Record<i18nStoreMod.AppLocale, antdLocaleTypes.L
   'zh-CN': zhCN, 'zh-TW': zhTW, 'en-US': enUS, 'ja-JP': jaJP,
 };
 
-const LazyWorkspacesView = react.lazy(async () => ({
-  default: (await import('./plugins/workspaces/WorkspacesView.tsx')).WorkspacesView,
-}));
-const LazyChecklistView = react.lazy(async () => ({
-  default: (await import('./plugins/checklist/ChecklistView.tsx')).ChecklistView,
-}));
-const LazyKnowledgeView = react.lazy(async () => ({
-  default: (await import('./plugins/knowledge/KnowledgeView.tsx')).KnowledgeView,
-}));
-const LazyModelTreeView = react.lazy(async () => ({
-  default: (await import('./plugins/model-tree/ModelTreeView.tsx')).ModelTreeView,
-}));
-const LazySettingsView = react.lazy(async () => ({
-  default: (await import('./plugins/settings/SettingsView.tsx')).SettingsView,
-}));
+const lv = <P extends object>(f: () => Promise<react.ComponentType<P>>) => (
+  react.lazy(async () => ({ default: await f() }))
+);
+const LazyWorkspacesView = lv(async () => (await import('./plugins/workspaces/WorkspacesView.tsx')).WorkspacesView);
+const LazyChecklistView = lv(async () => (await import('./plugins/checklist/ChecklistView.tsx')).ChecklistView);
+const LazyKnowledgeView = lv(async () => (await import('./plugins/knowledge/KnowledgeView.tsx')).KnowledgeView);
+const LazyModelTreeView = lv(async () => (await import('./plugins/model-tree/ModelTreeView.tsx')).ModelTreeView);
+const LazySettingsView = lv(async () => (await import('./plugins/settings/SettingsView.tsx')).SettingsView);
 
 function isChunkLoadError(err: unknown): boolean {
   const msg = deepLinkUtils.extractErrorMessage({ err, fallback: '' });
@@ -121,71 +116,156 @@ function RailItemBtn(props: {
 
 // ======================================= 全局语音指令 =======================================
 
+interface VoiceSeg { readonly id: number; readonly text: string }
+interface VoiceDecisionResp { readonly ok?: boolean; readonly action?: string; readonly mutated?: boolean; }
+const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(lo, hi), Math.max(lo, v));
+
 function GlobalRailVoiceControl(): react.JSX.Element {
   const bots = botStoreMod.useBotStore((s) => s.bots);
+  const selectedBotId = botStoreMod.useBotStore((s) => s.selectedBotId);
   const settingsSnapshot = uiStoreMod.useUiStore((s) => s.settingsSnapshot);
-  const [pinnedIds, setPinnedIds] = react.useState<readonly string[]>(() => focusHelpers.readPinnedBotIds());
-  const [caption, setCaption] = react.useState('');
+  const [segments, setSegments] = react.useState<readonly VoiceSeg[]>([]);
+  const [livePartial, setLivePartial] = react.useState('');
+  const [statusHint, setStatusHint] = react.useState('');
+  const [pos, setPos] = react.useState(() => ({
+    x: 68, y: Math.max(24, (typeof window === 'undefined' ? 800 : window.innerHeight) - 360),
+  }));
+  const segmentsRef = react.useRef<VoiceSeg[]>([]);
+  const metaRef = react.useRef({ seq: 0, busy: false, rerun: false, force: false });
+  const bodyRef = react.useRef<HTMLDivElement | null>(null);
+  const dragRef = react.useRef<{ readonly dx: number; readonly dy: number } | null>(null);
+
   react.useEffect(() => {
-    const onPinChanged = (): void => setPinnedIds(focusHelpers.readPinnedBotIds());
-    window.addEventListener(focusHelpers.PINNED_CHANGED_EVENT, onPinChanged);
-    return () => window.removeEventListener(focusHelpers.PINNED_CHANGED_EVENT, onPinChanged);
-  }, []);
+    if (bots[0] && !selectedBotId) botStoreMod.useBotStore.getState().selectBot({ botId: bots[0].id });
+  }, [bots, selectedBotId]);
+  react.useEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
+  }, [segments, livePartial]);
 
   const voiceDefaultBot = apiClient.extractGeneralConfig({
     settings: settingsSnapshot, feishuStatus: undefined,
   }).voiceDefaultBot;
   const targetBot = react.useMemo(() => {
+    const active = bots.find((b) => b.id === selectedBotId);
+    if (active) return active;
     if (voiceDefaultBot) { const hit = bots.find((b) => b.id === voiceDefaultBot); if (hit) return hit; }
-    for (const pid of pinnedIds) { const hit = bots.find((b) => b.id === pid); if (hit) return hit; }
-    return bots.find((b) => b.id === 'xiaohe') ?? bots[0];
-  }, [bots, pinnedIds, voiceDefaultBot]);
+    return bots[0];
+  }, [bots, selectedBotId, voiceDefaultBot]);
+  const botRef = react.useRef(targetBot);
+  botRef.current = targetBot;
 
+  const pumpDecision = async (forceSend: boolean): Promise<void> => {
+    const m = metaRef.current;
+    if (m.busy) { m.rerun = true; if (forceSend) m.force = true; return; }
+    const bot = botRef.current;
+    const batch = [...segmentsRef.current];
+    const batchText = batch.map((s) => s.text).join(' ').trim();
+    if (!bot || !batchText) return;
+    const subtractBatch = (): void => {
+      const ids = new Set(batch.map((s) => s.id));
+      segmentsRef.current = segmentsRef.current.filter((s) => !ids.has(s.id));
+      setSegments([...segmentsRef.current]);
+    };
+    const sendDirect = async (hint: string): Promise<void> => {
+      await flow.useChatStore.getState().sendMessage({
+        botId: bot.id, botName: bot.name, model: bot.model, executionMode: 'auto', text: batchText,
+      });
+      subtractBatch(); setStatusHint(hint);
+      if (botStoreMod.useBotStore.getState().selectedBotId !== bot.id) flow.switchActiveBot({ botId: bot.id });
+    };
+    m.busy = true; m.rerun = false; setStatusHint(forceSend ? '正在发送…' : 'AI 判定中…');
+    try {
+      if (forceSend) { await sendDirect('已发送到聊天区'); return; }
+      const res = await httpBase.requestJson<VoiceDecisionResp>({
+        path: './api/decision/evaluate', method: 'POST', body: { botId: bot.id, transcript: batchText },
+        reason: '全局语控由 AI 判定意图并自动投递到聊天区', silent: true,
+      });
+      if (res.action === 'hold') { setStatusHint('AI 判断话未说完，继续说…'); return; }
+      subtractBatch(); setStatusHint('已自动送入聊天区');
+      if (botStoreMod.useBotStore.getState().selectedBotId !== bot.id) flow.switchActiveBot({ botId: bot.id });
+      else void flow.useChatStore.getState().loadBotMessages({ botId: bot.id, silent: true });
+    } catch { await sendDirect('已直发到聊天区'); }
+    finally {
+      m.busy = false; const nextForce = m.force; m.force = false;
+      if ((m.rerun || nextForce) && segmentsRef.current.length > 0) { m.rerun = false; void pumpDecision(nextForce); }
+    }
+  };
+
+  const pushSeg = (raw: string): void => {
+    const clean = raw.trim();
+    if (!clean) return;
+    segmentsRef.current = [...segmentsRef.current, { id: ++metaRef.current.seq, text: clean }];
+    setSegments([...segmentsRef.current]);
+  };
   const { listening, connecting, start, stop } = flow.useVoiceInput({
     botId: targetBot?.id ?? '',
     onText: ({ text, final }) => {
-      setCaption(final ? `已发出：${text}` : text);
-      if (final && targetBot) {
-        void flow.useChatStore.getState().sendMessage({
-          botId: targetBot.id, botName: targetBot.name, model: targetBot.model, executionMode: 'auto', text,
-        });
-      }
+      if (!final) { setLivePartial(text); return; }
+      setLivePartial(''); pushSeg(text); void pumpDecision(false);
     },
   });
 
-  const botLabel = targetBot?.name ?? '萧何';
-  let tip = `开启全局语控工作模式（默认指向：${botLabel}，可在「设置 → 常规」修改）`;
-  if (listening) tip = `全局语控收音中（指向：${botLabel}），点击结束`;
-  const handleToggle = (): void => {
-    if (listening || connecting) stop();
-    else { setCaption(''); void start(); }
+  const handleClear = (): void => { segmentsRef.current = []; setSegments([]); setLivePartial(''); setStatusHint(''); };
+  const handleToggle = (): void => { if (listening || connecting) { stop(); return; } handleClear(); void start(); };
+  const handleForceSend = (): void => {
+    if (livePartial.trim()) { pushSeg(livePartial); setLivePartial(''); }
+    void pumpDecision(true);
+  };
+  const onHeadDown = (ev: react.PointerEvent<HTMLDivElement>): void => {
+    if (ev.target instanceof HTMLElement && ev.target.closest('button')) return;
+    ev.currentTarget.setPointerCapture(ev.pointerId);
+    dragRef.current = { dx: ev.clientX - pos.x, dy: ev.clientY - pos.y };
+  };
+  const onHeadMove = (ev: react.PointerEvent<HTMLDivElement>): void => {
+    if (!dragRef.current) return;
+    setPos({
+      x: clamp(ev.clientX - dragRef.current.dx, 8, window.innerWidth - 300),
+      y: clamp(ev.clientY - dragRef.current.dy, 8, window.innerHeight - 284),
+    });
   };
 
+  const botLabel = targetBot?.name ?? '玄圭助手';
+  const hasText = segments.length > 0 || livePartial.trim().length > 0;
+  const committedText = segments.map((s) => s.text).join(' ');
+  const liveText = committedText && livePartial ? ` ${livePartial}` : livePartial;
+  let tip = `开启全局语控工作模式（默认指向：${botLabel}，可在「设置 → 常规」修改）`;
+  if (listening) tip = `全局语控收音中（指向：${botLabel}），点击结束`;
+  const footHint = statusHint || (connecting ? '连接语控中…' : '实时倾听中…');
+
+  let floatPortal: react.ReactPortal | null = null;
+  if ((listening || connecting) && typeof document !== 'undefined') {
+    floatPortal = reactDom.createPortal(
+      <div className="jb-voice-float-box" style={{ left: pos.x, top: pos.y }} role="status" aria-label="全局语控浮窗">
+        <div className="jb-voice-float-box__head" onPointerDown={onHeadDown} onPointerMove={onHeadMove}
+          onPointerUp={() => { dragRef.current = null; }} onPointerCancel={() => { dragRef.current = null; }}>
+          <span className="jb-voice-float-box__dot" aria-hidden="true" />
+          <img className="jb-voice-float-box__avatar" src={focusHelpers.resolveBotAvatarUrl(targetBot)} alt="" />
+          <span className="jb-voice-float-box__title" title={`语控 → ${botLabel}`}>语控 → {botLabel}</span>
+          <button type="button" className="jb-voice-float-box__stop" onClick={stop}>结束</button></div>
+        <div ref={bodyRef} className="jb-voice-float-box__body">
+          {!hasText && <span className="jb-voice-float-box__placeholder">
+            请直接说话，文字将实时出现在这里，由 AI 自动判断发往聊天区…</span>}
+          {hasText && (<>{committedText && <span className="jb-voice-float-box__committed">{committedText}</span>}
+            {liveText && <span className="jb-voice-float-box__live">{liveText}</span>}
+            <span className="jb-voice-float-box__caret" aria-hidden="true" /></>)}</div>
+        <div className="jb-voice-float-box__foot">
+          <span className="jb-voice-float-box__hint" title={footHint}>{footHint}</span>
+          <div className="jb-voice-float-box__actions">
+            <button type="button" className="jb-voice-float-box__send" disabled={!hasText}
+              onClick={handleForceSend}>立即发送</button>
+            <button type="button" className="jb-voice-float-box__clear" disabled={!hasText}
+              onClick={handleClear}>清空</button></div></div></div>, document.body,
+    );
+  }
+
   return (
-    <>
-      <antd.Tooltip title={tip} placement="right">
-        <button type="button" className="jb-icon-rail__item jb-icon-rail__item--voice"
-          data-listening={listening || connecting} disabled={!targetBot} aria-label={tip} onClick={handleToggle}>
-          <span className="jb-icon-rail__icon" aria-hidden="true">
-            {listening ? <antdIcons.AudioMutedOutlined /> : <antdIcons.AudioOutlined />}
-          </span>
-          <span className="jb-icon-rail__label">{listening ? '语控中' : '语控'}</span>
-        </button>
-      </antd.Tooltip>
-      {(listening || connecting) && (
-        <div className="jb-global-voice-hud" role="status" aria-label="全局语控实时状态">
-          <img className="jb-global-voice-hud__avatar" src={focusHelpers.resolveBotAvatarUrl(targetBot)} alt="" />
-          <span className="jb-global-voice-hud__dot" aria-hidden="true" />
-          <span className="jb-global-voice-hud__target">→ {botLabel}</span>
-          <span className="jb-global-voice-hud__caption" title={caption}>{caption || '语控倾听中…'}</span>
-          <button type="button" className="jb-global-voice-hud__btn" onClick={() => {
-            if (targetBot) flow.switchActiveBot({ botId: targetBot.id });
-            uiStoreMod.useUiStore.getState().setActiveNav({ nav: 'bots' });
-          }}>看对话</button>
-          <button type="button" className="jb-global-voice-hud__stop" onClick={stop}>结束</button>
-        </div>
-      )}
-    </>
+    <><antd.Tooltip title={tip} placement="right">
+      <button type="button" className="jb-icon-rail__item jb-icon-rail__item--voice"
+        data-listening={listening || connecting} disabled={!targetBot} aria-label={tip} onClick={handleToggle}>
+        <span className="jb-icon-rail__icon" aria-hidden="true">
+          {listening ? <antdIcons.AudioMutedOutlined /> : <antdIcons.AudioOutlined />}</span>
+        <span className="jb-icon-rail__label">{listening ? '语控中' : '语控'}</span></button>
+    </antd.Tooltip>{floatPortal}</>
   );
 }
 

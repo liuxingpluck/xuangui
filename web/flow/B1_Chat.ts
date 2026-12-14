@@ -227,7 +227,7 @@ export const useChatStore = zustand.create<ChatStoreState>((set, get) => ({
         sessionId: sid, botId: runBotId, botName: accepted.botName || input.botName, originBotId: runBotId,
         currentBotId: runBotId, handledBotIds: [runBotId], kind: 'front', model: runModel,
         thinkingEffort: runEffort, state: runState, steps: 0, liveReplyPreview: '', promptText: cleanText,
-        entryId: runEntryId, baseTranscriptLen: 0, startedAt: nowMs,
+        entryId: runEntryId, baseTranscriptLen: accepted.baseTranscriptLen ?? 0, startedAt: nowMs,
       };
       set((p) => ({
         runningTurns: { ...p.runningTurns, [sid]: runMeta },

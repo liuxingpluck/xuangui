@@ -498,6 +498,7 @@ export function registerSessionRoutes(deps: {
       ok: true, accepted: true, sessionId: session.row.id, botId, botName,
       model: session.row.model, thinkingEffort, forkFromSessionId,
       status: session.row.state, messageId: recordUtils.generateId20(), merged: false, mergedCount: outcome.count,
+      baseTranscriptLen: outcome.turn.baseTranscriptLen ?? 0,
     });
   });
 

@@ -7,7 +7,8 @@
  * 下游依赖：`HttpCore.ts`、`StaticServe.ts` 及全部 7 组 `*Routes.ts` 路由模块。
  */
 import * as fs from 'node:fs';
-import * as https from 'node:https';
+import * as net from 'node:net';
+import * as tls from 'node:tls';
 import * as cordis from 'cordis';
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import * as fastify from 'fastify';
@@ -74,7 +75,7 @@ export class WebApiChannel extends cordis.Service {
   port: number;
   baseUrl: string;
   private readonly app: fastify.FastifyInstance;
-  private httpsServer: https.Server | undefined;
+  private httpsServers: net.Server[] = [];
 
   /** 构造 HTTP 渠道插件：按 Drizzle 单源注册偏好表、装配 Fastify 路由并绑定卸载清理。 */
   constructor(
@@ -130,9 +131,8 @@ export class WebApiChannel extends cordis.Service {
     modelTreeRoutes.registerModelTreeRoutes(routeDeps);
     uiBridgeRoutes.registerUiBridgeRoutes(routeDeps);
     this.ctx.effect(() => async () => {
-      if (this.httpsServer) {
-        const srv = this.httpsServer;
-        this.httpsServer = undefined;
+      const servers = this.httpsServers.splice(0);
+      for (const srv of servers) {
         await new Promise<void>((resolve) => { srv.close(() => { resolve(); }); });
       }
       await this.app.close();
@@ -149,21 +149,56 @@ export class WebApiChannel extends cordis.Service {
     }
     const cfg = httpCore.readConfig(this.bus, '读取可选局域网 HTTPS TLS 端口与证书路径');
     const srvCfg = recordUtils.toPlainObject(cfg.raw.server);
-    let httpsPort = 0;
-    if (typeof srvCfg.https_port === 'number' && Number.isInteger(srvCfg.https_port)) httpsPort = srvCfg.https_port;
+    const httpsHost = recordUtils.readStringField({ record: srvCfg, keys: ['https_host', 'httpsHost'] }) || this.host;
+    const portSet = new Set<number>();
+    const addPort = (v: unknown): void => {
+      if (typeof v === 'number' && Number.isInteger(v) && v > 0 && !(v === this.port && httpsHost === this.host)) {
+        portSet.add(v);
+      }
+    };
+    addPort(srvCfg.https_port);
+    if (Array.isArray(srvCfg.https_ports)) srvCfg.https_ports.forEach(addPort);
+    const httpsPorts = [...portSet];
     const certPath = recordUtils.readStringField({ record: srvCfg, keys: ['tls_cert', 'tlsCert'] });
     const keyPath = recordUtils.readStringField({ record: srvCfg, keys: ['tls_key', 'tlsKey'] });
-    if (httpsPort > 0 && certPath && keyPath && fs.existsSync(certPath) && fs.existsSync(keyPath)) {
-      const tlsSrv = https.createServer(
-        { cert: fs.readFileSync(certPath), key: fs.readFileSync(keyPath) },
-        (req, res) => { this.app.server.emit('request', req, res); },
-      );
-      tlsSrv.on('upgrade', (req, socket, head) => { this.app.server.emit('upgrade', req, socket, head); });
-      await new Promise<void>((resolve, reject) => {
-        tlsSrv.once('error', reject);
-        tlsSrv.listen(httpsPort, this.host, () => { tlsSrv.off('error', reject); resolve(); });
-      });
-      this.httpsServer = tlsSrv;
+    if (httpsPorts.length > 0 && certPath && keyPath && fs.existsSync(certPath) && fs.existsSync(keyPath)) {
+      const cert = fs.readFileSync(certPath);
+      const key = fs.readFileSync(keyPath);
+      for (const httpsPort of httpsPorts) {
+        const mux = net.createServer((sock) => {
+          const timer = setTimeout(() => { sock.destroy(); }, 5_000);
+          timer.unref?.();
+          const clearTimer = (): void => { clearTimeout(timer); };
+          sock.on('error', clearTimer);
+          sock.once('close', clearTimer);
+          sock.once('data', (chunk: Buffer) => {
+            clearTimeout(timer);
+            if (chunk[0] !== 0x16) {
+              const head = chunk.toString('latin1');
+              const reqPath = (/^([A-Z]+)\s+(\/\S*)/u.exec(head)?.[2] ?? '/').replace(/[\r\n]/gu, '');
+              const rawHost = /^host:\s*([^\r\n]+)/imu.exec(head)?.[1]?.trim() || `${httpsHost}:${String(httpsPort)}`;
+              const hostHdr = rawHost.replace(/[\r\n]/gu, '');
+              sock.end(
+                `HTTP/1.1 308 Permanent Redirect\r\nLocation: https://${hostHdr}${reqPath}\r\n`
+                + 'Content-Length: 0\r\nConnection: close\r\n\r\n',
+              );
+              return;
+            }
+            sock.pause();
+            const tlsSock = new tls.TLSSocket(sock, { isServer: true, cert, key });
+            tlsSock.on('error', () => { try { sock.destroy(); } catch { /* 忽略 */ } });
+            Object.defineProperty(tlsSock, 'remoteAddress', { get: () => sock.remoteAddress });
+            this.app.server.emit('connection', tlsSock);
+            sock.unshift(chunk);
+            sock.resume();
+          });
+        });
+        await new Promise<void>((resolve, reject) => {
+          mux.once('error', reject);
+          mux.listen(httpsPort, httpsHost, () => { mux.off('error', reject); resolve(); });
+        });
+        this.httpsServers.push(mux);
+      }
     }
   }
 

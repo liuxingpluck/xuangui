@@ -1291,6 +1291,7 @@ export interface VoiceAsrStreamHandle {
   readonly isSpeaking: () => boolean;                                                /** VAD 是否检测到人声 */
   readonly popSpeechSegments: (flush?: boolean) => Float32Array[];                   /** 取出切分完成的完整语段 */
   readonly decodeSegmentAsync: (samples: Float32Array) => Promise<string>;           /** 异步高精度解码语段 */
+  readonly previewSegmentAsync?: () => Promise<string>;                              /** 可选异步流式增量预览 */
   readonly getText: () => string;                                                    /** 读取当前流式预览转写结果 */
   readonly isEndpoint: () => boolean;                                                /** 流式模式下是否命中停顿端点 */
   readonly setHotwords?: (words: readonly string[]) => void;                         /** 可选注入当前画布热词提示 */

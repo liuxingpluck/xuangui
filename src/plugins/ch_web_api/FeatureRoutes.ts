@@ -600,6 +600,8 @@ export function registerFeatureRoutes(deps: {
     let lastSpeaking = false;
     let hotwords: string[] = [];
     let evaluating = false;
+    let previewBusy = false;
+    let lastPreviewAt = 0;
     let decodeChain: Promise<void> = Promise.resolve();
 
     let asr: VoiceAsrStreamHandle = {
@@ -677,12 +679,25 @@ export function registerFeatureRoutes(deps: {
       const recognized = asr.feedPcmFloat32({ samples: new Float32Array(buf.buffer, buf.byteOffset, sampleCount) });
       const speaking = asr.isSpeaking();
       if (speaking !== lastSpeaking) { lastSpeaking = speaking; socket.emit('vad', { speaking }); }
-      if (recognized !== lastPartialText) {
+      if (typeof asr.previewSegmentAsync !== 'function' && recognized !== lastPartialText) {
         lastPartialText = recognized;
         socket.emit('partial', { text: isDictateOnly ? recognized : mergePending(recognized) });
       }
       const vadSegs = asr.popSpeechSegments(false);
       if (vadSegs.length > 0) { lastPartialText = ''; enqueueVadSegments(vadSegs, false); return; }
+      if (speaking && typeof asr.previewSegmentAsync === 'function'
+        && !previewBusy && Date.now() - lastPreviewAt >= 260) {
+        previewBusy = true;
+        lastPreviewAt = Date.now();
+        void asr.previewSegmentAsync().then((rawPrev) => {
+          if (!asr.isSpeaking()) return;
+          const cleaned = cleanSpeechText(rawPrev);
+          if (cleaned.length > 0 && cleaned !== lastPartialText) {
+            lastPartialText = cleaned;
+            socket.emit('partial', { text: cleaned });
+          }
+        }).catch(() => undefined).finally(() => { previewBusy = false; });
+      }
       if (!asr.isEndpoint()) return;
       const finalText = asr.getText().trim();
       asr.reset();

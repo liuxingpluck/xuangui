@@ -117,12 +117,9 @@
 .jb-flow-canvas .react-flow__edge-text { fill: var(--jb-text-secondary); font-size: 11px; }
 .jb-rf-chat-node { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 8px 12px; border-radius: 10px; border: 1.5px solid var(--jb-border-strong); background: var(--jb-bg-card); color: var(--jb-text-primary); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.16); line-height: 1.35; white-space: pre-wrap; word-break: break-word; }
 .jb-rf-chat-node--root, .jb-rf-chat-node--start { border-color: var(--jb-accent-border); background: var(--jb-accent-soft); font-weight: 700; }
-.jb-rf-chat-node--end { border-color: var(--jb-ok-border); background: var(--jb-ok-soft); border-radius: 999px; font-weight: 600; }
-.jb-rf-chat-node--decision { border-color: var(--jb-warn-border); background: var(--jb-warn-soft); border-style: dashed; }
-.jb-rf-chat-node--branch-0 { border-color: var(--jb-accent-border); }
-.jb-rf-chat-node--branch-1 { border-color: var(--jb-cyan-border); }
-.jb-rf-chat-node--branch-2 { border-color: var(--jb-ok-border); }
-.jb-rf-chat-node--branch-3 { border-color: var(--jb-warn-border); }
+.jb-rf-chat-node--branch { background: var(--jb-bg-elevated); font-weight: 600; } .jb-rf-chat-node--sub, .jb-rf-chat-node--step { background: var(--jb-bg-card); } .jb-rf-chat-node--leaf { background: var(--jb-bg-surface); border-color: var(--jb-border); color: var(--jb-text-secondary); }
+.jb-rf-chat-node--end { border-color: var(--jb-ok-border); background: var(--jb-ok-soft); border-radius: 999px; font-weight: 600; } .jb-rf-chat-node--decision { border-color: var(--jb-warn-border); background: var(--jb-warn-soft); border-style: dashed; }
+.jb-rf-chat-node--branch-0 { border-color: var(--jb-accent-border); } .jb-rf-chat-node--branch-1 { border-color: var(--jb-cyan-border); } .jb-rf-chat-node--branch-2 { border-color: var(--jb-ok-border); } .jb-rf-chat-node--branch-3 { border-color: var(--jb-warn-border); }
 .jb-kb-rf-dot { position: relative; display: inline-flex; flex-direction: column; align-items: center; gap: 5px; padding: 4px 6px; border: none; background: transparent; cursor: pointer; color: var(--jb-text-primary); }
 .jb-kb-rf-dot__orb { position: relative; width: 18px; height: 18px; border-radius: 50%; background: var(--jb-accent); box-shadow: 0 0 0 3px var(--jb-accent-soft); transition: transform 0.15s ease, box-shadow 0.15s ease; }
 .jb-kb-rf-dot__order { position: absolute; top: -8px; right: -10px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: var(--jb-cyan); color: #061316; font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; }
@@ -136,7 +133,10 @@
 .jb-kb-hcard-rf { position: static !important; transform: none !important; }
 .jb-canvas-card { display: flex; flex-direction: column; min-width: 0; overflow: hidden; border-radius: 12px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-panel); box-shadow: 0 6px 22px rgba(0, 0, 0, 0.24); }
 .jb-canvas-card--inline { width: 100%; max-width: 90%; min-height: 300px; max-height: 50vh; margin: 10px 0; }
+.jb-canvas-card--placeholder { min-height: 0 !important; height: 48px !important; flex-direction: row; align-items: center; justify-content: center; gap: 12px; padding: 0 14px; font-size: 13px; color: var(--jb-text-secondary); }
+.jb-canvas-fullscreen-portal { position: fixed; inset: 0; z-index: 3100; display: flex; flex-direction: column; width: 100vw; height: 100vh; background: var(--jb-bg-base, var(--jb-bg-app)); }
 .jb-canvas-card--fullscreen { width: 100%; height: 100%; max-width: none; max-height: none; min-height: 0; margin: 0; border: none; border-radius: 0; box-shadow: none; }
+.jb-canvas-stage { position: relative; width: 100%; height: 100%; min-height: 220px; } .jb-canvas-source { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 12px; font-size: 12px; background: var(--jb-bg-code); color: var(--jb-text-primary); pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; } }
 .jb-canvas-card__head { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; min-height: 44px; padding: 6px 12px; border-bottom: 1px solid var(--jb-border); background: var(--jb-bg-elevated); }
 .jb-canvas-card__meta { display: inline-flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 180px; }
 .jb-canvas-card__badge { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; line-height: 1.4; white-space: nowrap; }

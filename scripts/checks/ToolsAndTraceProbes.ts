@@ -161,7 +161,10 @@ export async function 检查内建工具与开发路由({ errors, getFastify }: 
       const txt = req.messages.find((m) => m.role === 'user')?.text ?? '';
       if (req.session.row.kind === 'front') {
         const task = txt === '请验证级联停止' ? '级联停止等待任务' : '写入交付文件';
-        req.answer = hasTool ? h.ans('前台已汇总 work 子会话结果') : h.ans('', [{ id: 'f_1', name: 'create_work_session', arguments: { task } }]);
+        const title = txt === '请验证级联停止' ? '验证级联停止任务' : '写入交付成果文档';
+        req.answer = hasTool
+          ? h.ans('前台已汇总 work 子会话结果')
+          : h.ans('', [{ id: 'f_1', name: 'create_work_session', arguments: { title, task } }]);
         return;
       }
       if (txt === '级联停止等待任务') {
@@ -188,6 +191,8 @@ export async function 检查内建工具与开发路由({ errors, getFastify }: 
     ok(fRow.state === 'done' && tRes !== undefined && !tRes.isError && /^\d{20}$/u.test(childId), '[create_work_session 失败]');
     const cSess = h.getProbeSession(app, childId);
     ok(cSess?.row.kind === 'work' && cSess.读取扩展数据('forkFromSessionId') === fFork.row.id, '[work 子会话血缘缺失]');
+    ok(cSess?.读取扩展数据('title') === '写入交付成果文档' && cSess.读取扩展数据('titleSource') === 'manual',
+      '[work 子会话显式标题缺失]');
     const mEdges = h.toObjList((await api.get('/api/sessions/map?botId=demo-bot')).body.edges);
     ok(mEdges.some((e) => e.kind === 'fork' && e.source === fFork.row.id && e.target === childId), '[create_work_session 分叉边缺失]');
 

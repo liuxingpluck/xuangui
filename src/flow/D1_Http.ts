@@ -41,6 +41,7 @@ export function postMessageAsync({ bus, body, requestedBotId, requestedModel, me
       mergeKey: shouldIsolateMerge ? recordUtils.generateId20() : undefined,
       metadata: extMetadata,
       thinkingEffort, executionMode, forkFromSessionId: cleanForkId,
+      newSession: body.newSession === true,
       entryTrace: {
         channel: 'web', endpoint: 'POST /api/message/async', handler: 'SessionRoutes.postMessageAsync',
         sourceLocation, callChain: ['SessionRoutes.postMessageAsync', 'bots.receiveMessage'],
