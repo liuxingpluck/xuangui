@@ -1,23 +1,14 @@
-/**
- * 积木 AI HTTP 服务独立启动入口（v0.8.106）：
- * 1. 核心职责：解析启动参数（支持 `serve` / `version` / `--version`），并装配完整骨架与业务插件启动 Web API 服务；
- * 2. 主机解析策略：显式 `--host` 优先，否则回读 `<dataDir>/config.yaml` 中的 `server.host`（支持 `0.0.0.0`），缺省回退 `127.0.0.1`；
- * 3. 核心导出：`ServeCliOptions`、`parseServeArgs`、`formatServeVersionLine`、`runServe`、`startServeMain`；
- * 4. 上下游协作：
- *    - 上游调用方：由 `src/Serve.js` 垫片、编译后可执行文件或直接 `bun src/ServeCore.ts` 启动；
- *    - 下游协作者：调用 `src/Flow_A1_Main.ts` 总装应用并按配置开启渠道，委托 `src/utils/ConfigUtils.ts` 读取版本号。
- */
+/** 玄圭AI 命令行入口。解析参数后交给 A1 启动，渠道开关由 A2、A3 读取配置。 */
 import * as path from 'node:path';
 import * as url from 'node:url';
 import * as util from 'node:util';
 import type { JimuApp } from './Bus.ts';
-import * as mainEntry from './Flow_A1_Main.ts';
+import { createApp, DEFAULT_DATA_DIR } from './flow.ts';
 import * as configUtils from './utils/ConfigUtils.ts';
 import * as recordUtils from './utils/RecordUtils.ts';
 
-//==========================================================
-// 一、默认监听参数常量与配置类型
-//==========================================================
+
+// ======================================= 默认监听参数与配置类型 =======================================
 
 /** 默认 HTTP 监听主机地址（未显式传 `--host` 且配置未指定时使用）。 */
 const DEFAULT_SERVE_HOST = '127.0.0.1';
@@ -37,17 +28,15 @@ export interface ServeCliOptions {
   readonly showVersion: boolean;     /** 是否请求打印版本后立即退出 */
 }
 
-//==========================================================
-// 二、参数解析与版本输出
-//==========================================================
+
+// ======================================= 参数解析与版本输出 =======================================
 
 /**
  * 解析服务端命令行启动参数（支持 `serve` 位置子命令与 `version` / `--version` 版本查询）。
  * 边界校验：`--port` 必须为 `0~65535` 之间的合法整数，否则直接抛错中止启动。
  */
 export function parseServeArgs(argv: readonly string[]): ServeCliOptions {
-  // 1. 解析命令行标志位与位置子命令
-  const parsed = util.parseArgs({
+  const { values, positionals } = util.parseArgs({
     args: [...argv],
     allowPositionals: true,
     options: {
@@ -59,58 +48,49 @@ export function parseServeArgs(argv: readonly string[]): ServeCliOptions {
       version: { type: 'boolean', short: 'v' },
     },
   });
-  const showVersion = parsed.values.version === true || parsed.positionals[0] === 'version';
-  const rawData = parsed.values.data;
-  const dataDir = rawData !== undefined && rawData.length > 0 ? rawData : mainEntry.DEFAULT_DATA_DIR;
 
 
-  // 2. 提取监听主机与端口号并校验端口合法区间
-  let host = DEFAULT_SERVE_HOST;
-  let hostExplicit = false;
-  if (parsed.values.host !== undefined && parsed.values.host.trim().length > 0) {
-    host = parsed.values.host.trim();
-    hostExplicit = true;
-  }
-  let port = DEFAULT_SERVE_PORT;
-  if (parsed.values.port !== undefined) {
-    const parsedPort = Number(parsed.values.port);
-    if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
-      throw new Error(`非法端口号：${parsed.values.port}`);
-    }
-    port = parsedPort;
+  const host = values.host?.trim();
+  const port = Number(values.port ?? DEFAULT_SERVE_PORT);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error(`非法端口号：${values.port}`);
   }
   return {
-    dataDir, configPath: parsed.values.config, dbPath: parsed.values.db,
-    host, hostExplicit, port, portExplicit: parsed.values.port !== undefined, showVersion,
+    dataDir: values.data || DEFAULT_DATA_DIR,
+    configPath: values.config,
+    dbPath: values.db,
+    host: host || DEFAULT_SERVE_HOST,
+    hostExplicit: Boolean(host),
+    port,
+    portExplicit: values.port !== undefined,
+    showVersion: values.version === true || positionals[0] === 'version',
   };
 }
+
 
 /** 格式化服务端版本号输出行（供 `version` 与 `--version` 子命令打印）。 */
 export function formatServeVersionLine(): string {
   return `XGAI V${configUtils.readPackageVersion()}`;
 }
 
-//==========================================================
-// 三、服务启动与进程信号托管
-//==========================================================
+
+// ======================================= 服务启动与进程信号托管 =======================================
 
 /** 传入显式地址覆盖项。HTTP 与飞书是否启动分别由 A2、A3 读取配置。 */
 export async function runServe(argv: readonly string[]): Promise<JimuApp> {
   const opts = parseServeArgs(argv);
   const host = opts.hostExplicit ? opts.host : undefined;
   const port = opts.portExplicit ? opts.port : undefined;
-  return mainEntry.createApp({
+  return createApp({
     dataDir: opts.dataDir, configPath: opts.configPath, dbPath: opts.dbPath, argv,
     webApi: { host, port },
   });
 }
 
-/**
- * CLI 进程入口：优先响应 `version`/`--version` 快速退出，否则启动 HTTP 服务并托管 SIGINT/SIGTERM 优雅停机。
- * 边界处理：首次收到退出信号走优雅停机，二次收到退出信号立即强制 `process.exit(1)` 防挂死。
- */
+
+/** 首次退出信号等待资源释放，再次收到时强制退出。 */
 export async function startServeMain(): Promise<void> {
-  // 1. 版本查询快路径：打印版本后直接退出，不装配应用
+  // 版本查询直接退出，不初始化插件。
   const rawArgv = process.argv.slice(2);
   if (parseServeArgs(rawArgv).showVersion) {
     console.log(formatServeVersionLine());
@@ -119,12 +99,11 @@ export async function startServeMain(): Promise<void> {
   }
 
 
-  // 2. 启动 HTTP 服务并注册双段式 SIGINT / SIGTERM 优雅停机句柄
   const app = await runServe(rawArgv);
   let closing = false;
   const handleShutdown = (): void => {
     if (closing) {
-      console.error('[jimu] 收到第二次退出信号，立即强制退出');
+      console.error('[XGAI] 收到第二次退出信号，立即强制退出');
       process.exit(1);
     }
     closing = true;
@@ -133,6 +112,7 @@ export async function startServeMain(): Promise<void> {
   process.on('SIGINT', handleShutdown);
   process.on('SIGTERM', handleShutdown);
 }
+
 
 /** 判定当前脚本是否作为 CLI 进程直接执行（兼容 Bun 源码直跑与编译单文件二进制）。 */
 function isDirectCliRun(): boolean {
@@ -145,9 +125,10 @@ function isDirectCliRun(): boolean {
   }
 }
 
+
 if (isDirectCliRun()) {
   startServeMain().catch((error: unknown) => {
-    console.error(`[jimu] HTTP 服务启动失败：${recordUtils.getErrorMessage(error)}`);
+    console.error(`[XGAI] HTTP 服务启动失败：${recordUtils.getErrorMessage(error)}`);
     process.exit(1);
   });
 }

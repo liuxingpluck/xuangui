@@ -6,6 +6,7 @@
  * 3. 核心导出：`Decision`、`createVoiceAsrStream`、`getVoiceAsrCapabilityStatus`；
  * 4. 上下游协作：内部委托 `ThinkingGraphStore.ts` 管理表与工具、`KnowledgeVaultSync.ts` 管理磁盘镜像同步。
  */
+import { 执行语音动作 } from '../../flow/D3_Voice.ts';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as moduleMod from 'node:module';
@@ -37,9 +38,8 @@ import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as vaultSync from './KnowledgeVaultSync.ts';
 import * as thinkingGraphStore from './ThinkingGraphStore.ts';
 
-//==========================================================
-// 一、决策参数常量、系统提示词与类型定义
-//==========================================================
+
+// ======================================= 一、决策参数常量、系统提示词与类型定义 =======================================
 
 /** 注入给决策模型的最近会话地图节点数上限。 */
 const MAX_CONTEXT_NODES = 12;
@@ -96,7 +96,7 @@ const REGISTERED_ACTIONS = [
 
 /** 决策模型系统提示词（严格要求输出单行 JSON 决策对象，且理解自然停顿思考）。 */
 const DECISION_SYSTEM_PROMPT = [
-  '你是积木 AI 实时语音与会话地图神经生长决策大脑。',
+  '你是玄圭AI 实时语音与会话地图神经生长决策大脑。',
   '用户正在边说话边浏览/操作会话地图。请你结合「用户刚刚说的话」、「当前选中节点」与「近期会话地图节点清单」，'
   + '只输出一个严格 JSON 对象，绝不输出 Markdown 代码块或任何多余解释。',
   '',
@@ -116,7 +116,7 @@ const DECISION_SYSTEM_PROMPT = [
 ].join('\n');
 
 /** 规整后的结构化决策指令。 */
-interface ParsedDecision {
+export interface ParsedDecision {
   readonly action: string;                                            /** 决策动作名称 */
   readonly reason: string;                                            /** 决策简短理由 */
   readonly targetSessionId: string;                                   /** 目标会话 ID */
@@ -127,26 +127,6 @@ interface ParsedDecision {
   readonly aiPosition?: MapNodePosition;                              /** 可选地图二维坐标 */
 }
 
-/** 单次语音决策动作执行上下文。 */
-interface ActionContext {
-  readonly botId: string;                                             /** 目标机器人 ID */
-  readonly targetSessionId: string;                                   /** 已匹配目标 20 位会话编号 */
-  readonly title: string;                                             /** 可选节点标题 */
-  readonly prompt: string;                                            /** 提问或补充正文 */
-  readonly note: string;                                              /** 可选节点备注 */
-  readonly struckReason: string;                                      /** 可选作废原因 */
-  readonly aiPosition?: MapNodePosition;                              /** 可选地图二维坐标 */
-}
-
-/** 单次语音决策动作执行结果。 */
-interface ActionOutcome {
-  readonly createdSessionId?: string;                                 /** 新建会话 ID */
-  readonly updatedSessionId?: string;                                 /** 更新会话 ID */
-  readonly mutated: boolean;                                          /** 是否产生了状态变更 */
-}
-
-/** 动作处理器函数类型。 */
-type ActionHandler = (ctx: ActionContext) => Promise<ActionOutcome>;
 
 /** sherpa-onnx 在线识别流句柄结构。 */
 interface SherpaOnlineStream {
@@ -210,9 +190,8 @@ export interface VoiceAsrStreamHandle {
   readonly free: () => void;                                                  /** 释放底层原生流资源 */
 }
 
-//==========================================================
-// 二、本机离线语音（Silero VAD v5 + SenseVoiceSmall + 0ms 热词清洗）
-//==========================================================
+
+// =============================== 二、本机离线语音（Silero VAD v5 + SenseVoiceSmall + 0ms 热词清洗） ===============================
 
 /** 懒加载缓存的 sherpa-onnx 模块、离线/在线识别器单例与最近初始化错误。 */
 let cachedSherpaMod: Record<string, unknown> | undefined;
@@ -582,9 +561,8 @@ export function createVoiceAsrStream(resourcesRoot: string): VoiceAsrStreamHandl
   };
 }
 
-//==========================================================
-// 三、决策输出解析、目标会话匹配与 7 类标准动作处理器
-//==========================================================
+
+// ======================================= 三、决策输出解析、目标会话匹配与 7 类标准动作处理器 =======================================
 
 /** 扫描文本中首个平衡 JSON 对象的闭合右大括号下标（未找到返回 -1）。 */
 function findBalancedObjectEnd(text: string, startBrace: number): number {
@@ -793,131 +771,8 @@ function parseOutboundQaResult(rawText: string, reviewerModel: string): Outbound
   } catch { return fail('质检决策 JSON 解析失败，保守拦截', 'infra_error'); }
 }
 
-/** 将模型给出的完整或尾号目标会话 ID 匹配回真实的 20 位会话编号（未命中严禁偷换）。 */
-function matchTargetSessionId(
-  rawTargetId: string, activeSessionId: string | undefined, nodes: readonly Record<string, unknown>[],
-): string {
-  let cleanTarget = rawTargetId.trim().replace(/^#/u, '');
-  if (/^(?:null|none|无)$/iu.test(cleanTarget)) cleanTarget = '';
-  if (cleanTarget.length === 0) {
-    if (typeof activeSessionId === 'string' && recordUtils.ID20_RE.test(activeSessionId.trim())) {
-      return activeSessionId.trim();
-    }
-    return '';
-  }
-  if (recordUtils.ID20_RE.test(cleanTarget)) return cleanTarget;
-  for (const node of nodes) {
-    const nodeId = recordUtils.readStringField({ record: node, keys: ['id'] });
-    if (nodeId === cleanTarget || (cleanTarget.length >= 4 && nodeId.endsWith(cleanTarget))) return nodeId;
-  }
-  // 显式指定了目标但未命中已知节点时严禁偷换为当前选中节点，防止误删/误停其他会话。
-  return '';
-}
 
-/** 仅透传非空标题/备注/坐标给 sessionStore.updateSessionMapMeta。 */
-async function syncNodeMeta(
-  bus: Bus, sessionId: string, title: string, note: string, aiPosition?: MapNodePosition,
-): Promise<boolean> {
-  const cleanTitle = title.length > 0 ? title : undefined;
-  const cleanNote = note.length > 0 ? note : undefined;
-  if (cleanTitle === undefined && cleanNote === undefined && aiPosition === undefined) return false;
-  await bus.CallFn({
-    from: 'decision', plugin: 'sessionStore', fn: 'updateSessionMapMeta',
-    args: [{ sessionId, title: cleanTitle, note: cleanNote, aiPosition }], reason: '语音决策同步写入会话地图节点标题、备注或指定坐标',
-  });
-  return true;
-}
-
-/** 向动作处理器映射表登记 7 个标准语音/地图决策动作。 */
-function createStandardActionMap(bus: Bus): Map<string, ActionHandler> {
-  // 1. 登记会话创建与续聊类动作（hold / new_session / fork_session / append_session）
-  const map = new Map<string, ActionHandler>();
-  map.set('hold', async () => ({ mutated: false }));
-  map.set('new_session', async (ctx) => {
-    if (ctx.prompt.trim().length === 0) return { mutated: false };
-    const out = await bus.CallFn({
-      from: 'decision', plugin: 'bots', fn: 'receiveMessage',
-      args: [{ channel: 'web', botId: ctx.botId, text: ctx.prompt }], reason: '语音决策触发：新建根对话会话',
-    });
-    const createdId = out.turn.session.row.id;
-    await syncNodeMeta(bus, createdId, ctx.title, ctx.note, ctx.aiPosition);
-    return { createdSessionId: createdId, mutated: true };
-  });
-  map.set('fork_session', async (ctx) => {
-    if (ctx.prompt.trim().length === 0) return { mutated: false };
-    const parentId = recordUtils.ID20_RE.test(ctx.targetSessionId) ? ctx.targetSessionId : undefined;
-    const out = await bus.CallFn({
-      from: 'decision', plugin: 'bots', fn: 'receiveMessage',
-      args: [{ channel: 'web', botId: ctx.botId, text: ctx.prompt, forkFromSessionId: parentId }],
-      reason: '语音决策触发：从指定节点分叉开枝散叶并发新会话',
-    });
-    const createdId = out.turn.session.row.id;
-    await syncNodeMeta(bus, createdId, ctx.title, ctx.note, ctx.aiPosition);
-    return { createdSessionId: createdId, mutated: true };
-  });
-  map.set('append_session', async (ctx) => {
-    if (ctx.prompt.trim().length === 0) return { mutated: false };
-    const targetId = ctx.targetSessionId;
-    if (recordUtils.ID20_RE.test(targetId)) {
-      const mem = bus.CallFn({
-        from: 'decision', plugin: 'sessions', fn: 'peek', args: [targetId], reason: '检查待续聊目标会话是否正在运行中',
-      });
-      if (mem !== undefined && mem.row.state === 'running' && mem.row.archived !== true) {
-        mem.send(ctx.prompt);
-        return { updatedSessionId: targetId, mutated: true };
-      }
-    }
-    const forkId = recordUtils.ID20_RE.test(targetId) ? targetId : undefined;
-    const out = await bus.CallFn({
-      from: 'decision', plugin: 'bots', fn: 'receiveMessage',
-      args: [{ channel: 'web', botId: ctx.botId, text: ctx.prompt, forkFromSessionId: forkId }],
-      reason: '语音决策触发：向已有节点续聊追加内容',
-    });
-    const createdId = out.turn.session.row.id;
-    await syncNodeMeta(bus, createdId, ctx.title, ctx.note, ctx.aiPosition);
-    return { createdSessionId: createdId, mutated: true };
-  });
-
-
-  // 2. 登记节点元数据编辑、作废删除线与紧急喊停类动作（update_node / strike_node / stop_session）
-  map.set('update_node', async (ctx) => {
-    if (!recordUtils.ID20_RE.test(ctx.targetSessionId)) return { mutated: false };
-    const updated = await syncNodeMeta(bus, ctx.targetSessionId, ctx.title, ctx.note, ctx.aiPosition);
-    return updated ? { updatedSessionId: ctx.targetSessionId, mutated: true } : { mutated: false };
-  });
-  map.set('strike_node', async (ctx) => {
-    if (!recordUtils.ID20_RE.test(ctx.targetSessionId)) return { mutated: false };
-    const mem = bus.CallFn({
-      from: 'decision', plugin: 'sessions', fn: 'peek', args: [ctx.targetSessionId], reason: '划掉旧节点前先停掉可能仍在运行的并发任务',
-    });
-    if (mem !== undefined && mem.row.state === 'running' && mem.row.archived !== true) {
-      mem.stop('语音指令划掉作废');
-    }
-    const reasonText = ctx.struckReason.trim().length > 0 ? ctx.struckReason.trim() : '语音指令划掉作废';
-    await bus.CallFn({
-      from: 'decision', plugin: 'sessionStore', fn: 'updateSessionMapMeta',
-      args: [{ sessionId: ctx.targetSessionId, struck: true, struckReason: reasonText }],
-      reason: '语音决策触发：为旧节点打上作废删除线并保留地图可见',
-    });
-    return { updatedSessionId: ctx.targetSessionId, mutated: true };
-  });
-  map.set('stop_session', async (ctx) => {
-    if (!recordUtils.ID20_RE.test(ctx.targetSessionId)) return { mutated: false };
-    const mem = bus.CallFn({
-      from: 'decision', plugin: 'sessions', fn: 'get', args: [ctx.targetSessionId], reason: '语音决策触发：立即喊停运行中会话',
-    });
-    if (mem !== undefined && mem.row.state === 'running' && mem.row.archived !== true) {
-      mem.stop('语音指令喊停');
-      return { updatedSessionId: ctx.targetSessionId, mutated: true };
-    }
-    return { mutated: false };
-  });
-  return map;
-}
-
-//==========================================================
-// 四、决策、思考图与知识库总控服务类（Cordis Service: decision）
-//==========================================================
+// ==================================== 四、决策、思考图与知识库总控服务类（Cordis Service: decision） ====================================
 
 /** Cordis 实时语音、会话地图决策与层次化知识库服务。 */
 export class Decision extends cordis.Service {
@@ -951,14 +806,12 @@ export class Decision extends cordis.Service {
   /** 总线门面实例。 */
   private readonly bus: Bus;
 
-  /** 标准语音/地图决策动作处理器表。 */
-  private readonly actionHandlers: Map<string, ActionHandler>;
 
   /** 构造决策插件并建立动作处理器注册表、思考图表与思考图工具。 */
   constructor(ctx: cordis.Context, config: { readonly bus: Bus }) {
     super(ctx, 'decision');
     this.bus = config.bus;
-    this.actionHandlers = createStandardActionMap(this.bus);
+
     thinkingGraphStore.initThinkingGraphTables(this.bus);
     thinkingGraphStore.registerThinkingGraphTools(this.bus, (saved) => {
       vaultSync.syncSingleNodeToVault(this.bus, saved);
@@ -1074,21 +927,7 @@ export class Decision extends cordis.Service {
 
     // 3. 解析模型 JSON 指令、反查真实 20 位目标会话 ID 并派发标准动作处理器
     const parsed = parseDecisionOutput(rawDecision, transcript);
-    const resolvedTargetId = matchTargetSessionId(parsed.targetSessionId, input.activeSessionId, mapResult.nodes);
-    const handler = this.actionHandlers.get(parsed.action);
-    if (handler === undefined) return { ok: true, action: 'hold', reason: parsed.reason, mutated: false };
-
-    const execOutcome = await handler({
-      botId, targetSessionId: resolvedTargetId, title: parsed.title,
-      prompt: parsed.prompt, note: parsed.note, struckReason: parsed.struckReason, aiPosition: parsed.aiPosition,
-    });
-    return {
-      ok: true, action: parsed.action, reason: parsed.reason,
-      targetSessionId: resolvedTargetId.length > 0 ? resolvedTargetId : undefined,
-      createdSessionId: execOutcome.createdSessionId,
-      updatedSessionId: execOutcome.updatedSessionId,
-      mutated: execOutcome.mutated,
-    };
+    return 执行语音动作({ bus: this.bus, botId, parsed, activeSessionId: input.activeSessionId, nodes: mapResult.nodes });
   }
 
   /** 结合完整聊天上下文执行硬规则预检与决策模型质检（区分内容驳回与上游基础设施故障并支持 1 次短退避重试）。 */

@@ -1,5 +1,5 @@
 /**
- * 积木 AI 默认会话持久化插件（Cordis Service: `sessionStore`，插件名 `session-store`，v0.8.106）：
+ * 玄圭 AI 默认会话持久化插件（Cordis Service `sessionStore`，插件名 `session-store`）
  * 1. 核心职责：独占托管 `sessions` / `messages` / `bot_messages` 三张表的 Drizzle 读写、聊天流分页、
  *    外置中继三表同步落盘、按天可读 Markdown 归档及会话地图/工作区统计查询；
  * 2. 性能与一致性：单源注册 Drizzle 表 + `store.transaction` 原子事务消除多次 fsync + 内存 `extJsonCache`
@@ -51,9 +51,8 @@ import * as botChatArchive from './ChatArchive.ts';
 import * as sessionSchema from './Schema.ts';
 import * as sessionMapHelper from './SessionMapHelper.ts';
 
-//==========================================================
-// 一、迁移批大小常量与会话持久化服务类（SessionStore）
-//==========================================================
+
+// ======================================= 一、迁移批大小常量与会话持久化服务类（SessionStore） =======================================
 
 /** 启动兼容迁移与历史消息回填的每批处理行数上限。 */
 const BACKFILL_BATCH_SIZE = 500;
@@ -627,9 +626,10 @@ WHERE bm.bot_id = ? ${cursorClause} ORDER BY bm.created_at DESC, bm.id DESC LIMI
 
     // 3. 按需清理磁盘归档 Markdown、单会话切片日志/轨迹与载荷快照，并级联移除 VGR 记忆抽屉
     const removedFiles = input.purgeFiles !== false ? this.purgeSessionDiskArtifacts(cleanId) : 0;
-    const removedVgrSources = input.purgeVgr !== false
-      ? await vgrMemorySync.purgeSessionFromVgr({ bus: this.bus, sessionId: cleanId })
-      : 0;
+    let removedVgrSources = 0;
+    if (input.purgeVgr !== false) {
+      removedVgrSources = await vgrMemorySync.purgeSessionFromVgr({ bus: this.bus, sessionId: cleanId });
+    }
     const deleted = memEvicted || deletedSessions > 0 || deletedMessages > 0
       || deletedBotMessages > 0 || removedFiles > 0 || removedVgrSources > 0;
     return {
@@ -658,7 +658,8 @@ WHERE bm.bot_id = ? ${cursorClause} ORDER BY bm.created_at DESC, bm.id DESC LIMI
         const found = this.bus.CallFn({
           from: 'session-store', plugin: 'store', fn: 'queryAll',
           args: [{
-            sql: 'SELECT id, session_id, role, content, created_at FROM bot_messages WHERE id = ? AND bot_id = ? LIMIT 1',
+            sql: 'SELECT id, session_id, role, content, created_at FROM bot_messages '
+              + 'WHERE id = ? AND bot_id = ? LIMIT 1',
             params: [messageId, botId],
           }],
           reason: '定位待删除的机器人聊天流消息行',
@@ -681,7 +682,8 @@ WHERE bm.bot_id = ? ${cursorClause} ORDER BY bm.created_at DESC, bm.id DESC LIMI
           const msgMatch = this.bus.CallFn({
             from: 'session-store', plugin: 'store', fn: 'queryAll',
             args: [{
-              sql: 'SELECT id FROM messages WHERE session_id = ? AND role = ? AND timestamp = ? AND text = ? ORDER BY id DESC LIMIT 1',
+              sql: 'SELECT id FROM messages WHERE session_id = ? AND role = ? '
+                + 'AND timestamp = ? AND text = ? ORDER BY id DESC LIMIT 1',
               params: [sessionId, role, createdAt, content],
             }],
             reason: '匹配同会话 messages 表中对应的单条流水记录',
@@ -720,99 +722,113 @@ WHERE bm.bot_id = ? ${cursorClause} ORDER BY bm.created_at DESC, bm.id DESC LIMI
       }
     };
 
-    // 1. 清理 channels/ 下的独立会话归档文件，并从共享 chat.md 中剥离归属本会话的段落
+
+    // ======================================= 仅遍历约定层级的目录与普通文件 =======================================
+
+    /** 不递归，避免扫到其他归档或跟随目录项中的符号链接。建议英文名 listDirectories。 */
+    const 子目录 = (root: string): string[] => {
+      if (!fs.existsSync(root)) return [];
+      return fs.readdirSync(root, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => path.join(root, entry.name));
+    };
+
+    /** 只返回文件名，便于精确匹配会话前缀或后缀。建议英文名 listFiles。 */
+    const 普通文件 = (dir: string): string[] => {
+      if (!fs.existsSync(dir)) return [];
+      return fs.readdirSync(dir, { withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => entry.name);
+    };
+
+    const suffix = `_${sessionId}.md`;
+    const prefix = `${sessionId}_`;
+    const marker = `· 会话 ${sessionId}`;
+
+
+    // ======================================= 1. 清理渠道归档，保留同日其他会话 =======================================
+
     try {
       const channelsRoot = this.bus.CallFn({
         from: 'session-store', plugin: 'resources', fn: 'getRuntimeDir', args: ['channels'],
         reason: '定位 channels 归档根目录清理目标会话文件',
       });
-      if (fs.existsSync(channelsRoot)) {
-        const suffix = `_${sessionId}.md`;
-        const marker = `· 会话 ${sessionId}`;
-        for (const chanEntry of fs.readdirSync(channelsRoot, { withFileTypes: true })) {
-          if (!chanEntry.isDirectory()) continue;
-          const chanDir = path.join(channelsRoot, chanEntry.name);
-          for (const dayEntry of fs.readdirSync(chanDir, { withFileTypes: true })) {
-            if (!dayEntry.isDirectory()) continue;
-            const dayDir = path.join(chanDir, dayEntry.name);
-            for (const fileEntry of fs.readdirSync(dayDir, { withFileTypes: true })) {
-              if (!fileEntry.isFile()) continue;
-              const full = path.join(dayDir, fileEntry.name);
-              if (fileEntry.name.endsWith(suffix)) {
-                safeUnlink(full, channelsRoot);
-              } else if (fileEntry.name === 'chat.md') {
-                try {
-                  const text = fs.readFileSync(full, 'utf8');
-                  if (!text.includes(marker)) continue;
-                  const sections = text.split(/(?=^### )/gmu);
-                  const kept = sections.filter((sec) => !sec.startsWith('### ') || !sec.split('\n', 1)[0]?.includes(marker));
-                  const nextText = kept.join('').replace(/\n{3,}/gu, '\n\n').trim();
-                  if (nextText.length === 0 || /^# [^\n]+$/u.test(nextText)) {
-                    safeUnlink(full, channelsRoot);
-                  } else {
-                    fs.writeFileSync(full, `${nextText}\n`, 'utf8');
-                    removed += 1;
-                  }
-                } catch {
-                  // 忽略不可读归档文件。
-                }
-              }
+
+      /** 共享归档按三级标题分段，删到只剩日期标题时才删除文件。建议英文名 cleanChatArchive。 */
+      const 清理共享归档 = (file: string): void => {
+        try {
+          const text = fs.readFileSync(file, 'utf8');
+          if (!text.includes(marker)) return;
+          const kept = text.split(/(?=^### )/gmu)
+            .filter((sec) => !sec.startsWith('### ') || !sec.split('\n', 1)[0]?.includes(marker));
+          const nextText = kept.join('').replace(/\n{3,}/gu, '\n\n').trim();
+          if (nextText.length === 0 || /^# [^\n]+$/u.test(nextText)) {
+            safeUnlink(file, channelsRoot);
+            return;
+          }
+          fs.writeFileSync(file, `${nextText}\n`, 'utf8');
+          removed += 1;
+        } catch {
+          // 单份归档不可读时继续清理其他归档。
+        }
+      };
+
+      /** 每个渠道按日期分目录，独立归档和共享文件分开处理。建议英文名 cleanChannel。 */
+      const 清理渠道 = (chanDir: string): void => {
+        for (const dayDir of 子目录(chanDir)) {
+          for (const name of 普通文件(dayDir)) {
+            const file = path.join(dayDir, name);
+            if (name.endsWith(suffix)) {
+              safeUnlink(file, channelsRoot);
+            } else if (name === 'chat.md') {
+              清理共享归档(file);
             }
           }
         }
+      };
+
+      for (const chanDir of 子目录(channelsRoot)) {
+        清理渠道(chanDir);
       }
     } catch {
       // 忽略 channels 目录遍历异常。
     }
 
-    // 2. 清理 logs/sessions/ 下的单会话切片日志、轨迹 JSONL、可读审计 Markdown、提示词快照与 logs/payloads/ 快照
+
+    // ======================================= 2. 清理会话日志、轨迹与快照 =======================================
+
     const logDir = this.bus.trace.logDirPath;
-    if (logDir.length > 0 && fs.existsSync(logDir)) {
-      const sessionsDir = path.join(logDir, 'sessions');
-      if (fs.existsSync(sessionsDir)) {
-        safeUnlink(path.join(sessionsDir, `${sessionId}.log`), logDir);
-        safeUnlink(path.join(sessionsDir, `${sessionId}.trace.jsonl`), logDir);
-        const mdSuffix = `_${sessionId}.md`;
-        const promptPrefix = `${sessionId}_`;
-        for (const dayEntry of fs.readdirSync(sessionsDir, { withFileTypes: true })) {
-          if (!dayEntry.isDirectory()) continue;
-          const dayDir = path.join(sessionsDir, dayEntry.name);
-          for (const entry of fs.readdirSync(dayDir, { withFileTypes: true })) {
-            if (entry.isFile() && entry.name.endsWith(mdSuffix)) {
-              safeUnlink(path.join(dayDir, entry.name), logDir);
-            }
-          }
-          const promptsDir = path.join(dayDir, 'prompts');
-          if (fs.existsSync(promptsDir)) {
-            for (const pEntry of fs.readdirSync(promptsDir, { withFileTypes: true })) {
-              if (pEntry.isFile() && pEntry.name.startsWith(promptPrefix)) {
-                safeUnlink(path.join(promptsDir, pEntry.name), logDir);
-              }
-            }
-          }
+    if (logDir.length === 0 || !fs.existsSync(logDir)) return removed;
+    const sessionsDir = path.join(logDir, 'sessions');
+    safeUnlink(path.join(sessionsDir, `${sessionId}.log`), logDir);
+    safeUnlink(path.join(sessionsDir, `${sessionId}.trace.jsonl`), logDir);
+
+    for (const dayDir of 子目录(sessionsDir)) {
+      for (const name of 普通文件(dayDir)) {
+        if (name.endsWith(suffix)) {
+          safeUnlink(path.join(dayDir, name), logDir);
         }
       }
+      const promptsDir = path.join(dayDir, 'prompts');
+      for (const name of 普通文件(promptsDir)) {
+        if (name.startsWith(prefix)) {
+          safeUnlink(path.join(promptsDir, name), logDir);
+        }
+      }
+    }
 
-      const payloadsDir = path.join(logDir, 'payloads');
-      if (fs.existsSync(payloadsDir)) {
-        const payPrefix = `${sessionId}_`;
-        for (const dayEntry of fs.readdirSync(payloadsDir, { withFileTypes: true })) {
-          if (!dayEntry.isDirectory()) continue;
-          const dayDir = path.join(payloadsDir, dayEntry.name);
-          for (const entry of fs.readdirSync(dayDir, { withFileTypes: true })) {
-            if (entry.isFile() && entry.name.startsWith(payPrefix)) {
-              safeUnlink(path.join(dayDir, entry.name), logDir);
-            }
-          }
+    for (const dayDir of 子目录(path.join(logDir, 'payloads'))) {
+      for (const name of 普通文件(dayDir)) {
+        if (name.startsWith(prefix)) {
+          safeUnlink(path.join(dayDir, name), logDir);
         }
       }
     }
     return removed;
   }
 
-  //==========================================================
-  //  内部事务落盘、扩展缓存、老库迁移与串行写队列
-  //==========================================================
+
+  // ======================================= 内部事务落盘、扩展缓存、老库迁移与串行写队列 =======================================
 
   /** 同步 sessions 主表行（命中内存 extJsonCache 跳过多余写前 SELECT）。 */
   private saveSessionRow(session: SessionInstance): void {

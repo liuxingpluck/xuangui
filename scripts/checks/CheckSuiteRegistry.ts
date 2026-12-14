@@ -6,7 +6,7 @@
  * 上游调用方：`scripts/checks/Check_App.ts`；下游依赖：全仓插件入口与 5 个 `*Probes.ts` 套件。
  */
 import type * as fastify from 'fastify';
-import * as mainEntry from '../../src/Flow_A1_Main.ts';
+import * as mainEntry from '../../src/flow.ts';
 import * as botsPlugin from '../../src/plugins/bots/Index.ts';
 import * as builtinToolsPlugin from '../../src/plugins/builtin-tools/Index.ts';
 import * as externalFlows from '../../src/plugins/ExternalFlows.ts';
@@ -31,9 +31,8 @@ import * as toolsTraceProbes from './ToolsAndTraceProbes.ts';
 import * as webExtProbes from './WebVgrAndExtProbes.ts';
 import * as wsFeatureProbes from './WorkspaceFeatureProbes.ts';
 
-//==========================================================
-//  1. 静态门禁服务名表与核心插件清单
-//==========================================================
+
+// ======================================= 1. 静态门禁服务名表与核心插件清单 =======================================
 
 /** 禁止业务源码通过 `ctx.<service>` 裸访问的受控服务键名列表。 */
 export const BARE_SERVICE_NAMES: readonly string[] = [
@@ -47,9 +46,8 @@ export const EXPECTED_CORE_MANIFEST_NAMES: readonly string[] = [
   'model-runner', 'bots', 'workspaces', 'checklist', 'scheduler', 'decision', 'model-tree', 'ch_web_api', 'app',
 ];
 
-//==========================================================
-//  2. 静态清单对账目录与运行时全量探针调度
-//==========================================================
+
+// ======================================= 2. 静态清单对账目录与运行时全量探针调度 =======================================
 
 /** 构建静态架构对账所需的全仓插件清单列表与按文件声明发出事件映射表。 */
 export function buildStaticCheckCatalog(): {
@@ -73,7 +71,7 @@ export function buildStaticCheckCatalog(): {
     ['plugins/model-tree/Index.ts', modelTreePlugin.ModelTree.manifest],
     ['plugins/ch_web_api/Index.ts', webApiPlugin.WebApiChannel.manifest],
     ['plugins/ch_feishu/Index.ts', feishuPlugin.ChFeishu.manifest],
-    ['Flow_A1_Main.ts', mainEntry.APP_MANIFEST],
+    ['flow/A1_Main.ts', mainEntry.APP_MANIFEST],
   ];
   const manifests = entries.map(([, m]) => m);
   const fileEmits = new Map<string, ReadonlySet<string>>(
@@ -82,11 +80,11 @@ export function buildStaticCheckCatalog(): {
   // 会话实体只发布消息与状态事实。模型推进、审查和战报只允许从主流程派发。
   const notices = new Set(['session/new-message', 'session/change', 'session/run-finished']);
   const gates = sessionsPlugin.Sessions.manifest.emits.map((s) => s.event).filter((event) => !notices.has(event));
-  fileEmits.set('Flow_B1_Message.ts', new Set(botsPlugin.Bots.manifest.emits.map((s) => s.event)));
+  fileEmits.set('flow/B1_Message.ts', new Set(botsPlugin.Bots.manifest.emits.map((s) => s.event)));
   fileEmits.set('plugins/bots/Index.ts', new Set());
   fileEmits.set('Sessions.ts', new Set());
-  fileEmits.set('Flow_B2_Session.ts', notices);
-  fileEmits.set('Flow_B3_Turn.ts', new Set(gates));
+  fileEmits.set('flow/B2_Session.ts', notices);
+  fileEmits.set('flow/B3_Turn.ts', new Set(gates));
   return { manifests, fileEmits };
 }
 

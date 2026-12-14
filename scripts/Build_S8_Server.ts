@@ -10,9 +10,8 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-//==========================================================
-//  1. 构建常量、类型契约与编译期 __loc 插件
-//==========================================================
+
+// ======================================= 1. 构建常量、类型契约与编译期 __loc 插件 =======================================
 
 /** 仓库根目录绝对路径。 */
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
@@ -89,9 +88,8 @@ function createBusCallSitePlugin(repoRoot: string): Bun.BunPlugin {
   };
 }
 
-//==========================================================
-//  2. 路径安全护栏与 CLI 参数解析
-//==========================================================
+
+// ======================================= 2. 路径安全护栏与 CLI 参数解析 =======================================
 
 /** 判断字符串或解析后路径是否指向系统 C 盘。 */
 function isSystemCDrivePath(targetPath: string): boolean {
@@ -193,9 +191,8 @@ function syncStaticSubdirToRuntime(sourceDistDir: string, runtimeDir: string, su
   return true;
 }
 
-//==========================================================
-//  3. 单文件编译、静态产物同步与 --version 现场自检
-//==========================================================
+
+// ======================================= 3. 单文件编译、静态产物同步与 --version 现场自检 =======================================
 
 /** 编译 `src/ServeCore.ts` 为单文件 Windows `.exe`，并装配 `<out>/runtime/` 结构与 `--version` 现场自检。 */
 export async function buildS8ServerBinary(input: {

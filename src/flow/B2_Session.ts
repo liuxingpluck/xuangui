@@ -1,9 +1,9 @@
 /** B2 · 单场会话从 run 开始。每次只允许一个任务，停止后可以预约一次重跑。 */
-import type { Bus } from './Bus.ts';
-import type * as types from './types/Types.ts';
-import * as recordUtils from './utils/RecordUtils.ts';
-import * as details from './sessions/SessionDetails.ts';
-import * as turn from './Flow_B3_Turn.ts';
+import type { Bus } from '../Bus.ts';
+import type * as types from '../types/Types.ts';
+import * as recordUtils from '../utils/RecordUtils.ts';
+import * as details from '../sessions/SessionDetails.ts';
+import * as turn from './B3_Turn.ts';
 
 
 interface SessionRun {
@@ -225,4 +225,39 @@ export class Session implements types.SessionInstance {
     this.row.state = nextState;
     this.广播状态变化({ prevState, reason: '会话状态发生迁移，广播最新运行状态快照' });
   }
+}
+
+
+// ======================================= 后台执行与追加消息 =======================================
+/** 工作区和定时任务共用异常收尾。建议英文 runInBackground */
+export function 后台运行({ session, source }: {
+  session: types.SessionInstance;        /** 目标会话 */
+  source: 'scheduler' | 'workspaces';    /** 请求来源 */
+}): Promise<void> {
+  return session.run().then(() => {}, (err: unknown) => {
+    const message = recordUtils.getErrorMessage(err);
+    console.error(`[${source}] 会话 ${session.row.id} 执行失败：${message}`);
+    if (session.row.state !== 'running') return;
+    const reason = source === 'scheduler' ? '定时执行异常中止' : '执行异常中止';
+    try { session.stop(reason + '：' + message); } catch { /* 已停止 */ }
+  });
+}
+
+
+/** 运行中只入队，空闲时唤醒。建议英文 appendAndRun */
+export function 追加并运行({ session, content, source }: {
+  session: types.SessionInstance;    /** 目标会话 */
+  content: string;                   /** 追加正文 */
+  source: 'http' | 'tool';           /** 请求来源 */
+}) {
+  const resumed = session.row.state !== 'running';
+  session.appendMessage({ content });
+  const queuedCount = session.appendMessages.length;
+  // HTTP 也可能冷恢复出标记为 running、但内存没有任务的会话，交给 run() 检查实际任务。
+  if (resumed || source === 'http') {
+    void session.run().catch((err: unknown) => {
+      console.error(`追加会话消息运行异常（${session.row.id}）：${recordUtils.getErrorMessage(err)}`);
+    });
+  }
+  return { queuedCount, resumed };
 }

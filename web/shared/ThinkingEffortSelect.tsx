@@ -11,9 +11,8 @@ import * as react from 'react';
 import type * as types from '../types/Types.ts';
 import * as effortUtils from '../utils/DomainUtils.ts';
 
-//==========================================================
-// 按作用域持久化 Hook（useScopedThinkingEffort）
-//==========================================================
+
+// ======================================= 按作用域持久化 Hook（useScopedThinkingEffort） =======================================
 
 /**
  * 按「作用域:模型」管理并持久化思考强度的 React Hook（缺失或失效自动回落次高档）。
@@ -77,9 +76,8 @@ export function useScopedThinkingEffort(input: {
   return { thinkingEffort: currentEffort, setThinkingEffort };
 }
 
-//==========================================================
-// 思考强度下拉选择器与状态徽章组件
-//==========================================================
+
+// ======================================= 思考强度下拉选择器与状态徽章组件 =======================================
 
 /** 紧凑思考强度下拉选择器组件属性契约。 */
 export interface ThinkingEffortSelectProps {

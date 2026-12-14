@@ -24,9 +24,8 @@ import {
 } from '../../shared/MobileSharedParts.tsx';
 import { MobileWorkspaceForkSheet, MobileWorkspaceSessionView } from './MobileWorkspaceSessionView.tsx';
 
-//==========================================================
-// 轮询与校验常量、状态圆点映射与新建工作区弹窗
-//==========================================================
+
+// ======================================= 轮询与校验常量、状态圆点映射与新建工作区弹窗 =======================================
 
 /** 工作区树静默轮询周期（4 秒）与安全短 ID 校验正则。 */
 const WORKSPACE_POLL_MS = 4_000;
@@ -76,9 +75,8 @@ function MobileWorkspaceCreateModal(p: { readonly open: boolean; readonly onClos
   );
 }
 
-//==========================================================
-// 手机端工作区两级钻取主视图（MobileWorkspacesView）
-//==========================================================
+
+// ======================================= 手机端工作区两级钻取主视图（MobileWorkspacesView） =======================================
 
 /** 渲染手机端工作区两级钻取主视图（一级树形目录 + 二级全屏对话 + 4 秒静默轮询 + 文件抽屉）。 */
 export function MobileWorkspacesView(): JSX.Element {

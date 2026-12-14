@@ -10,9 +10,8 @@ import * as path from 'node:path';
 import * as recordUtils from '../utils/RecordUtils.ts';
 import * as traceFormat from './TraceCodec.ts';
 
-//==========================================================
-// 一、脱敏裁剪阈值常量与进程级目录状态
-//==========================================================
+
+// ======================================= 一、脱敏裁剪阈值常量与进程级目录状态 =======================================
 
 /** 敏感字段键名匹配正则（命中后其值统一替换为 `[REDACTED]`）。 */
 const SECRET_KEY_RE = /(?:api|encrypt|private)[-_]?key|token|secret|password|authorization|cookie|credential/iu;
@@ -38,9 +37,8 @@ const dailyWriteCount = new Map<string, number>();
 /** 进程内循环递增的 4 位载荷文件序号（`0001..9999`，防同毫秒文件重名）。 */
 let payloadSeq = 0;
 
-//==========================================================
-// 二、过期清理、递归脱敏与快照落盘
-//==========================================================
+
+// ======================================= 二、过期清理、递归脱敏与快照落盘 =======================================
 
 /** 清理超过保留天数的历史载荷快照目录（每日首次落盘顺手执行一次，失败静默忽略）。 */
 function pruneExpiredPayloadDirs(payloadsRoot: string, todayDay: string): void {

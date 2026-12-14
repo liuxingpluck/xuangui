@@ -12,9 +12,8 @@ import * as commonUtils from '../utils/CommonUtils.ts';
 import * as markdownBody from './MarkdownBody.tsx';
 import * as thinkingEffortSelect from './ThinkingEffortSelect.tsx';
 
-//==========================================================
-// 常量定义与可折叠工具调用卡片列表（ToolExecutionList）
-//==========================================================
+
+// ======================================= 常量定义与可折叠工具调用卡片列表（ToolExecutionList） =======================================
 
 /** 移动端长按阈值、容差与工具参数单行摘要上限常量。 */
 const LONG_PRESS_DURATION_MS = 450;
@@ -209,9 +208,8 @@ export function ToolExecutionList(props: ToolExecutionListProps): react.JSX.Elem
   );
 }
 
-//==========================================================
-// 长按手势 Hook 与 4 类共用对话流卡片原语
-//==========================================================
+
+// ======================================= 长按手势 Hook 与 4 类共用对话流卡片原语 =======================================
 
 /**
  * 封装移动端无扰长按手势探测器（未传入 onLongPress 时零开销，拖动超过 10px 自动取消）。

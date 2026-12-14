@@ -12,9 +12,8 @@ import * as path from 'node:path';
 import * as util from 'node:util';
 import { Database } from 'bun:sqlite';
 
-//==========================================================
-//  1. 升级常量与增量列/索引规则表
-//==========================================================
+
+// ======================================= 1. 升级常量与增量列/索引规则表 =======================================
 
 /** 默认运行时数据目录名称。 */
 const DEFAULT_DATA_DIR = 'jimubotsData';
@@ -49,9 +48,8 @@ const TABLE_INDEX_RULES = {
   feishu_dedupe: [{ indexName: 'idx_feishu_dedupe_created', sql: 'CREATE INDEX IF NOT EXISTS idx_feishu_dedupe_created ON feishu_dedupe (created_at);', label: '飞书消息去重表过期时间清理索引' }],
 };
 
-//==========================================================
-//  2. 路径护栏、CLI 参数解析与增量升级事务执行
-//==========================================================
+
+// ======================================= 2. 路径护栏、CLI 参数解析与增量升级事务执行 =======================================
 
 /** 校验输入路径安全性，阻止 `..` 目录穿越及触碰受保护目录。 @param {string} rawPath */
 function assertSafeTargetPath(rawPath) {

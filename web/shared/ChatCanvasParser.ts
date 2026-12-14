@@ -7,9 +7,8 @@
  */
 import type * as canvasTypes from '../types/DomainTypes.ts';
 
-//==========================================================
-// 常量定义与基础对象/文本测量工具
-//==========================================================
+
+// ======================================= 常量定义与基础对象/文本测量工具 =======================================
 
 /** 触发聊天内嵌画布渲染的 Markdown 代码块语言白名单。 */
 export const CANVAS_CODE_LANGUAGES: ReadonlySet<string> = new Set(['jimu-canvas', 'mindmap', 'flowchart']);
@@ -97,9 +96,8 @@ function measureBox(
   return { lines, width, height: lines.length * cfg.lineHeight + cfg.padY * 2 };
 }
 
-//==========================================================
-// 画布协议 JSON 解析与规整（思维导图 / 流程图）
-//==========================================================
+
+// ======================================= 画布协议 JSON 解析与规整（思维导图 / 流程图） =======================================
 
 /** 递归解析并规范化思维导图树节点。 */
 function normMindmapNode(
@@ -189,9 +187,8 @@ export function parseChatCanvasSpec(input: {
   return { ok: true, spec: { type: 'flowchart', title: readStr(parsed, ['title', 'name']) || '流程图', nodes, edges } };
 }
 
-//==========================================================
-// 思维导图与流程图自动排版引擎
-//==========================================================
+
+// ======================================= 思维导图与流程图自动排版引擎 =======================================
 
 /** 思维导图自顶向下居中树状排版。 */
 function layoutMindmap(spec: canvasTypes.MindmapCanvasSpec): canvasTypes.ChatCanvasLayoutResult {
@@ -405,9 +402,8 @@ function layoutFlowchart(spec: canvasTypes.FlowchartCanvasSpec): canvasTypes.Cha
   };
 }
 
-//==========================================================
-// 对外排版入口与卡片自适应高度计算
-//==========================================================
+
+// ======================================= 对外排版入口与卡片自适应高度计算 =======================================
 
 /** 纯函数排版统一入口：按画布协议类型分派至思维导图或流程图自动排版算法。 */
 export function computeChatCanvasLayout(input: {

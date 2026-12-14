@@ -1,25 +1,103 @@
-/**
- * 积木 AI 工作区单会话完整多轮详情拉取与 2 秒静默轮询 Hook（归属 web/plugins/workspaces/）：
- * 1. 管理详情快照、首次加载态、可重试首次加载报错 detailError、乐观消息队列与运行态轮询；
- * 2. 切换工作区或节点时自动作废过期请求并清理状态，运行结束瞬间联动刷新左半地图与工作区列表；
- * 3. 调用方：WorkspaceSessionChatPane.tsx、MobileWorkspaceSessionView.tsx。
- */
+/** Web B2 · 工作区新建、分叉、续聊、停止与轮询。两端只处理各自的输入和显示。 */
+import { App } from 'antd';
+import { logLine } from '../core/Logger.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { fetchSessionDetail } from '../../core/ApiClient.ts';
-import { useBotStore } from '../../stores/BotStore.ts';
-import { useSessionLogStore } from '../../stores/SessionLogStore.ts';
-import { useWorkspaceStore } from '../../stores/WorkspaceStore.ts';
-import type { SessionMapNode } from '../../types/DomainTypes.ts';
-import type { SessionDetail, SessionState, ThinkingEffort } from '../../types/Types.ts';
+import {
+  appendSessionMessage, fetchSessionDetail, startOrForkWorkspaceSession, stopSession,
+} from '../core/ApiClient.ts';
+import { useBotStore } from '../stores/BotStore.ts';
+import { useSessionLogStore } from '../stores/SessionLogStore.ts';
+import { useWorkspaceStore } from '../stores/WorkspaceStore.ts';
+import type { SessionMapNode, StartWorkspaceSessionInput } from '../types/DomainTypes.ts';
+import type { SessionDetail, SessionState, ThinkingEffort } from '../types/Types.ts';
 import {
   extractErrorMessage, formatSessionActivityLabel, getSessionDisplayTitle,
-} from '../../utils/CommonUtils.ts';
-import { buildSessionTurnItems, type SessionTurnDisplayItem } from '../../utils/DomainUtils.ts';
+} from '../utils/CommonUtils.ts';
+import { buildSessionTurnItems, type SessionTurnDisplayItem } from '../utils/DomainUtils.ts';
 
-//==========================================================
-// 1. 轮询常量与 Hook 输入/输出契约
-//==========================================================
 
+// ======================================= 新建、分叉或继续已有会话 =======================================
+export async function sendWorkspaceMessage(input: StartWorkspaceSessionInput & { sessionId?: string }) {
+  const { sessionId, ...start } = input;
+  const { workspaceId, text, model, thinkingEffort } = input;
+  let result;
+  if (sessionId) {
+    result = await appendSessionMessage({ sessionId, text, model: model || undefined, thinkingEffort });
+  } else {
+    result = await startOrForkWorkspaceSession({ ...start, kind: 'front' });
+    useWorkspaceStore.getState().insertStartedSession({ started: result, text, thinkingEffort });
+  }
+  const target = sessionId ? 'appendSessionMessage' : 'startOrForkSession';
+  logLine({
+    tag: 'ACTION', from: 'B2_Workspace', target,
+    reason: '工作区发送消息', detail: `ws=${workspaceId} session=${result.sessionId} model=${result.model}`,
+  });
+  const refresh = refreshWorkspace(workspaceId);
+  if (!sessionId) await refresh;
+  return result;
+}
+
+
+// ======================================= 双端发送防重与迟到回执处理 =======================================
+/** 同一时间只发一条，切换会话后保留新窗口的草稿。 */
+export function useWorkspaceSender({ workspaceId, selectedSessionId: sessionId, isArchived }: {
+  workspaceId: string; selectedSessionId: string; isArchived: boolean;
+}) {
+  const { message } = App.useApp();
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState('');
+  const locked = useRef(false);
+  const current = useRef({ workspaceId, sessionId, mounted: true });
+  current.current = { workspaceId, sessionId, mounted: true };
+  useEffect(() => {
+    current.current.mounted = true;
+    return () => { current.current.mounted = false; };
+  }, []);
+
+  async function send(input: Pick<StartWorkspaceSessionInput, 'text' | 'botId' | 'model' | 'thinkingEffort'>) {
+    if (!input.text || !workspaceId || locked.current) return;
+    if (sessionId && isArchived) {
+      void message.warning('已归档会话处于冻结状态，请先恢复或开启新对话');
+      return;
+    }
+    locked.current = true;
+    setSending(true);
+    setSendError('');
+    try {
+      const result = await sendWorkspaceMessage({ workspaceId, sessionId, ...input });
+      const active = current.current;
+      if (!active.mounted || active.workspaceId !== workspaceId) return;
+      if (active.sessionId === sessionId || (!sessionId && active.sessionId === result.sessionId)) return result;
+    } catch (err: unknown) {
+      const msg = extractErrorMessage({ err, fallback: '发送消息失败，请稍后重试' });
+      const active = current.current;
+      if (active.mounted && active.workspaceId === workspaceId && active.sessionId === sessionId) setSendError(msg);
+      void message.error(msg);
+    } finally {
+      locked.current = false;
+      if (current.current.mounted) setSending(false);
+    }
+    return undefined;
+  }
+
+  return { sending, sendError, setSendError, send };
+}
+
+
+// ======================================= 停止会话并刷新工作区 =======================================
+export async function stopWorkspaceSession({ workspaceId, sessionId }: { workspaceId: string; sessionId: string }) {
+  await stopSession({ sessionId });
+  void refreshWorkspace(workspaceId);
+}
+
+
+function refreshWorkspace(workspaceId: string) {
+  const store = useWorkspaceStore.getState();
+  return Promise.all([store.loadWorkspaceMap({ workspaceId, silent: true }), store.loadWorkspaces({ silent: true })]);
+}
+
+
+// ======================================= 会话详情、乐观消息和轮询 =======================================
 /** 当前选中会话运行期间的详情后台静默轮询周期（2 秒）。 */
 const WS_SESSION_DETAIL_POLL_MS = 2_000;
 /** 触发清除「等待新一轮响应」标记的终态集合。 */
@@ -92,16 +170,14 @@ export interface UseWorkspaceSessionDetailResult {
   readonly retryLoadDetail: () => void;
 }
 
-//==========================================================
-// 2. 单会话多轮详情拉取与轮询同步 Hook
-//==========================================================
+
+// ======================================= 2. 单会话多轮详情拉取与轮询同步 Hook =======================================
 
 /** 托管工作区右侧单会话完整多轮详情拉取、Bot/模型解析与运行期 2 秒静默轮询。 */
 export function useWorkspaceSessionDetail(input: UseWorkspaceSessionDetailInput): UseWorkspaceSessionDetailResult {
   // 1. 订阅机器人与工作区 Store，初始化详情、乐观气泡与防乱序状态引用
   const { workspaceId, defaultBotId, node } = input;
   const bots = useBotStore((s) => s.bots);
-  const { loadWorkspaceMap, loadWorkspaces } = useWorkspaceStore();
 
   const selectedId = node !== undefined ? node.id : (input.selectedSessionId?.trim() ?? '');
   const nodeState: SessionState = node?.state ?? 'idle';
@@ -163,8 +239,7 @@ export function useWorkspaceSessionDetail(input: UseWorkspaceSessionDetailInput)
       const wasRunning = r.prevRunning;
       r.prevRunning = nowRunning;
       if (wasRunning && !nowRunning && workspaceId.length > 0) {
-        void loadWorkspaceMap({ workspaceId, silent: true });
-        void loadWorkspaces({ silent: true });
+        void refreshWorkspace(workspaceId);
       }
     } catch (err: unknown) {
       if (!r.mounted || r.reqSeq !== reqSeq || r.activeSession !== args.targetSessionId) return;
@@ -173,7 +248,7 @@ export function useWorkspaceSessionDetail(input: UseWorkspaceSessionDetailInput)
       if (r.reqSeq === reqSeq) r.inFlight = false;
       if (r.reqSeq === reqSeq && r.mounted && r.activeSession === args.targetSessionId) setLoadingDetail(false);
     }
-  }, [workspaceId, loadWorkspaceMap, loadWorkspaces]);
+  }, [workspaceId]);
 
 
   // 3. 生命周期清理、切换重置、按需拉取与运行期 2 秒静默轮询

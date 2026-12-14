@@ -14,9 +14,8 @@ import * as path from 'node:path';
 import * as pathGuard from './PathGuard.ts';
 import * as recordUtils from './RecordUtils.ts';
 
-//==========================================================
-// 一、公开契约类型与 6 类可插拔运行时元数据目录
-//==========================================================
+
+// ======================================= 一、公开契约类型与 6 类可插拔运行时元数据目录 =======================================
 
 /** 纳管的 6 类第三方离线运行时标识。 */
 export type D3RuntimeId = 'docparse' | 'voice-asr' | 'python' | 'mineru' | 'strata' | 'rust';
@@ -214,9 +213,8 @@ const MINERU_BRIDGE_SCRIPT = [
 /** 按 `d3Root::id` 维度的活跃安装任务状态表。 */
 const taskRegistry = new Map<string, ActiveTaskRecord>();
 
-//==========================================================
-// 二、状态检测、路径解析与安全下载基础原语
-//==========================================================
+
+// ======================================= 二、状态检测、路径解析与安全下载基础原语 =======================================
 
 /** 校验并归一化运行时 ID。 */
 export function parseD3RuntimeId(raw: unknown): D3RuntimeId | undefined {
@@ -619,9 +617,8 @@ async function runInstallPipeline(input: {
   }
 }
 
-//==========================================================
-// 三、公开管理 API 与 MinerU 只读文档桥接
-//==========================================================
+
+// ======================================= 三、公开管理 API 与 MinerU 只读文档桥接 =======================================
 
 /** 查询 `<dataDir>/d3runtime/` 下全部 6 类离线运行时的脱敏状态清单（绝不返回宿主机绝对路径）。 */
 export function getD3RuntimeStatusList(d3Root: string): D3RuntimeStatusItem[] {

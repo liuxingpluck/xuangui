@@ -14,9 +14,8 @@ import * as botStoreMod from './BotStore.ts';
 import * as sessionLogStoreMod from './SessionLogStore.ts';
 import * as uiStoreMod from './UiStore.ts';
 
-//==========================================================
-// 存储键常量、状态契约与并发防乱序控制变量
-//==========================================================
+
+// ======================================= 存储键常量、状态契约与并发防乱序控制变量 =======================================
 
 /** 当前选中工作区 ID 的 localStorage 持久化键名。 */
 const SELECTED_WORKSPACE_KEY = 'jimubots.web.selectedWorkspace';
@@ -52,10 +51,10 @@ export interface WorkspaceStoreState {
   readonly loadAllWorkspaceMaps: (input?: {
     readonly includeArchived?: boolean; readonly silent?: boolean;
   }) => Promise<void>;
-  /** 在工作区内发起新会话或从既有会话分叉派生 */
-  readonly startOrForkSession: (
-    input: domainTypes.StartWorkspaceSessionInput,
-  ) => Promise<domainTypes.WorkspaceSessionStartResult>;
+  /** 将新建的会话节点写入本地地图，保持当前工作区的选择。 */
+  readonly insertStartedSession: (input: {
+    started: domainTypes.WorkspaceSessionStartResult; text: string; thinkingEffort?: types.ThinkingEffort;
+  }) => void;
   /** 修改会话标题、归档状态或元信息 */
   readonly patchSession: (input: types.PatchSessionInput) => Promise<types.PatchSessionResult>;
   /** 展开右侧工作区文件浏览抽屉 */
@@ -89,9 +88,8 @@ let wsFilesSeq = 0;
 const latestSeqByWsId = new Map<string, number>();
 const inFlightMapByKey = new Map<string, { readonly seq: number; readonly promise: Promise<void> }>();
 
-//==========================================================
-// 乐观节点插入与会话补丁归并辅助
-//==========================================================
+
+// ======================================= 乐观节点插入与会话补丁归并辅助 =======================================
 
 /** 发起新会话或分叉后向工作区快照乐观插入新节点。 */
 function insertOptimisticNode(
@@ -142,9 +140,8 @@ function applyPatchToSnap(
   };
 }
 
-//==========================================================
-// 工作区全局 Zustand 5 Store 实例
-//==========================================================
+
+// ======================================= 工作区全局 Zustand 5 Store 实例 =======================================
 
 /** 全局工作区 Zustand 5 Store 实例。 */
 export const useWorkspaceStore = zustand.create<WorkspaceStoreState>((set, get) => ({
@@ -283,37 +280,19 @@ export const useWorkspaceStore = zustand.create<WorkspaceStoreState>((set, get) 
     });
   },
 
-  /** 在指定工作区内新建根会话或分叉子会话。 */
-  async startOrForkSession(input): Promise<domainTypes.WorkspaceSessionStartResult> {
-    const started = await apiClient.startOrForkWorkspaceSession(input);
-    const ws = input.workspaceId.trim();
-    logger.logLine({
-      tag: 'ACTION', from: 'WorkspaceStore', target: 'startOrForkSession',
-      reason: '在工作区发起或分叉会话', detail: `ws=${ws} session=${started.sessionId}`,
-    });
+  insertStartedSession({ started, text, thinkingEffort }) {
+    const ws = started.workspaceId;
     set((s) => {
+      const selected = s.selectedWorkspaceId === ws;
       const existing = s.mapsByWorkspaceId[ws];
-      const source = existing ?? (s.selectedWorkspaceId === ws ? s.mapSnapshot : undefined);
-      let nextMaps = s.mapsByWorkspaceId;
-      let nextSel = s.mapSnapshot;
-      if (source) {
-        const updated = insertOptimisticNode(source, started, input.text, input.thinkingEffort);
-        if (existing) nextMaps = { ...s.mapsByWorkspaceId, [ws]: updated };
-        if (s.selectedWorkspaceId === ws) nextSel = updated;
-      }
-      if (s.selectedWorkspaceId === ws) {
-        return {
-          selectedNodeId: started.sessionId, inSessionView: true,
-          mapSnapshot: nextSel, mapsByWorkspaceId: nextMaps,
-        };
-      }
-      return { mapsByWorkspaceId: nextMaps };
+      const source = existing ?? (selected ? s.mapSnapshot : undefined);
+      const node = source && insertOptimisticNode(source, started, text, thinkingEffort);
+      let mapsByWorkspaceId = s.mapsByWorkspaceId;
+      if (existing && node) mapsByWorkspaceId = { ...mapsByWorkspaceId, [ws]: node };
+      if (!selected) return { mapsByWorkspaceId };
+      return { selectedNodeId: started.sessionId, inSessionView: true, mapSnapshot: node, mapsByWorkspaceId };
     });
     inFlightMapByKey.clear();
-    await Promise.all([
-      get().loadWorkspaces({ silent: true }), get().loadWorkspaceMap({ workspaceId: ws, silent: true }),
-    ]);
-    return started;
   },
 
   /** 局部更新任意工作区会话标题或归档状态并同步全部缓存快照。 */
@@ -415,9 +394,8 @@ export const useWorkspaceStore = zustand.create<WorkspaceStoreState>((set, get) 
   },
 }));
 
-//==========================================================
-// 跨视图直跳工作区会话与执行轨迹辅助入口
-//==========================================================
+
+// ======================================= 跨视图直跳工作区会话与执行轨迹辅助入口 =======================================
 
 /** 跨视图直跳工作区会话或执行轨迹单对象入参契约。 */
 export interface JumpWorkspaceTraceInput {

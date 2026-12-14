@@ -13,9 +13,8 @@ import * as commonUtils from '../utils/CommonUtils.ts';
 import * as attachmentLightbox from './AttachmentLightbox.tsx';
 import * as richTextParts from './RichTextParts.tsx';
 
-//==========================================================
-// 属性契约与文件提取/节点组装辅助函数
-//==========================================================
+
+// ======================================= 属性契约与文件提取/节点组装辅助函数 =======================================
 
 /** 通用 TipTap 富文本编辑器属性契约。 */
 export interface RichTextEditorProps {
@@ -71,9 +70,8 @@ function buildInsertNodesFromAttachments(
   return nodes;
 }
 
-//==========================================================
-// TipTap 富文本与 Markdown 源码双模编辑器主组件
-//==========================================================
+
+// ======================================= TipTap 富文本与 Markdown 源码双模编辑器主组件 =======================================
 
 /**
  * 渲染支持所见即所得、Markdown 源码切换、粘贴发图与拖拽附件上传的 TipTap 富文本编辑器。

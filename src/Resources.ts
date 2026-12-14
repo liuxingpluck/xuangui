@@ -5,7 +5,7 @@
  * 2. 拥有常量与内存台账：`CONFIG_FILE_NAME`、`pluginStatus`、`eventBindings`、`moduleManifests`、`configRevision`；
  * 3. 核心导出：`Resources` 服务类及静态能力清单 `Resources.manifest`；
  * 4. 上下游协作：
- *    - 上游调用方：由 `src/Flow_A1_Main.ts` 首个挂载，被 `Bus`、各业务插件及 `web-api` 设置接口经总线频繁读取与更新；
+ *    - 上游调用方：由 `src/flow/A1_Main.ts` 首个挂载，被 `Bus`、各业务插件及 `web-api` 设置接口经总线频繁读取与更新；
  *    - 下游协作者：委托 `src/utils/ConfigUtils.ts` 执行 YAML 解析、无损 AST 补丁写回与磁盘文件监听。
  */
 import * as fs from 'node:fs';
@@ -16,9 +16,8 @@ import type * as types from './types/Types.ts';
 import * as configUtils from './utils/ConfigUtils.ts';
 import * as recordUtils from './utils/RecordUtils.ts';
 
-//==========================================================
-// 一、模块常量与资源骨架服务类
-//==========================================================
+
+// ======================================= 一、模块常量与资源骨架服务类 =======================================
 
 /** 数据根目录下主配置文件默认文件名。 */
 const CONFIG_FILE_NAME = 'config.yaml';
@@ -73,7 +72,7 @@ export class Resources extends cordis.Service {
 
   /**
    * 初始化资源骨架插件：定位配置文件、无损解析初始快照、按需启动零 CPU 外部变更监听并自登记能力声明。
-   * 调用方：由 `src/Flow_A1_Main.ts` 在启动阶段第一个通过 `bus.Mount` 挂载。
+   * 调用方：由 `src/flow/A1_Main.ts` 在启动阶段第一个通过 `bus.Mount` 挂载。
    */
   constructor(ctx: cordis.Context, options: {
     readonly dir: string;            /** 运行时数据根目录 */

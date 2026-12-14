@@ -14,9 +14,8 @@ import * as attachmentLightbox from './AttachmentLightbox.tsx';
 import * as composerKeyHelper from './ComposerKeyHelper.ts';
 import * as markdownBody from './MarkdownBody.tsx';
 
-//==========================================================
-// 属性契约与文件/提及解析辅助函数
-//==========================================================
+
+// ======================================= 属性契约与文件/提及解析辅助函数 =======================================
 
 /** @ 提及候选项定义。 */
 export interface MentionCandidateItem {
@@ -104,9 +103,8 @@ export function mergeMessageWithAttachments(input: {
   return cleanText.length === 0 ? attBlock : `${cleanText}\n\n${attBlock}`;
 }
 
-//==========================================================
-// 统一对话输入与附件挂载面板组件（ChatComposerPanel）
-//==========================================================
+
+// ======================================= 统一对话输入与附件挂载面板组件（ChatComposerPanel） =======================================
 
 /**
  * 渲染统一对话输入面板（支持无套框单栏样式、@ 提及选人、附件上传与语音输入）。

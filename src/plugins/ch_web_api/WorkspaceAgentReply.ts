@@ -13,28 +13,30 @@ import * as crypto from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { Bus } from '../../Bus.ts';
 import type {
-  AnsweredRequest, OutboundReplyReviewResult, OutboundReplyReviewTurn,
-  SessionInstance, ThinkingEffort, ToolGate, WorkspaceRecord,
+  AnsweredRequest,
+  OutboundReplyReviewResult,
+  OutboundReplyReviewTurn,
+  SessionInstance,
+  ToolGate,
+  WorkspaceRecord,
 } from '../../types/Types.ts';
 import * as boardRoomUtils from '../../utils/BoardAndRoomUtils.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
-import * as modelCapabilities from '../../utils/ModelCapabilities.ts';
 import * as httpCore from './HttpCore.ts';
 
-//==========================================================
-//  1. 常量、平台简称映射与单轮外部交卷状态契约
-//==========================================================
+
+// ======================================= 1. 常量、平台简称映射与单轮外部交卷状态契约 =======================================
 
 /** 外部客户单轮对话步数、打回上限、超时与报文体积硬约束常量。 */
 const DEFAULT_EXTERNAL_MAX_STEPS = 8;
-const MAX_EXTERNAL_STEPS_CAP = 16;
+export const MAX_EXTERNAL_STEPS_CAP = 16;
 const MAX_SUBMIT_REMIND_COUNT = 2;
 const MAX_QA_REJECT_COUNT = 2;
 const MAX_TITLE_CODEPOINTS = 48;
 const MAX_PROMPT_CHARS = 32_768;
 const MAX_CONTEXT_JSON_BYTES = 65_536;
 const MAX_LOCK_QUEUE_DEPTH = 4;
-const DEFAULT_EXTERNAL_TURN_TIMEOUT_MS = 90_000;
+export const DEFAULT_EXTERNAL_TURN_TIMEOUT_MS = 90_000;
 const IDEMPOTENCY_TTL_MS = 10 * 60 * 1_000;
 const MAX_IDEMPOTENCY_ENTRIES = 500;
 /** 外部客户强制交卷工具名称与关口二系统打回提醒固定前缀。 */
@@ -60,7 +62,7 @@ export interface ExternalCustomerScope {
 }
 
 /** 工作区外部直连模型解析结果（与 Bot 配置彻底解耦）。 */
-interface WorkspaceDirectTarget {
+export interface WorkspaceDirectTarget {
   readonly workspace: WorkspaceRecord;     /** 目标工作区记录 */
   readonly botId: string;                  /** 隔离虚拟标识 ws_<id> 或显式直连 Bot ID */
   readonly botName: string;                /** 展示名称 */
@@ -71,7 +73,7 @@ interface WorkspaceDirectTarget {
 }
 
 /** 单个外部会话单轮推理期间的完整内存态控制对象。 */
-interface ExternalTurnDetail {
+export interface ExternalTurnDetail {
   readonly transient: boardRoomUtils.ExternalTurnTransient;    /** 共享纯内存瞬态句柄 */
   readonly decisionModel?: string;                             /** 服务端允许的质检决策模型 */
   readonly rawCustomerQuestion: string;                        /** 本轮客户原始纯净提问 */
@@ -95,27 +97,15 @@ interface IdempotencyEntry {
   readonly expiresAt: number;                   /** 过期毫秒时间戳 */
 }
 
-/** `resolveSessionForAppend` 复用回调签名（由 SessionRoutes 传入避免重复实现）。 */
-export type ResolveAppendSessionFn = (input: {
-  readonly bus: Bus;                                      /** 总线门面 */
-  readonly sessionId: string;                             /** 目标会话 ID */
-  readonly requestedModel?: string;                       /** 可选动态模型覆盖 */
-  readonly requestedBotId?: string;                       /** 可选动态机器人覆盖 */
-  readonly requestedThinkingEffort?: ThinkingEffort;      /** 可选思考强度覆盖 */
-}) => Promise<
-  | { readonly ok: true; readonly session: SessionInstance }
-  | { readonly ok: false; readonly statusCode: number; readonly error: string }
->;
 
 /** 活跃外部回合详情表、双层互斥锁尾链、排队计数器与幂等结果缓存。 */
-const activeExternalDetails = new Map<string, ExternalTurnDetail>();
+export const activeExternalDetails = new Map<string, ExternalTurnDetail>();
 const lockTailMap = new Map<string, Promise<void>>();
 const lockPendingCount = new Map<string, number>();
 const idempotencyCache = new Map<string, IdempotencyEntry>();
 
-//==========================================================
-//  2. 客户唯一标识清洗、有界双层锁、幂等与模型解析
-//==========================================================
+
+// ======================================= 2. 客户唯一标识清洗、有界双层锁、幂等与模型解析 =======================================
 
 /** 按 Unicode 码点安全截断字符串，避免切断 Emoji UTF-16 代理对。 */
 function sliceByCodePoints(raw: string, maxCodePoints: number): string {
@@ -229,7 +219,7 @@ export function extractExternalCallScope(body: Record<string, unknown>): Externa
 }
 
 /** 获取有界互斥锁（支持队列深度上限与排队中断连即时取消）。 */
-async function withBoundedLock<T>(
+export async function withBoundedLock<T>(
   lockKey: string, isAborted: () => boolean, task: () => Promise<T>,
 ): Promise<
   | { readonly acquired: true; readonly value: T }
@@ -368,7 +358,7 @@ function resolveWorkspaceDirectTarget(input: {
 }
 
 /** 读取并清理过期幂等缓存条目。 */
-function readIdempotencyHit(key: string): IdempotencyEntry | undefined {
+export function readIdempotencyHit(key: string): IdempotencyEntry | undefined {
   if (key.length === 0) return undefined;
   const hit = idempotencyCache.get(key);
   if (hit === undefined) return undefined;
@@ -377,7 +367,7 @@ function readIdempotencyHit(key: string): IdempotencyEntry | undefined {
 }
 
 /** 写入有界幂等缓存（超限时淘汰最老条目）。 */
-function writeIdempotencyHit(key: string, statusCode: number, payload: Record<string, unknown>): void {
+export function writeIdempotencyHit(key: string, statusCode: number, payload: Record<string, unknown>): void {
   if (key.length === 0) return;
   if (idempotencyCache.has(key)) idempotencyCache.delete(key);
   idempotencyCache.set(key, { statusCode, payload, expiresAt: Date.now() + IDEMPOTENCY_TTL_MS });
@@ -414,9 +404,8 @@ export async function replyPingIfRequested(input: {
   return true;
 }
 
-//==========================================================
-//  3. `submit_reply` 强制交卷工具与关口二/关口三守卫
-//==========================================================
+
+// ======================================= 3. `submit_reply` 强制交卷工具与关口二/关口三守卫 =======================================
 
 /** 提取干净的客户与已交付助手对话上下文（剔除内部关口提醒与本轮未批准中间草稿）。 */
 function extractCleanTranscriptForQa(
@@ -443,7 +432,7 @@ function extractCleanTranscriptForQa(
 }
 
 /** 统一调用服务端强制决策模型质检（缺插件时返回 infra_error，绝不静默跳过）。 */
-async function runServerEnforcedQa(input: {
+export async function runServerEnforcedQa(input: {
   readonly bus: Bus;                         /** 总线门面 */
   readonly session: SessionInstance;         /** 当前会话 */
   readonly detail: ExternalTurnDetail;       /** 本轮追踪详情 */
@@ -580,12 +569,11 @@ export function mountExternalReplyGuard(bus: Bus): () => void {
   return () => { offBeforeTool(); offAfterModel(); };
 }
 
-//==========================================================
-//  4. 工作区持久化客户会话解析与同步对外回复总入口
-//==========================================================
+
+// ======================================= 4. 工作区持久化客户会话解析与同步对外回复总入口 =======================================
 
 /** 在执行任何写操作前只读校验显式 sessionId 的工作区、会话类型、外部受众与客户归属。 */
-async function verifyExplicitSessionOwnership(input: {
+export async function verifyExplicitSessionOwnership(input: {
   readonly bus: Bus;                 /** 总线门面 */
   readonly sessionId: string;        /** 显式传入的 20 位会话 ID */
   readonly workspaceId: string;      /** 目标固定工作区 ID */
@@ -634,98 +622,9 @@ async function verifyExplicitSessionOwnership(input: {
   return { ok: true };
 }
 
-/** 解析外部请求所需的持久化会话：先只读鉴权显式 sessionId > 索引找回客户会话 > 新建隔离沙箱会话。 */
-async function resolveWorkspaceCustomerSession(input: {
-  readonly bus: Bus;                                  /** 强类型总线门面 */
-  readonly target: WorkspaceDirectTarget;             /** 已校验的工作区直连模型目标 */
-  readonly body: Record<string, unknown>;             /** 已规整请求体 */
-  readonly scope: ExternalCustomerScope;              /** 客户唯一键与标题信息 */
-  readonly callerUserId: string;                      /** 可选授权调用方标识 */
-  readonly requestedBotId?: string;                   /** 可选显式直连 Bot ID */
-  readonly requestedModel?: string;                   /** 可选显式覆盖模型 */
-  readonly requestedEffort: ThinkingEffort;           /** 请求思考档位 */
-  readonly maxTurnSteps: number;                      /** 单轮最大推理步数 */
-  readonly resolveAppend: ResolveAppendSessionFn;     /** 冷恢复会话解析器 */
-}): Promise<
-  | { readonly ok: true; readonly session: SessionInstance; readonly reusedSession: boolean }
-  | { readonly ok: false; readonly statusCode: number; readonly error: string }
-> {
-  // 1. 优先复用显式传入的 sessionId（先只读校验全部归属，零前置篡改）
-  const { bus, target, body, scope, requestedBotId, requestedModel, requestedEffort, resolveAppend } = input;
-  const workspaceId = target.workspace.id;
-  const resetSession = body.resetSession === true;
-  const rawSid = recordUtils.readOptionalText({ record: body, key: 'sessionId', trim: true }) ?? '';
-  const effortArg = Object.hasOwn(body, 'thinkingEffort') ? requestedEffort : undefined;
-  if (!resetSession && rawSid.length > 0) {
-    if (!recordUtils.SAFE_SESSION_ID_RE.test(rawSid)) return { ok: false, statusCode: 400, error: '无效的 sessionId' };
-    const owned = await verifyExplicitSessionOwnership({
-      bus, sessionId: rawSid, workspaceId, customerKey: scope.customerKey,
-    });
-    if (!owned.ok) return owned;
-    const found = await resolveAppend({
-      bus, sessionId: rawSid, requestedModel, requestedBotId, requestedThinkingEffort: effortArg,
-    });
-    if (!found.ok) return found;
-    found.session.写入扩展数据({ key: 'sessionAudience', value: 'external' });
-    found.session.写入扩展数据({ key: 'isOwner', value: false });
-    found.session.写入扩展数据({ key: 'executionMode', value: 'approve' });
-    return { ok: true, session: found.session, reusedSession: true };
-  }
-
-
-  // 2. 按 SQL 复合索引找回同客户未归档会话；若 resetSession=true 则先归档旧会话防列表杂乱
-  if (scope.customerKey.length > 0) {
-    const existingSid = await bus.CallFn({
-      from: 'ch_web_api', plugin: 'sessionStore', fn: 'findActiveCustomerSession',
-      args: [{ workspaceId, customerKey: scope.customerKey }], reason: '按工作区与客户唯一键走索引找回最近未归档会话',
-    });
-    if (existingSid !== undefined && resetSession && body.archivePrevious !== false) {
-      await bus.CallFn({
-        from: 'ch_web_api', plugin: 'sessions', fn: 'setArchived',
-        args: [{ sessionId: existingSid, archived: true }], reason: '重置客户会话时自动归档旧会话',
-      }).catch(() => undefined);
-    } else if (existingSid !== undefined && !resetSession) {
-      const restored = await resolveAppend({
-        bus, sessionId: existingSid, requestedModel, requestedBotId, requestedThinkingEffort: effortArg,
-      });
-      if (restored.ok) {
-        restored.session.写入扩展数据({ key: 'sessionAudience', value: 'external' });
-        restored.session.写入扩展数据({ key: 'isOwner', value: false });
-        restored.session.写入扩展数据({ key: 'executionMode', value: 'approve' });
-        return { ok: true, session: restored.session, reusedSession: true };
-      }
-      console.warn(`[ch_web_api] 冷恢复客户会话 ${existingSid} 失败（${restored.error}），将新建会话`);
-    }
-  }
-
-
-  // 3. 新建完全隔离的外部客户沙箱会话（工作区直连模型，零 Bot 耦合，固定 approve 权限）
-  const effectiveEffort = modelCapabilities.解析思考档位({
-    bus, from: 'ch_web_api', model: target.model, requested: requestedEffort,
-  });
-  const meta: Record<string, unknown> = {
-    botId: target.botId, botName: target.botName, workspace: workspaceId, workspaceId,
-    channel: 'workspace-api', sessionAudience: 'external', isOwner: false,
-    sender: scope.customerKey || scope.sender || 'external',
-    originBotId: target.botId, currentBotId: target.botId, handledBotIds: [target.botId],
-    thinkingEffort: effectiveEffort, executionMode: 'approve',
-    customerKey: scope.customerKey, scopeKey: scope.customerKey,
-  };
-  if (input.callerUserId.length > 0) meta.callerUserId = input.callerUserId;
-  if (scope.compactContext !== undefined) meta.externalContext = scope.compactContext;
-  const session = bus.CallFn({
-    from: 'ch_web_api', plugin: 'sessions', fn: 'create',
-    args: [{
-      kind: 'front', model: target.model, thinkingEffort: effectiveEffort,
-      originBotId: target.botId, currentBotId: target.botId, handledBotIds: [target.botId], meta,
-    }],
-    reason: '在固定工作区内为外部客户新建沙箱持久化 20 位独立会话',
-  });
-  return { ok: true, session, reusedSession: false };
-}
 
 /** 构造本轮发送给调用方的最终确定性响应（严守：未批准外发或转人工时 reply/text 恒为空串）。 */
-function buildFinalTurnResponse(input: {
+export function buildFinalTurnResponse(input: {
   readonly session: SessionInstance;        /** 当前会话 */
   readonly workspaceId: string;             /** 所属工作区 */
   readonly scope: ExternalCustomerScope;    /** 客户标识 */
@@ -798,119 +697,16 @@ function buildFinalTurnResponse(input: {
   };
 }
 
-/** 在已获取双层锁的会话内执行单轮推理、纯内存交卷、兜底质检抢救与落盘屏障确认。 */
-async function executeLockedExternalTurn(input: {
-  readonly bus: Bus;                          /** 总线门面 */
-  readonly session: SessionInstance;          /** 已锁定会话实例 */
-  readonly target: WorkspaceDirectTarget;     /** 已校验工作区直连目标 */
-  readonly scope: ExternalCustomerScope;      /** 客户标识与标题 */
-  readonly reusedSession: boolean;            /** 是否复用老会话 */
-  readonly maxTurnSteps: number;              /** 单轮最大步数 */
-  readonly rawQuestion: string;               /** 客户原始纯净提问 */
-  readonly transientContext: string;          /** 本轮临时补充上下文 */
-  readonly isClientClosed: () => boolean;     /** 客户端是否已断连 */
-}): Promise<{ readonly statusCode: number; readonly payload: Record<string, unknown> }> {
-  // 1. 按需写入或通过 API 更新 manual 锁定标题，并登记纯内存瞬态回合状态
-  const { bus, session, target, scope, reusedSession, maxTurnSteps, rawQuestion, transientContext } = input;
-  const workspaceId = target.workspace.id;
-  const rawTitleVal = session.读取扩展数据('title');
-  let effectiveTitle = typeof rawTitleVal === 'string' ? rawTitleVal : '';
-  if ((!reusedSession && scope.desiredTitle.length > 0) || scope.explicitTitle) {
-    const titleRes = await bus.CallFn({
-      from: 'ch_web_api', plugin: 'sessions', fn: 'setTitle',
-      args: [{ sessionId: session.row.id, title: scope.desiredTitle, source: 'manual' }],
-      reason: '为工作区外部客户会话写入或通过 API 更新手动锁定标题',
-    });
-    effectiveTitle = titleRes.title;
-  }
-
-  const turnId = recordUtils.generateId20();
-  const transient: boardRoomUtils.ExternalTurnTransient = {
-    turnId, maxTurnSteps, workspaceSystemPrompt: target.systemPrompt,
-    transientSystemContext: transientContext, allowedTools: boardRoomUtils.EXTERNAL_SAFE_TOOLS,
-    turnSteps: 0, finalized: false, delivered: false, needHuman: false, deliveredReply: '', submitting: false,
-  };
-  const detail: ExternalTurnDetail = {
-    transient, decisionModel: target.decisionModel, rawCustomerQuestion: rawQuestion,
-    startMessageCount: session.messages.length, remindCount: 0, qaRejectCount: 0,
-    qaInfraError: false, salvaged: false, suggestedDraft: '', note: '',
-    qaReviewed: false, qaReason: '', customerLanguage: '', replyLanguage: '',
-  };
-
-
-  // 2. 启动带总超时护栏的单轮推理，未调工具但有纯净文本时执行兜底决策质检抢救，并在 finally 还原状态
-  const prevMaxSteps = session.读取扩展数据('maxSteps');
-  let timedOut = false;
-  const timeoutHandle = setTimeout(() => {
-    timedOut = true;
-    if (session.row.state === 'running') session.stop('外部客户会话推理超时');
-  }, DEFAULT_EXTERNAL_TURN_TIMEOUT_MS);
-
-  boardRoomUtils.registerExternalTurn(session.row.id, transient);
-  activeExternalDetails.set(session.row.id, detail);
-  session.写入扩展数据({ key: 'maxSteps', value: maxTurnSteps + 4 });
-  try {
-    session.appendMessage({ content: rawQuestion });
-    await session.run();
-    const canSalvage = !transient.finalized && !detail.qaInfraError && !timedOut && !input.isClientClosed();
-    let lastMsg: (typeof session.messages)[number] | undefined;
-    if (canSalvage) {
-      lastMsg = [...session.messages].slice(detail.startMessageCount).reverse()
-        .find((m) => m.role === 'assistant' && (m.toolCalls?.length ?? 0) === 0 && m.text.trim().length > 0);
-    }
-    if (lastMsg !== undefined) {
-      const salvageReview = await runServerEnforcedQa({
-        bus, session, detail, candidateReply: lastMsg.text.trim(),
-      });
-      detail.qaReviewed = true; detail.qaReason = salvageReview.reason;
-      detail.customerLanguage = salvageReview.customerLanguage; detail.replyLanguage = salvageReview.replyLanguage;
-      if (salvageReview.status === 'infra_error') detail.qaInfraError = true;
-      else if (salvageReview.pass) {
-        transient.finalized = true; transient.delivered = true;
-        transient.deliveredReply = lastMsg.text.trim(); detail.salvaged = true;
-      }
-    }
-  } finally {
-    clearTimeout(timeoutHandle);
-    if (prevMaxSteps === undefined) delete session.row.meta.maxSteps;
-    else session.写入扩展数据({ key: 'maxSteps', value: prevMaxSteps });
-    boardRoomUtils.clearExternalTurn(session.row.id, turnId);
-    if (activeExternalDetails.get(session.row.id) === detail) activeExternalDetails.delete(session.row.id);
-  }
-
-
-  // 3. 等待持久化事务落盘屏障确认后再构造确定性响应（写盘失败绝不返回 200）
-  if (httpCore.isPluginOnline({ bus, pluginName: 'session-store', reason: '返回 200 前等待持久化事务落盘' })) {
-    try {
-      await bus.CallFn({
-        from: 'ch_web_api', plugin: 'sessionStore', fn: 'flushSnapshot', args: [],
-        reason: '确保本轮客户消息与回复落盘成功后再返回 HTTP 响应',
-      });
-    } catch (flushErr) {
-      return {
-        statusCode: 500,
-        payload: {
-          ok: false, status: 'persistence_error', delivered: false, needHuman: true,
-          reply: '', text: '', error: `会话持久化落盘失败：${recordUtils.getErrorMessage(flushErr)}`,
-        },
-      };
-    }
-  }
-  return buildFinalTurnResponse({
-    session, workspaceId, scope, effectiveTitle, reusedSession, detail, timedOut,
-  });
-}
 
 /** 统一处理工作区级与全局同步外部 Agent 会话请求（强身份、沙箱隔离、强制交卷与决策质检）。 */
-export async function handleWorkspaceAgentReply(input: {
+export async function prepareAgentRequest(input: {
   readonly bus: Bus;                                  /** 强类型总线门面 */
   readonly req: FastifyRequest;                       /** Fastify 请求对象 */
   readonly reply: FastifyReply;                       /** Fastify 响应对象 */
   readonly explicitWorkspaceId?: string;              /** 路径参数固化的工作区 ID */
-  readonly resolveAppend: ResolveAppendSessionFn;     /** 会话冷恢复解析器 */
-}): Promise<void> {
+}) {
   // 1. 鉴权（含 fail-closed userId 白名单）、解析工作区直连模型与体积边界，并优先响应 ping
-  const { bus, req, reply, resolveAppend } = input;
+  const { bus, req, reply } = input;
   httpCore.assertSessionRequestAuthorized({ bus, req });
   if (req.body !== undefined && !recordUtils.isPlainObject(req.body)) {
     await reply.code(400).send({ ok: false, error: '请求体必须为 JSON 对象' }); return;
@@ -962,71 +758,6 @@ export async function handleWorkspaceAgentReply(input: {
   if (rawMsgId.length === 0 && typeof headerIdem === 'string') rawMsgId = headerIdem.trim();
   let idemKey = '';
   if (rawMsgId.length > 0) idemKey = `${workspaceId}::${scope.customerKey || rawSid}::${rawMsgId}`;
-  const cachedHit = readIdempotencyHit(idemKey);
-  if (cachedHit !== undefined) {
-    await reply.code(cachedHit.statusCode).send({ ...cachedHit.payload, idempotentReplay: true });
-    return;
-  }
-
-  let clientClosed = false;
-  let activeSessionRef: SessionInstance | undefined;
-  const onReplyClose = (): void => {
-    if (!reply.raw.writableFinished && !reply.sent) {
-      clientClosed = true;
-      if (activeSessionRef !== undefined && activeSessionRef.row.state === 'running') {
-        activeSessionRef.stop('HTTP 客户端连接已断开');
-      }
-    }
-  };
-  reply.raw.once('close', onReplyClose);
-
-
-  // 3. 在客户锁与会话锁双层保护下执行单轮推理、纯内存瞬态交卷、兜底质检抢救与落盘屏障确认
-  const requestedEffort = recordUtils.normalizeThinkingEffort({ value: body.thinkingEffort });
-  const rawMaxSteps = Number(body.maxSteps);
-  let maxTurnSteps = target.maxSteps;
-  if (Number.isInteger(rawMaxSteps) && rawMaxSteps >= 2) maxTurnSteps = Math.min(rawMaxSteps, MAX_EXTERNAL_STEPS_CAP);
-  let customerLockKey = '';
-  if (scope.customerKey.length > 0) customerLockKey = `cust::${workspaceId}::${scope.customerKey}`;
-
-  try {
-    const lockOut = await withBoundedLock(customerLockKey, () => clientClosed, async () => {
-      const resolved = await resolveWorkspaceCustomerSession({
-        bus, target, body, scope, callerUserId: callerAuth.userId,
-        requestedBotId, requestedModel, requestedEffort, maxTurnSteps, resolveAppend,
-      });
-      if (!resolved.ok) return { statusCode: resolved.statusCode, payload: { ok: false, error: resolved.error } };
-
-      const { session, reusedSession } = resolved;
-      const innerOut = await withBoundedLock(`sess::${session.row.id}`, () => clientClosed, async () => {
-        activeSessionRef = session;
-        return executeLockedExternalTurn({
-          bus, session, target, scope, reusedSession, maxTurnSteps, rawQuestion, transientContext,
-          isClientClosed: () => clientClosed,
-        });
-      });
-
-      if (!innerOut.acquired) {
-        return {
-          statusCode: innerOut.reason === 'queue_full' ? 429 : 499,
-          payload: { ok: false, delivered: false, reply: '', text: '', error: '同一会话并发排队过多或客户端已断开' },
-        };
-      }
-      return innerOut.value;
-    });
-
-    if (!lockOut.acquired) {
-      if (!clientClosed && !reply.sent) {
-        await reply.code(429).send({
-          ok: false, delivered: false, reply: '', text: '', error: '同一客户并发请求过多，请稍后重试',
-        });
-      }
-      return;
-    }
-    const { statusCode, payload } = lockOut.value;
-    if (statusCode === 200 || statusCode === 422) writeIdempotencyHit(idemKey, statusCode, payload);
-    if (!clientClosed && !reply.sent) await reply.code(statusCode).send(payload);
-  } finally {
-    reply.raw.off('close', onReplyClose);
-  }
+  return { body, target, workspaceId, callerAuth, scope, requestedBotId, requestedModel,
+    rawQuestion, transientContext, idemKey };
 }

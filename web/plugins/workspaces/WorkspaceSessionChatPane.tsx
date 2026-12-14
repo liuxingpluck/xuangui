@@ -11,8 +11,7 @@ import {
 } from '@ant-design/icons';
 import { Alert, App, Button, Input, Segmented, Select, Spin, Tag, Tooltip } from 'antd';
 import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from 'react';
-import { appendSessionMessage } from '../../core/ApiClient.ts';
-import { logLine } from '../../core/Logger.ts';
+
 import { ChatComposerPanel, mergeMessageWithAttachments } from '../../shared/ChatComposerAttachments.tsx';
 import {
   AssistantTurnCard, RunningStatusTurnCard, ToolResultTurnCard, UserTurnCard,
@@ -33,12 +32,13 @@ import {
 } from '../../utils/DomainUtils.ts';
 import { ThinkingNodeInspector } from '../session-map/ThinkingNodeInspector.tsx';
 import { ComposerVoiceDock } from '../voice/ComposerVoiceDock.tsx';
-import { useWorkspaceSessionDetail, type OptimisticUserTurn } from './useWorkspaceSessionDetail.ts';
+import {
+  sendWorkspaceMessage, useWorkspaceSender, useWorkspaceSessionDetail, type OptimisticUserTurn,
+} from '../../flow.ts';
 import { buildWorkspaceAgentApiUrl } from './WorkspaceTreeHelper.ts';
 
-//==========================================================
-// 1. 模块常量与主面板属性契约
-//==========================================================
+
+// ======================================= 1. 模块常量与主面板属性契约 =======================================
 
 /** 自动滚到底部时允许距离底部的吸附像素阈值。 */
 const SCROLL_STICKY_THRESHOLD_PX = 120;
@@ -74,9 +74,7 @@ export interface WorkspaceSessionChatPaneProps {
 }
 
 
-//==========================================================
-// 2. 分叉表单、多轮消息流与底部输入栏子组件
-//==========================================================
+// ======================================= 2. 分叉表单、多轮消息流与底部输入栏子组件 =======================================
 
 /** 渲染工作区节点「从此节点分叉」嵌入式表单。 */
 function WorkspaceForkBox(props: {
@@ -85,6 +83,7 @@ function WorkspaceForkBox(props: {
   readonly onForked?: (input: { readonly newSessionId: string }) => void;
 }): JSX.Element {
   // 1. 维护分叉草稿、执行机器人与思考强度选择，并随来源节点与聚焦信号同步
+
   const { message: antdMsg } = App.useApp();
   const [forkDraft, setForkDraft] = useState('');
   const [forkBotId, setForkBotId] = useState('');
@@ -94,7 +93,7 @@ function WorkspaceForkBox(props: {
   const mountedRef = useRef(true);
   const bots = useBotStore((s) => s.bots);
   const models = useBotStore((s) => s.models);
-  const startOrForkSession = useWorkspaceStore((s) => s.startOrForkSession);
+
 
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   useEffect(() => {
@@ -120,8 +119,8 @@ function WorkspaceForkBox(props: {
     if (archived || clean.length === 0 || props.workspaceId.length === 0 || lockRef.current || submitting) return;
     lockRef.current = true; setSubmitting(true);
     try {
-      const started = await startOrForkSession({
-        workspaceId: props.workspaceId, text: clean, kind: 'front', botId: forkBotId, thinkingEffort,
+      const started = await sendWorkspaceMessage({
+        workspaceId: props.workspaceId, text: clean, botId: forkBotId, thinkingEffort,
         forkFromSessionId: props.sourceSessionId,
       });
       if (mountedRef.current) setForkDraft('');
@@ -294,24 +293,15 @@ function WorkspaceSessionComposer(props: {
     readonly responseModel: string; readonly responseThinkingEffort?: ThinkingEffort;
   }) => void;
 }): JSX.Element {
-  const { message: antdMsg } = App.useApp();
   const bots = useBotStore((s) => s.bots);
   const models = useBotStore((s) => s.models);
-  const { startOrForkSession, loadWorkspaceMap, loadWorkspaces } = useWorkspaceStore();
+
 
   const [composerText, setComposerText] = useState('');
   const [attachments, setAttachments] = useState<readonly UploadedAttachment[]>([]);
   const [sel, setSel] = useState({ botId: '', botTouched: false, model: '', modelTouched: false });
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState('');
-
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const lockRef = useRef(false);
-  const mountedRef = useRef(true);
-  const ctxRef = useRef({ workspaceId: props.workspaceId, sessionId: props.selectedSessionId });
-  ctxRef.current = { workspaceId: props.workspaceId, sessionId: props.selectedSessionId };
-
-  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  const { sending, sendError, setSendError, send } = useWorkspaceSender(props);
   useEffect(() => {
     setSel({ botId: '', botTouched: false, model: '', modelTouched: false }); setSendError('');
   }, [props.workspaceId, props.selectedSessionId]);
@@ -357,58 +347,15 @@ function WorkspaceSessionComposer(props: {
   const disabled = props.workspaceId.length === 0 || sending || (!isNew && props.isArchived);
 
   const handleSend = async (): Promise<void> => {
-    const cleanText = mergeMessageWithAttachments({ text: composerText, attachments });
-    const { workspaceId: reqWsId, selectedSessionId: reqSid } = props;
-    if (cleanText.length === 0 || reqWsId.length === 0 || lockRef.current || sending) return;
-    if (reqSid.length > 0 && props.isArchived) {
-      void antdMsg.warning('已归档会话处于冻结状态，请先恢复或开启新对话'); return;
-    }
-    lockRef.current = true; setSending(true); setSendError('');
-    const chosenModel = effectiveModel.trim();
-    const appendModel = chosenModel.length > 0 ? chosenModel : undefined;
-
-
-    // 1. 按是否已有会话分别执行新建会话或续发消息请求
-    let shouldClear = false;
-    let appendAccept: Parameters<typeof props.onAppendAccepted>[0] | undefined;
-    try {
-      if (reqSid.length === 0) {
-        const started = await startOrForkSession({
-          workspaceId: reqWsId, text: cleanText, kind: 'front', botId: effectiveBotId,
-          model: chosenModel, thinkingEffort,
-        });
-        const stillRoot = ctxRef.current.sessionId.length === 0 || ctxRef.current.sessionId === started.sessionId;
-        shouldClear = mountedRef.current && ctxRef.current.workspaceId === reqWsId && stillRoot;
-      } else {
-        const baselineLen = props.baselineTranscriptLen;
-        const res = await appendSessionMessage({
-          sessionId: reqSid, text: cleanText, model: appendModel, thinkingEffort,
-        });
-        const sameCtx = ctxRef.current.workspaceId === reqWsId && ctxRef.current.sessionId === reqSid;
-        shouldClear = mountedRef.current && sameCtx;
-        appendAccept = {
-          sessionId: reqSid, text: cleanText, baselineLen, responseModel: res.model,
-          responseThinkingEffort: res.thinkingEffort ?? thinkingEffort,
-        };
-        logLine({
-          tag: 'ACTION', from: 'WorkspaceSessionChatPane', target: 'appendSessionMessage',
-          reason: '用户在工作区右侧真多轮聊天区续发消息', detail: `ws=${reqWsId} session=${reqSid} model=${res.model}`,
-        });
-        void loadWorkspaceMap({ workspaceId: reqWsId, silent: true });
-        void loadWorkspaces({ silent: true });
-      }
-    } catch (err: unknown) {
-      const msg = extractErrorMessage({ err, fallback: '发送消息失败，请稍后重试' });
-      if (mountedRef.current && ctxRef.current.workspaceId === reqWsId && ctxRef.current.sessionId === reqSid) {
-        setSendError(msg);
-      }
-      void antdMsg.error(msg);
-    } finally { lockRef.current = false; if (mountedRef.current) setSending(false); }
-
-
-    // 2. 请求成功且仍停留在原会话上下文时清空草稿并写入乐观消息气泡
-    if (shouldClear) { setComposerText(''); setAttachments([]); }
-    if (shouldClear && appendAccept !== undefined) props.onAppendAccepted(appendAccept);
+    const text = mergeMessageWithAttachments({ text: composerText, attachments });
+    const result = await send({ text, botId: effectiveBotId, model: effectiveModel.trim(), thinkingEffort });
+    if (!result) return;
+    setComposerText('');
+    setAttachments([]);
+    if (props.selectedSessionId) props.onAppendAccepted({
+      sessionId: props.selectedSessionId, text, baselineLen: props.baselineTranscriptLen,
+      responseModel: result.model, responseThinkingEffort: result.thinkingEffort ?? thinkingEffort,
+    });
   };
 
   return (
@@ -455,9 +402,8 @@ function WorkspaceSessionComposer(props: {
   );
 }
 
-//==========================================================
-// 3. 工作区右侧多轮对话与会话级思考网主舞台组件
-//==========================================================
+
+// ======================================= 3. 工作区右侧多轮对话与会话级思考网主舞台组件 =======================================
 
 /** 渲染工作区右侧占满剩余宽屏的真多轮对话与会话级内嵌「思考网」主舞台。 */
 export function WorkspaceSessionChatPane(props: WorkspaceSessionChatPaneProps): JSX.Element {

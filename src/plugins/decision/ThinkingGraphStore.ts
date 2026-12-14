@@ -18,9 +18,8 @@ import type {
 } from '../../types/Types.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 
-//==========================================================
-// 一、常量、Drizzle 双表 Schema 与扩展解析类型
-//==========================================================
+
+// ======================================= 一、常量、Drizzle 双表 Schema 与扩展解析类型 =======================================
 
 /** 节点标题落盘最大字符长度上限。 */
 export const TITLE_MAX_CHARS = 60;
@@ -112,9 +111,8 @@ interface LinkChangePlan {
   readonly unlinkTargetId: string;                                    /** 待双向解链目标节点 ID */
 }
 
-//==========================================================
-// 二、字段规整、演进版本计算与双向双链维护
-//==========================================================
+
+// ======================================= 二、字段规整、演进版本计算与双向双链维护 =======================================
 
 /** 解析节点生效知识分类标签（未显式提供时按 nodeType 映射默认分类）。 */
 function resolveNodeCategory(nodeType: string, rawCategory?: unknown): string {
@@ -366,9 +364,8 @@ function pruneDeletedNodeLinks(bus: Bus, botId: string, deletedIds: readonly str
   }
 }
 
-//==========================================================
-// 三、表注册、思考图 CRUD 与约束检查登记 API
-//==========================================================
+
+// ======================================= 三、表注册、思考图 CRUD 与约束检查登记 API =======================================
 
 /** 将数据库 `thinking_nodes` 行转换为对外结构化对象。 */
 export function rowToThinkingNode(row: Record<string, unknown>): ThinkingNodeRecord {
@@ -703,9 +700,8 @@ export function registerThinkingCheck(bus: Bus, data: RegisterThinkingCheckInput
   };
 }
 
-//==========================================================
-// 四、向 Tools 骨架批量注册 3 个思考图内置工具
-//==========================================================
+
+// ======================================= 四、向 Tools 骨架批量注册 3 个思考图内置工具 =======================================
 
 /** 从参数对象读取可选字符串数组或有限数字字段。 */
 function readOptionalStringArray(record: Record<string, unknown>, key: string): readonly string[] | undefined {

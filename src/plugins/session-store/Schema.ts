@@ -20,9 +20,8 @@ import type {
 import * as recordUtils from '../../utils/RecordUtils.ts';
 import { buildCreateTableSql } from '../store/Index.ts';
 
-//==========================================================
-// 一、Drizzle 三表 Schema 与派生建表/索引 DDL
-//==========================================================
+
+// ======================================= 一、Drizzle 三表 Schema 与派生建表/索引 DDL =======================================
 
 /** 会话元数据表（主键为 20 位时间有序会话编号）。 */
 export const sessionsTable = sqliteCore.sqliteTable('sessions', {
@@ -92,9 +91,8 @@ export const SESSION_INDEXES_SQL = [
 /** 合法会话运行状态白名单集合。 */
 const SESSION_STATES = new Set<string>(['idle', 'running', 'done', 'stopped', 'failed', 'archived']);
 
-//==========================================================
-// 二、扩展字段解析、数据库行映射与落库摘要格式化
-//==========================================================
+
+// ======================================= 二、扩展字段解析、数据库行映射与落库摘要格式化 =======================================
 
 /** 从会话扩展字典中安全读取非空字符串字段。 */
 export function 读取扩展文本(input: {

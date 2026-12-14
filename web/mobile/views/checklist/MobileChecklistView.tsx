@@ -23,9 +23,8 @@ import {
   MobileTreeGuides, onEv, runWithToast,
 } from '../../shared/MobileSharedParts.tsx';
 
-//==========================================================
-// 新建任务表单弹窗与全屏右滑任务详情编辑页
-//==========================================================
+
+// ======================================= 新建任务表单弹窗与全屏右滑任务详情编辑页 =======================================
 
 /** 渲染手机端「新建工作清单任务」完整表单弹窗。 */
 function MobileChecklistCreateModal(p: { readonly open: boolean; readonly onClose: () => void }): JSX.Element {
@@ -209,9 +208,8 @@ function MobileChecklistDetailPage(p: { readonly item: ChecklistItem | undefined
   );
 }
 
-//==========================================================
-// 手机端「工作清单」树形主界面（MobileChecklistView）
-//==========================================================
+
+// ======================================= 手机端「工作清单」树形主界面（MobileChecklistView） =======================================
 
 /** 渲染手机端「工作清单」树形主界面与全屏详情滑出编辑页。 */
 export function MobileChecklistView(): JSX.Element {

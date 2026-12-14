@@ -9,9 +9,8 @@
 import type { ChecklistItem, ChecklistStatusFilter, ChecklistTagCountItem } from '../../types/DomainTypes.ts';
 import { normalizeTagList, normalizeTagText } from '../../utils/CommonUtils.ts';
 
-//==========================================================
-// 1. 常量与数据结构契约
-//==========================================================
+
+// ======================================= 1. 常量与数据结构契约 =======================================
 
 /** 快速创建文本中识别 `#标签` 令牌的正则表达式（要求位于行首或空白之后）。 */
 const INLINE_HASH_TAG_RE = /(?:^|\s)#([^\s#]+)/gu;
@@ -31,9 +30,7 @@ export interface ParentTaskOption {
 }
 
 
-//==========================================================
-// 2. 快建解析、标签统计、多维筛选与摘要预览
-//==========================================================
+// ======================================= 2. 快建解析、标签统计、多维筛选与摘要预览 =======================================
 
 /** 解析单行快速创建输入，自动拆出任务标题与内联 `#标签` 集合。 */
 export function parseQuickCreateInput(input: { readonly rawText: string }): ParsedQuickCreateResult {
@@ -100,9 +97,8 @@ export function extractMarkdownPreview(input: { readonly markdownText: string; r
   return stripped.length <= maxLen ? stripped : `${stripped.slice(0, maxLen).trimEnd()}…`;
 }
 
-//==========================================================
-// 3. 父子任务计数与防环上级选项构造
-//==========================================================
+
+// ======================================= 3. 父子任务计数与防环上级选项构造 =======================================
 
 /** 构造防成环的父任务下拉选项列表（自动排除自身及全部下级子孙任务）。 */
 export function buildParentTaskOptions(input: {

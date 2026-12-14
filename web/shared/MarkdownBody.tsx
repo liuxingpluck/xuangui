@@ -18,9 +18,8 @@ import * as chatCanvasCard from './ChatCanvasCard.tsx';
 import * as canvasParser from './ChatCanvasParser.ts';
 import * as inAppModal from './InAppContentModal.tsx';
 
-//==========================================================
-// 正则常量、文件类型图标映射与纯文本提取工具
-//==========================================================
+
+// ======================================= 正则常量、文件类型图标映射与纯文本提取工具 =======================================
 
 /** 代码语言、附件体积后缀与产物会话编号提取正则。 */
 const CODE_LANG_CLASS_RE = /\blanguage-([a-zA-Z0-9_-]+)/u;
@@ -129,9 +128,8 @@ function deriveArtifactSessionId(propSessionId: string | undefined, href: string
   return ARTIFACT_SID_PREFIX_RE.exec(fileName)?.[1] ?? '';
 }
 
-//==========================================================
-// 代码块复制容器、缩略图预览与自定义 Markdown 组件映射
-//==========================================================
+
+// ======================================= 代码块复制容器、缩略图预览与自定义 Markdown 组件映射 =======================================
 
 /**
  * 带右上角复制按钮的 Markdown 围栏代码块容器。
@@ -334,9 +332,8 @@ function buildMarkdownComponents(
   };
 }
 
-//==========================================================
-// 全站通用 Markdown 渲染入口组件（MarkdownBody）
-//==========================================================
+
+// ======================================= 全站通用 Markdown 渲染入口组件（MarkdownBody） =======================================
 
 /** 修复中文标点紧贴 `**` 与加粗首尾空格导致的 CommonMark 解析失效（跳过代码块与行内代码）。 */
 function normalizeWebMarkdown(raw: string): string {

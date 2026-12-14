@@ -3,10 +3,10 @@
  * 通过 model.completeSimple 发起独立单轮对话，不注册工具，不进入父会话循环，不依赖记忆库。
  */
 import * as crypto from 'node:crypto';
-import type { Bus } from './Bus.ts';
-import type { ChatRequest, SessionInstance } from './types/Types.ts';
-import * as audience from './utils/BoardAndRoomUtils.ts';
-import * as recordUtils from './utils/RecordUtils.ts';
+import type { Bus } from '../Bus.ts';
+import type { ChatRequest, SessionInstance } from '../types/Types.ts';
+import * as audience from '../utils/BoardAndRoomUtils.ts';
+import * as recordUtils from '../utils/RecordUtils.ts';
 
 
 /** 同一会话的工具循环常共享历史前缀。只缓存最后一份，随会话实例释放。 */

@@ -9,7 +9,7 @@ import { Drawer } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'react';
 import { usePaneResize } from '../../shared/PaneResizeHook.ts';
 import { SessionLogDrawer } from '../../shared/SessionLogDrawer.tsx';
-import { switchActiveBot, useChatStore } from '../../Flow_B1_Chat.ts';
+import { switchActiveBot, useChatStore } from '../../flow.ts';
 import { useMapStore } from '../../stores/MapStore.ts';
 import { useSessionLogStore } from '../../stores/SessionLogStore.ts';
 import { useUiStore } from '../../stores/UiStore.ts';
@@ -19,9 +19,8 @@ import { WorkspaceFilesDrawer } from './WorkspaceFilesDrawer.tsx';
 import { WorkspaceSessionChatPane } from './WorkspaceSessionChatPane.tsx';
 import { WorkspaceSidebar } from './WorkspaceSidebar.tsx';
 
-//==========================================================
-// 1. 模块常量与属性契约
-//==========================================================
+
+// ======================================= 1. 模块常量与属性契约 =======================================
 
 /** 工作区树形会话目录后台静默轮询周期（2 秒）。 */
 const WS_MAP_LIVE_POLL_MS = 2_000;
@@ -35,9 +34,7 @@ export interface WorkspacesViewProps {
 }
 
 
-//==========================================================
-// 2. 工作区两栏主视图容器组件
-//==========================================================
+// ======================================= 2. 工作区两栏主视图容器组件 =======================================
 
 /** 渲染工作区导航页清爽两栏主界面（左侧工作区树形目录 | 右侧宽屏真多轮对话 + 文件浏览抽屉）。 */
 export function WorkspacesView(props: WorkspacesViewProps): JSX.Element {

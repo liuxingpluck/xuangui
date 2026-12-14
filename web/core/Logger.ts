@@ -8,9 +8,8 @@
 import type * as types from '../types/Types.ts';
 import * as commonUtils from '../utils/CommonUtils.ts';
 
-//==========================================================
-// 缓冲队列常量、样式表与模块运行态
-//==========================================================
+
+// ======================================= 缓冲队列常量、样式表与模块运行态 =======================================
 
 /** 批量上报防抖延迟（毫秒）。 */
 const FLUSH_DEBOUNCE_MS = 1_000;
@@ -42,9 +41,8 @@ let flushing = false;
 /** 由 HttpBase 注入的 Bearer 令牌读取回调。 */
 let authTokenReader: (() => string) | undefined;
 
-//==========================================================
-// 鉴权配置、竖线格式化与反代路径解析
-//==========================================================
+
+// ======================================= 鉴权配置、竖线格式化与反代路径解析 =======================================
 
 /** 注入认证令牌读取器，供日志上报携带 Bearer 请求头。 */
 export function configureLoggerAuth(input: { readonly getToken: () => string }): void {
@@ -89,9 +87,8 @@ export function resolveApiRequestPath(rawPath: string): string {
   return prefix.length > 0 && clean.startsWith('/api/') ? `${prefix}${clean}` : clean;
 }
 
-//==========================================================
-// 防抖批量上报队列与对外日志记录入口
-//==========================================================
+
+// ======================================= 防抖批量上报队列与对外日志记录入口 =======================================
 
 /** 将本地缓冲队列中的前端竖线日志批量发送至后端 POST ./api/client-logs 落盘。 */
 async function flushClientLogs(useKeepalive = false): Promise<void> {

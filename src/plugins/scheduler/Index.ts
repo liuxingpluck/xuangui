@@ -6,6 +6,7 @@
  * 3. 核心导出：`scheduledJobsTable`、`Scheduler`（暴露 7 个管理方法与 3 个定时任务 AI 工具）；
  * 4. 上下游协作：依赖 `store`、`resources`、`sessions`、`tools`，被 `ch_web_api` 路由与 AI 会话调用。
  */
+import { triggerJobNow, scanDueJobs } from '../../flow/E1_Scheduler.ts';
 import * as cordis from 'cordis';
 import * as drizzle from 'drizzle-orm';
 import type { BunSQLiteDatabase } from 'drizzle-orm/bun-sqlite';
@@ -18,16 +19,13 @@ import type {
   SchedulerDeleteResult,
   SchedulerListQuery,
   SchedulerListResult,
-  SchedulerScanResult,
-  SchedulerTriggerResult,
   SchedulerUpdateInput,
 } from '../../types/Types.ts';
 import * as pathGuard from '../../utils/PathGuard.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 
-//==========================================================
-// 一、定时扫描常量与 scheduled_jobs Drizzle Schema
-//==========================================================
+
+// ====================================== 一、定时扫描常量与 scheduled_jobs Drizzle Schema ======================================
 
 /** 后台定时扫描默认轮询周期（毫秒，30 秒）。 */
 const DEFAULT_SCAN_INTERVAL_MS = 30_000;
@@ -35,8 +33,7 @@ const DEFAULT_SCAN_INTERVAL_MS = 30_000;
 const DEFAULT_WORKSPACE_ID = 'default';
 /** 定时任务允许设置的最小执行间隔（单位：分钟）。 */
 const MIN_INTERVAL_MINUTES = 1;
-/** 每分钟对应的毫秒换算常量。 */
-const MS_PER_MINUTE = 60_000;
+
 /** 定时任务 AI 工具允许调用的会话类型列表。 */
 const SCHEDULER_TOOL_SESSION_KINDS = ['front', 'work'] as const;
 /** 同一定时任务在工作区侧栏最多保留可见的已结束历史执行会话条数（更早的自动归档隐藏）。 */
@@ -65,9 +62,8 @@ const SCHEDULED_JOBS_INDEXES_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_scheduled_jobs_enabled_last_run ON scheduled_jobs (enabled, last_run_at);',
 ] as const;
 
-//==========================================================
-// 二、行转换与参数校验辅助
-//==========================================================
+
+// ======================================= 二、行转换与参数校验辅助 =======================================
 
 /** 将 Drizzle 查询出的 scheduled_jobs 行转换为对外 ScheduledJob 契约对象。 */
 function rowToJob(dbRow: typeof scheduledJobsTable.$inferSelect): ScheduledJob {
@@ -117,9 +113,8 @@ function resolveStoredWorkspaceId(rawWorkspaceId: string | undefined, botId: str
   return botId.length > 0 ? '' : DEFAULT_WORKSPACE_ID;
 }
 
-//==========================================================
-// 三、后台定时扫描服务类（Cordis Service: scheduler）
-//==========================================================
+
+// ====================================== 三、后台定时扫描服务类（Cordis Service: scheduler） ======================================
 
 /** Cordis 极简后台定时扫描服务：统一管理 `scheduled_jobs` 规则、30 秒轻量扫描与 AI 定时工具。 */
 export class Scheduler extends cordis.Service {
@@ -146,7 +141,7 @@ export class Scheduler extends cordis.Service {
   };
 
   /** 强类型总线门面引用。 */
-  private readonly bus: busService.Bus;
+  readonly bus: busService.Bus;
   /** 共享 Drizzle SQLite 数据库连接实例。 */
   private readonly db: BunSQLiteDatabase;
   /** 周期扫描定时器句柄（卸载时自动清理）。 */
@@ -286,73 +281,19 @@ export class Scheduler extends cordis.Service {
     return { deleted: true, id: existing.id };
   }
 
-  /** 手动或定时立即触发指定任务，拉起带完整溯源 meta 的后台 `work` 会话并回写最近运行状态。 */
-  triggerJobNow(jobId: string, nowMs?: number): SchedulerTriggerResult {
-    // 1. 查询定时任务并统一解析生效机器人、模型与工作区归属
-    const job = this.getJob(jobId);
-    if (job === undefined) throw new Error(`定时任务不存在：${jobId.trim()}`);
-
-    const resolved = this.bus.CallFn({
-      from: 'scheduler', plugin: 'resources', fn: 'resolveBotAndModel',
-      args: [{ botId: job.botId, model: job.model, strictBot: job.botId.length > 0 }],
-      reason: `触发定时任务 ${job.id} 前统一解析目标机器人与生效模型`,
-    });
-    const workspaceId = job.workspaceId.trim() || resolved.workspace.trim() || DEFAULT_WORKSPACE_ID;
-    const hasNow = typeof nowMs === 'number' && Number.isFinite(nowMs);
-    const triggerAt = hasNow ? Math.trunc(nowMs) : Date.now();
+  readonly triggerJobNow = triggerJobNow;
+  readonly scanDueJobs = scanDueJobs;
 
 
-    // 2. 创建带定时溯源 meta 的静默后台 work 会话并先落库记录 lastRunAt / lastSessionId
-    const session = this.bus.CallFn({
-      from: 'scheduler', plugin: 'sessions', fn: 'create',
-      args: [{
-        kind: 'work',
-        model: resolved.model,
-        originBotId: resolved.botId,
-        currentBotId: resolved.botId,
-        handledBotIds: [resolved.botId],
-        meta: {
-          botId: resolved.botId, botName: resolved.botName, workspace: workspaceId, workspaceId,
-          channel: 'scheduler', silent: true, originBotId: resolved.botId, currentBotId: resolved.botId,
-          handledBotIds: [resolved.botId], scheduledJobId: job.id, scheduledJobName: job.name,
-          createdFromSessionId: job.createdFromSessionId,
-        },
-      }],
-      reason: `定时任务 ${job.id} 触发创建后台 work 执行会话并记录全链路溯源`,
-    });
-
+  /** 持久化本次触发时间和会话号，供下一次扫描防重入。 */
+  recordRun({ jobId, sessionId, triggerAt }: { jobId: string; sessionId: string; triggerAt: number }): void {
     this.db.update(scheduledJobsTable)
-      .set({ lastRunAt: triggerAt, lastSessionId: session.row.id, updatedAt: triggerAt })
-      .where(drizzle.eq(scheduledJobsTable.id, job.id)).run();
-
-
-    // 3. 归档同一定时任务超出保留上限的旧历史执行会话，投递指令并异步开跑
-    this.archiveOlderJobSessions(job.id);
-    session.send(job.prompt);
-    void session.run().catch((err: unknown) => {
-      const errText = recordUtils.getErrorMessage(err);
-      console.error(`[scheduler] 定时任务 ${job.id} 后台会话 ${session.row.id} 执行失败：${errText}`);
-      if (session.row.state === 'running') {
-        try {
-          session.stop(`定时执行异常中止：${errText}`);
-        } catch {
-          // 忽略异常收敛时的二次停机报错。
-        }
-      }
-    }).finally(() => {
-      this.archiveOlderJobSessions(job.id);
-    });
-
-    const updatedJob = this.getJob(job.id);
-    if (updatedJob === undefined) throw new Error('更新定时任务执行记录后回读失败');
-    return {
-      ok: true, jobId: job.id, sessionId: session.row.id, workspaceId,
-      botId: resolved.botId, model: resolved.model, triggeredAt: triggerAt, job: updatedJob,
-    };
+      .set({ lastRunAt: triggerAt, lastSessionId: sessionId, updatedAt: triggerAt })
+      .where(drizzle.eq(scheduledJobsTable.id, jobId)).run();
   }
 
   /** 自动归档同一定时任务下超出最近 `MAX_VISIBLE_RUNS_PER_JOB` 条的已结束历史会话，防止工作区侧栏刷屏。 */
-  private archiveOlderJobSessions(jobId: string): void {
+  archiveOlderJobSessions(jobId: string): void {
     try {
       const rows = this.bus.CallFn({
         from: 'scheduler', plugin: 'store', fn: 'queryAll',
@@ -381,35 +322,11 @@ export class Scheduler extends cordis.Service {
     }
   }
 
-  /** 执行一次全量到期扫描，触发所有 `enabled=1` 且已到期且未在运行的定时任务（内置防重入保护）。 */
-  scanDueJobs(nowMs?: number): SchedulerScanResult {
-    // 1. 拉取全部已启用的定时任务规则
-    const baseMs = typeof nowMs === 'number' && Number.isFinite(nowMs) ? Math.trunc(nowMs) : Date.now();
-    const enabledRows = this.db.select().from(scheduledJobsTable)
+  /** 按创建时间和编号返回已启用任务。 */
+  listEnabledJobs() {
+    return this.db.select().from(scheduledJobsTable)
       .where(drizzle.eq(scheduledJobsTable.enabled, 1))
       .orderBy(drizzle.asc(scheduledJobsTable.createdAt), drizzle.asc(scheduledJobsTable.id)).all();
-
-
-    // 2. 逐条核对间隔到期与上次会话防重入状态，安全触发到点任务
-    const triggered: SchedulerTriggerResult[] = [];
-    for (const row of enabledRows) {
-      if (row.lastRunAt !== null && baseMs - row.lastRunAt < row.intervalMinutes * MS_PER_MINUTE) continue;
-      let prevState = '';
-      if (row.lastSessionId.length > 0) {
-        const runningSess = this.bus.CallFn({
-          from: 'scheduler', plugin: 'sessions', fn: 'peek', args: [row.lastSessionId],
-          reason: `定时任务 ${row.id} 防重入检测上次会话运行状态`,
-        });
-        prevState = runningSess?.row.state ?? '';
-      }
-      if (prevState === 'running') continue;
-      try {
-        triggered.push(this.triggerJobNow(row.id, baseMs));
-      } catch (err: unknown) {
-        console.error(`[scheduler] 扫描触发定时任务 ${row.id}（${row.name}）失败：${recordUtils.getErrorMessage(err)}`);
-      }
-    }
-    return { scanned: enabledRows.length, triggered };
   }
 
   /** 向 tools 骨架服务登记 scheduler_list / scheduler_create / scheduler_toggle 三个定时任务 AI 工具。 */

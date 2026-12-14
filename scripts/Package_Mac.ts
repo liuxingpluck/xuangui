@@ -10,9 +10,8 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-//==========================================================
-//  1. 打包常量与类型契约
-//==========================================================
+
+// ======================================= 1. 打包常量与类型契约 =======================================
 
 /** 仓库根目录绝对路径。 */
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
@@ -94,9 +93,8 @@ export interface ParsePackageMacArgsInput {
   readonly repoRoot?: string;
 }
 
-//==========================================================
-//  2. CLI 参数解析、数据目录净度校验与说明文档生成
-//==========================================================
+
+// ======================================= 2. CLI 参数解析、数据目录净度校验与说明文档生成 =======================================
 
 /** 解析 macOS 打包 CLI 参数（支持 `--out`、`--dist`、`--arch`、`--app-bundle`、`--skip-smoke`、`--skip-missing`）。 */
 export function parsePackageMacArgs(input: ParsePackageMacArgsInput): PackageMacCliOptions {
@@ -169,9 +167,8 @@ function statDirTree(dir: string): { fileCount: number; totalBytes: number } {
   return { fileCount, totalBytes };
 }
 
-//==========================================================
-//  3. macOS 便携包与 .app 资源注入主流程
-//==========================================================
+
+// ======================================= 3. macOS 便携包与 .app 资源注入主流程 =======================================
 
 /** 组装 macOS 发行暂存目录并可选同步至 `.app/Contents/Resources/runtime/`。 */
 export function stageMacBundle(options: PackageMacCliOptions): PackageMacResult {

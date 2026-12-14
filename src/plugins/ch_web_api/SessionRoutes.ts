@@ -5,6 +5,8 @@
  * 3. 核心导出：`registerSessionRoutes`（全部路由统一受 `HttpCore` 本机/Bearer 鉴权边界保护）。
  * 上游调用方：`ch_web_api/Index.ts`；下游依赖：`HttpCore.ts`、`trace/Tracer.ts`、`utils/PathGuard.ts`。
  */
+import { handleWorkspaceAgentReply } from '../../flow/E2_AgentReply.ts';
+import { postMessageAsync, appendMessage, stopSession } from '../../flow/D1_Http.ts';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
@@ -28,13 +30,11 @@ import type {
 import * as pathGuard from '../../utils/PathGuard.ts';
 import * as boardRoomUtils from '../../utils/BoardAndRoomUtils.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
-import * as modelCapabilities from '../../utils/ModelCapabilities.ts';
 import * as httpCore from './HttpCore.ts';
 import * as workspaceAgentReply from './WorkspaceAgentReply.ts';
 
-//==========================================================
-//  1. 常量与会话合并/冷恢复/日志读取辅助
-//==========================================================
+
+// ======================================= 1. 常量与会话合并/冷恢复/日志读取辅助 =======================================
 
 /** 单会话日志接口最大读取尾部字节数（512KB，防止超大日志导致 OOM）。 */
 const MAX_SESSION_LOG_BYTES = 512 * 1024;
@@ -212,112 +212,6 @@ function mergeLiveSessionStateIntoBotMessages(bus: Bus, messages: readonly BotCh
   });
 }
 
-/**
- * 获取或从 `session-store` 冷恢复目标会话实例，按入参动态切换机器人/模型/思考档位并校验归档态。
- * 调用方：`POST /api/sessions/:id/messages` 与工作区外部客户会话续聊入口。
- */
-export async function resolveSessionForAppend(input: {
-  readonly bus: Bus;                                                  /** 总线门面 */
-  readonly sessionId: string;                                         /** 目标会话 ID */
-  readonly requestedModel?: string;                                   /** 可选动态模型覆盖 */
-  readonly requestedBotId?: string;                                   /** 可选动态机器人覆盖 */
-  readonly requestedThinkingEffort?: ThinkingEffort;                  /** 可选思考强度覆盖 */
-}): Promise<
-  | { readonly ok: true; readonly session: SessionInstance }
-  | { readonly ok: false; readonly statusCode: number; readonly error: string }
-> {
-  // 1. 优先命中内存缓存，未命中时从 SQLite 历史轨迹执行会话冷恢复
-  const { bus, sessionId } = input;
-  const cleanModel = typeof input.requestedModel === 'string' ? input.requestedModel.trim() : '';
-  const cleanBotId = typeof input.requestedBotId === 'string' ? input.requestedBotId.trim() : '';
-
-  let session = bus.CallFn({
-    from: 'ch_web_api', plugin: 'sessions', fn: 'get', args: [sessionId], reason: '追加多轮对话前优先查找内存中已缓存的会话实例',
-  });
-  if (session === undefined) {
-    const detail = await bus.CallFn({
-      from: 'ch_web_api', plugin: 'sessionStore', fn: 'getSessionDetail', args: [{ sessionId }],
-      reason: '内存未命中目标会话，从 session-store 读取完整历史轨迹执行冷恢复',
-    });
-    if (detail === undefined) return { ok: false, statusCode: 404, error: 'session_not_found' };
-    if (detail.state === 'archived' || detail.archived === true) {
-      return { ok: false, statusCode: 409, error: '会话已归档，禁止继续追加消息' };
-    }
-    const restoredMeta: Record<string, unknown> = { ...detail.meta };
-    delete restoredMeta.externalTurnActive;
-    delete restoredMeta.externalDelivered;
-    delete restoredMeta.externalDeliveredText;
-    delete restoredMeta.externalTurnSteps;
-    delete restoredMeta.externalMaxTurnSteps;
-    if (detail.botId.length > 0) restoredMeta.botId = detail.botId;
-    if (detail.botName.length > 0) restoredMeta.botName = detail.botName;
-    let effectiveWs = detail.workspace;
-    if (typeof detail.workspaceId === 'string' && detail.workspaceId.trim().length > 0) {
-      effectiveWs = detail.workspaceId.trim();
-    }
-    if (effectiveWs.length > 0) { restoredMeta.workspace = effectiveWs; restoredMeta.workspaceId = effectiveWs; }
-    if (detail.channel.length > 0) restoredMeta.channel = detail.channel;
-    const restoredEffort = recordUtils.normalizeThinkingEffort({
-      value: detail.thinkingEffort ?? detail.meta.thinkingEffort,
-    });
-    restoredMeta.thinkingEffort = restoredEffort;
-    session = bus.CallFn({
-      from: 'ch_web_api', plugin: 'sessions', fn: 'create',
-      args: [{
-        id: detail.id, kind: detail.kind, model: cleanModel.length > 0 ? cleanModel : detail.model,
-        thinkingEffort: restoredEffort, originBotId: detail.originBotId,
-        currentBotId: detail.currentBotId, handledBotIds: detail.handledBotIds, meta: restoredMeta,
-        seed: {
-          state: detail.state, steps: detail.steps, reply: detail.reply,
-          title: detail.title, titleSource: detail.titleSource,
-          archived: detail.archived, archivedAt: detail.archivedAt, thinkingEffort: restoredEffort,
-          originBotId: detail.originBotId, currentBotId: detail.currentBotId,
-          handledBotIds: detail.handledBotIds, messages: detail.transcript,
-        },
-      }],
-      reason: '依据 session-store 历史消息轨迹在内存中冷恢复已有会话实例',
-    });
-  }
-
-
-  // 2. 拦截已归档会话，并按本次续聊请求动态切换归属机器人与目标模型
-  if (session.row.state === 'archived' || session.row.archived === true || session.读取扩展数据('archived') === true) {
-    return { ok: false, statusCode: 409, error: '会话已归档，禁止继续追加消息' };
-  }
-  if (cleanBotId.length > 0) {
-    const pickedBot = bus.CallFn({
-      from: 'ch_web_api', plugin: 'resources', fn: 'pickBot', args: [cleanBotId], reason: '追加会话消息切换机器人前核验目标机器人已配置存在',
-    });
-    if (pickedBot === undefined) return { ok: false, statusCode: 404, error: `指定的机器人不存在：${cleanBotId}` };
-    session.switchCurrentBot({ botId: pickedBot.id, botName: pickedBot.name });
-  }
-  if (cleanModel.length > 0) session.row.model = cleanModel;
-  if (session.row.model.trim().length === 0) {
-    const fallback = bus.CallFn({
-      from: 'ch_web_api', plugin: 'resources', fn: 'resolveBotAndModel',
-      args: [{ botId: session.row.currentBotId, allowEmptyModel: true }], reason: '已有会话未绑定模型时按当前机器人与全局默认模型兜底解析',
-    });
-    if (fallback.model.length > 0) session.row.model = fallback.model;
-  }
-  if (session.row.model.trim().length === 0) {
-    return { ok: false, statusCode: 400, error: '会话未指定可用模型，请在请求体传入 model 或配置默认模型' };
-  }
-
-
-  // 3. 解析并写回本轮生效的思考强度档位（优先显式入参，缺省按目标模型次高档推演）
-  const currentEffort = session.读取扩展数据('thinkingEffort');
-  let nextEffort: ThinkingEffort | undefined;
-  if (input.requestedThinkingEffort !== undefined && input.requestedThinkingEffort !== 'default') {
-    nextEffort = input.requestedThinkingEffort;
-  } else if (
-    input.requestedThinkingEffort === 'default' || cleanModel.length > 0
-    || currentEffort === undefined || currentEffort === 'default'
-  ) {
-    nextEffort = modelCapabilities.解析思考档位({ bus, from: 'ch_web_api', model: session.row.model });
-  }
-  if (nextEffort !== undefined) session.写入扩展数据({ key: 'thinkingEffort', value: nextEffort });
-  return { ok: true, session };
-}
 
 /** 规范化并校验客户端传入的 file 查询参数（剥离 prompts/ 前缀并核验会话前缀）。 */
 function normalizeArtifactFileName(rawFile: string, sessionId: string): string | undefined {
@@ -364,9 +258,8 @@ async function readSessionPromptArtifact(bus: Bus, sessionId: string, basename: 
   return undefined;
 }
 
-//==========================================================
-//  2. 会话、连续聊天流与异步对话 HTTP 路由注册
-//==========================================================
+
+// ======================================= 2. 会话、连续聊天流与异步对话 HTTP 路由注册 =======================================
 
 /** 注册机器人连续聊天流、会话查询/地图/日志/产物/停止、异步新对话及多轮续聊全部路由。 */
 export function registerSessionRoutes(deps: {
@@ -716,16 +609,7 @@ export function registerSessionRoutes(deps: {
     httpCore.assertSessionRequestAuthorized({ bus, req });
     const sessionId = await readValidSessionId(req.params, reply);
     if (sessionId.length === 0) return;
-    const mem = bus.CallFn({
-      from: 'ch_web_api', plugin: 'sessions', fn: 'get', args: [sessionId], reason: '查找活跃会话执行主动停止',
-    });
-    if (mem === undefined) {
-      await reply.code(200).send({ ok: true, sessionId, stopped: false, state: 'idle' });
-      return;
-    }
-    const wasRunning = mem.row.state === 'running';
-    if (wasRunning) mem.stop('用户手动停止');
-    await reply.code(200).send({ ok: true, sessionId, stopped: wasRunning, state: mem.row.state });
+    await reply.code(200).send(stopSession({ bus, sessionId }));
   });
 
 
@@ -753,38 +637,9 @@ export function registerSessionRoutes(deps: {
       cleanForkId = trimmed;
     }
 
-    const extScope = workspaceAgentReply.extractExternalCallScope(body);
-    let executionMode: 'auto' | 'approve' = 'approve';
-    if (!extScope.hasExternalContext && body.executionMode === 'auto') executionMode = 'auto';
-    // 新对话交给 B1 统一解析机器人、模型和默认思考档位。
-    const thinkingEffort = recordUtils.normalizeThinkingEffort({ value: body.thinkingEffort });
-    const sourceLocation = tracer.ResolveEntryLocation('POST /api/message/async');
-    const shouldIsolateMerge = body.noMerge === true || extScope.hasExternalContext;
     let outcome: MergeOutcome;
-    let extMetadata: Record<string, unknown> | undefined;
-    if (extScope.hasExternalContext) {
-      extMetadata = {
-        sessionAudience: 'external', isOwner: false,
-        externalContext: extScope.compactContext ?? body.context,
-      };
-    }
     try {
-      outcome = await bus.CallFn({
-        from: 'ch_web_api', plugin: 'bots', fn: 'receiveMessage',
-        args: [{
-          channel: extScope.hasExternalContext ? 'agent-http' : 'web',
-          botId: requestedBotId, text: messageText, model: requestedModel,
-          sender: extScope.sender, scopeKey: extScope.scopeKey,
-          mergeKey: shouldIsolateMerge ? recordUtils.generateId20() : undefined,
-          metadata: extMetadata,
-          thinkingEffort, executionMode, forkFromSessionId: cleanForkId,
-          entryTrace: {
-            channel: 'web', endpoint: 'POST /api/message/async', handler: 'SessionRoutes.postMessageAsync',
-            sourceLocation, callChain: ['SessionRoutes.postMessageAsync', 'bots.receiveMessage'],
-          },
-        }],
-        reason: '委托 bots.receiveMessage 统一收件、1 秒合并并开跑 20 位并发会话',
-      });
+      outcome = await postMessageAsync({ bus, body, requestedBotId, requestedModel, messageText, cleanForkId });
     } catch (err) {
       let errStatus = httpCore.readErrorStatusCode(err);
       if (errStatus < 400 || errStatus >= 600) errStatus = 400;
@@ -832,8 +687,8 @@ export function registerSessionRoutes(deps: {
     if (Object.hasOwn(body, 'thinkingEffort') && body.thinkingEffort !== undefined) {
       requestedThinkingEffort = recordUtils.normalizeThinkingEffort({ value: body.thinkingEffort });
     }
-    const resolved = await resolveSessionForAppend({
-      bus, sessionId,
+    const resolved = await appendMessage({
+      bus, sessionId, content: messageText, executionMode: body.executionMode,
       requestedModel: recordUtils.readOptionalText({ record: body, key: 'model', trim: false }),
       requestedBotId: readOptionalBotId(body),
       requestedThinkingEffort,
@@ -841,13 +696,7 @@ export function registerSessionRoutes(deps: {
     if (!resolved.ok) { await reply.code(resolved.statusCode).send({ ok: false, error: resolved.error }); return; }
 
     const session = resolved.session;
-    if (body.executionMode === 'auto' || body.executionMode === 'approve') {
-      session.写入扩展数据({ key: 'executionMode', value: body.executionMode });
-    }
-    session.appendMessage({ content: messageText });
-    void session.run().catch((runErr: unknown) => {
-      console.error(`[ch_web_api] 追加会话消息运行异常（${session.row.id}）：${recordUtils.getErrorMessage(runErr)}`);
-    });
+
     await reply.code(202).send({
       ok: true, sessionId: session.row.id, state: 'running',
       model: session.row.model, botId: session.row.currentBotId,
@@ -857,10 +706,10 @@ export function registerSessionRoutes(deps: {
 
 
   // 7. 外部本地程序同步 Agent HTTP API（POST /api/agent/reply 及兼容别名 /api/message、/api/chat）
-  type SyncReq = Parameters<typeof workspaceAgentReply.handleWorkspaceAgentReply>[0]['req'];
+  type SyncReq = Parameters<typeof handleWorkspaceAgentReply>[0]['req'];
   const runSync = (req: SyncReq, reply: FastifyReply) => (
-    workspaceAgentReply.handleWorkspaceAgentReply({
-      bus, req, reply, resolveAppend: resolveSessionForAppend,
+    handleWorkspaceAgentReply({
+      bus, req, reply,
     })
   );
   app.post('/api/agent/reply', async (req, reply) => runSync(req, reply));

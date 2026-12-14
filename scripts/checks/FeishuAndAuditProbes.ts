@@ -13,7 +13,7 @@ import { Database } from 'bun:sqlite';
 import type * as fastify from 'fastify';
 import * as dbUpgrade from '../Db_Upgrade.js';
 import type { JimuApp } from '../../src/Bus.ts';
-import * as mainEntry from '../../src/Flow_A1_Main.ts';
+import * as mainEntry from '../../src/flow.ts';
 import * as feishuRt from '../../src/plugins/ch_feishu/ClientRuntime.ts';
 import * as feishuDedupe from '../../src/plugins/ch_feishu/DedupeStore.ts';
 import * as httpAuth from '../../src/plugins/ch_web_api/HttpCore.ts';
@@ -22,9 +22,8 @@ import * as recordUtils from '../../src/utils/RecordUtils.ts';
 import * as h from './ProbeHarness.ts';
 import { makeFeishuEvent } from './ToolsAndTraceProbes.ts';
 
-//==========================================================
-//  1. 离线飞书探针常量与内存 SDK 桩工厂
-//==========================================================
+
+// ======================================= 1. 离线飞书探针常量与内存 SDK 桩工厂 =======================================
 
 /** 离线探针用虚构飞书密钥（用于验证脱敏擦除无泄漏）。 */
 const PROBE_SECRET = 'sec_feishu_offline_probe_token_xyz';
@@ -113,9 +112,8 @@ function createOfflineSdk(): {
   return { state, sdkFactory };
 }
 
-//==========================================================
-//  2. 飞书渠道全链路与安全边界探针
-//==========================================================
+
+// ======================================= 2. 飞书渠道全链路与安全边界探针 =======================================
 
 /** 飞书渠道全链路离线探针（配置脱敏、解析去重、端到端收发媒体卡片、安全白名单流式防 OOM 与运行时看门狗）。 */
 export async function 检查飞书渠道探针(input: {
@@ -487,9 +485,8 @@ export async function 检查飞书渠道探针(input: {
     });
 }
 
-//==========================================================
-//  3. 590 安全护栏、并发互斥与合帧边界红队探针
-//==========================================================
+
+// ======================================= 3. 590 安全护栏、并发互斥与合帧边界红队探针 =======================================
 
 /** 串联执行 590 安全护栏、双循环互斥、队列防丢与合帧隔离红队回归探针。 */
 export async function 检查590安全与并发边界(input: { readonly errors: string[] /** 错误数组 */ }): Promise<void> {
@@ -636,9 +633,8 @@ export async function 检查590安全与并发边界(input: { readonly errors: s
   });
 }
 
-//==========================================================
-//  4. 索引分页、可配置编辑器路径与老库在线迁移探针
-//==========================================================
+
+// ======================================= 4. 索引分页、可配置编辑器路径与老库在线迁移探针 =======================================
 
 /** 串联执行持久化索引分页、可配置编辑器路径、多 Bot 三列、老库在线迁移与已有会话续聊探针。 */
 export async function 检查590索引编辑器与多Bot迁移(input: {

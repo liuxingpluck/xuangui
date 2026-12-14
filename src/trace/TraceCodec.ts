@@ -21,9 +21,8 @@ import type { EntryTraceSnapshot, PromptSegmentRecord } from '../types/Types.ts'
 import * as recordUtils from '../utils/RecordUtils.ts';
 import * as tracePayloadStore from './TracePayloadStore.ts';
 
-//==========================================================
-//  0. 截断宽度、定宽列对齐与缓存常量
-//==========================================================
+
+// ======================================= 0. 截断宽度、定宽列对齐与缓存常量 =======================================
 
 /** 预览文本最大保留字符数，避免单行日志刷屏。 */
 const MAX_PREVIEW_CHARS = 48;
@@ -79,9 +78,8 @@ const MAX_PREFIX_COLS_CACHE = 4096;
 /** 七类总线日志类别联合类型。 */
 export type BusLineKind = 'MOUNT' | 'CALL' | 'READ' | 'EMIT' | 'HANDLE' | 'HTTP' | 'ENTRY';
 
-//==========================================================
-//  1. 摘要提炼、会话编号提取与文本脱敏（原 TraceSummary）
-//==========================================================
+
+// ======================================= 1. 摘要提炼、会话编号提取与文本脱敏（原 TraceSummary） =======================================
 
 /** 擦除文本中的敏感凭据与宿主机绝对路径并折叠裁剪为单行预览。 */
 export function sanitizeTraceText(input: {
@@ -267,9 +265,8 @@ export function normalizeEntryTrace(input: {
   return { channel, endpoint, handler, sourceLocation, callChain };
 }
 
-//==========================================================
-//  2. 时钟日期与总线七类竖线日志格式化（原 TraceFormat）
-//==========================================================
+
+// ======================================= 2. 时钟日期与总线七类竖线日志格式化（原 TraceFormat） =======================================
 
 /** 将两位或三位整数左补零为固定长度字符串。 */
 export function padDigits(input: {
@@ -500,9 +497,8 @@ export function formatOptionalEntryLine(input: {
   });
 }
 
-//==========================================================
-//  3. N 层结构化轨迹步骤与精简模板构造器（原 TraceStepBuilder）
-//==========================================================
+
+// ===================================== 3. N 层结构化轨迹步骤与精简模板构造器（原 TraceStepBuilder） =====================================
 
 /** 从格式化竖线日志文本中提取可点击 JSON 载荷快照引用。 */
 function parsePayloadRefFromLine(line: string): TracePayloadRef | undefined {

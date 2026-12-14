@@ -14,9 +14,8 @@ import { useUiStore } from '../../stores/UiStore.ts';
 import { useWorkspaceStore } from '../../stores/WorkspaceStore.ts';
 import { copyTextSafe, extractErrorMessage } from '../../utils/CommonUtils.ts';
 
-//==========================================================
-// 数据契约、事件适配器与统一 Toast 异步执行包装
-//==========================================================
+
+// ======================================= 数据契约、事件适配器与统一 Toast 异步执行包装 =======================================
 
 /** 聊天输入区待发送附件缓存条目结构。 */
 export interface PendingComposerAttachment {
@@ -66,9 +65,8 @@ export async function runWithToast<T>(
   } finally { o?.setBusy?.(false); }
 }
 
-//==========================================================
-// 剪贴板附件提取、Markdown 拼合与跨视图轨迹直跳
-//==========================================================
+
+// ======================================= 剪贴板附件提取、Markdown 拼合与跨视图轨迹直跳 =======================================
 
 /** 从浏览器剪贴板事件对象中提取全部待上传图片或文件。 */
 export function extractClipboardFiles(cb: DataTransfer | null): File[] {

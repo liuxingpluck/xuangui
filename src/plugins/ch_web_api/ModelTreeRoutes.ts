@@ -1,12 +1,12 @@
 /**
- * 积木 AI 独立「模型树（Model Tree）」插件 HTTP 路由模块（归属 `ch_web_api` 插件目录）：
+ * 玄圭AI 独立「模型树（Model Tree）」插件 HTTP 路由模块（归属 `ch_web_api` 插件目录）：
  * 1. 快照与节点 CRUD：`GET /api/model-tree/snapshot`、`POST /api/model-tree/nodes`、`DELETE /api/model-tree/nodes/:id`；
  * 2. 中转台碎片管理与一键提炼：`POST /api/model-tree/clips`、`DELETE /api/model-tree/clips/:id`；
  * 3. 只读知识库桥接：`POST /api/model-tree/import-kb`（零侵入现有知识库）；
  * 4. 安全边界：所有接口均经 `assertSessionRequestAuthorized` 严格鉴权，且经 `guardPluginRoute` 校验 `model-tree` 在线。
  * 上游调用方：`ch_web_api/Index.ts`；下游依赖：`HttpCore.ts`、`model-tree/Index.ts`、`utils/RecordUtils.ts`。
  */
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Bus } from '../../Bus.ts';
 import type { ModelTreeCausalRole, ModelTreeNodeKind, ModelTreeTruthState } from '../../types/Types.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
@@ -20,17 +20,19 @@ async function replyModelTreeError(reply: FastifyReply, err: unknown, fallbackMe
   await reply.code(mapped.statusCode).send({ ok: false, error: mapped.errorText });
 }
 
+
 /** 在 Fastify 实例上注册全部独立模型树 HTTP 路由。 */
 export function registerModelTreeRoutes(deps: {
-  readonly app: FastifyInstance; /** Fastify 实例 */
-  readonly bus: Bus;             /** 强类型总线门面 */
+  readonly app: FastifyInstance;    /** Fastify 实例 */
+  readonly bus: Bus;                /** 强类型总线门面 */
 }): void {
   const { app, bus } = deps;
-  const guard = async (req: Parameters<typeof httpCore.guardPluginRoute>[0]['req'], reply: FastifyReply): Promise<boolean> => (
+  const guard = (req: FastifyRequest, reply: FastifyReply) => (
     httpCore.guardPluginRoute({
       bus, req, reply, pluginName: 'model-tree', unavailableError: 'model_tree_unavailable',
     })
   );
+
 
   // 1. 拉取模型树目录、节点、中转碎片与统计摘要
   app.get('/api/model-tree/snapshot', async (req, reply) => {
@@ -59,16 +61,31 @@ export function registerModelTreeRoutes(deps: {
     }
     const body = recordUtils.toPlainObject(req.body);
     try {
-      const id = httpCore.readOptionalBodyString({ body, keys: ['id'], label: 'id', maxLength: 80, trimNonEmpty: true });
-      const treeId = httpCore.readOptionalBodyString({ body, keys: ['treeId', 'tree_id'], label: 'treeId', maxLength: 80, trimNonEmpty: true });
-      const parentId = httpCore.readOptionalBodyString({ body, keys: ['parentId', 'parent_id'], label: 'parentId', maxLength: 80, nullAsEmpty: true });
-      const nodeKind = httpCore.readOptionalBodyString({ body, keys: ['nodeKind', 'node_kind'], label: 'nodeKind', maxLength: 16, trimNonEmpty: true }) as ModelTreeNodeKind | undefined;
+      const id = httpCore.readOptionalBodyString({
+        body, keys: ['id'], label: 'id', maxLength: 80, trimNonEmpty: true,
+      });
+      const treeId = httpCore.readOptionalBodyString({
+        body, keys: ['treeId', 'tree_id'], label: 'treeId', maxLength: 80, trimNonEmpty: true,
+      });
+      const parentId = httpCore.readOptionalBodyString({
+        body, keys: ['parentId', 'parent_id'], label: 'parentId', maxLength: 80, nullAsEmpty: true,
+      });
+      const nodeKind = httpCore.readOptionalBodyString({
+        body, keys: ['nodeKind', 'node_kind'], label: 'nodeKind', maxLength: 16, trimNonEmpty: true,
+      }) as ModelTreeNodeKind | undefined;
       const title = httpCore.readOptionalBodyString({ body, keys: ['title'], label: 'title', maxLength: 120 });
-      const causalRole = httpCore.readOptionalBodyString({ body, keys: ['causalRole', 'causal_role'], label: 'causalRole', maxLength: 24, trimNonEmpty: true }) as ModelTreeCausalRole | undefined;
-      const truthState = httpCore.readOptionalBodyString({ body, keys: ['truthState', 'truth_state'], label: 'truthState', maxLength: 24, trimNonEmpty: true }) as ModelTreeTruthState | undefined;
-      const content = httpCore.readOptionalBodyString({ body, keys: ['content'], label: 'content', maxLength: 200_000 });
+      const causalRole = httpCore.readOptionalBodyString({
+        body, keys: ['causalRole', 'causal_role'], label: 'causalRole', maxLength: 24, trimNonEmpty: true,
+      }) as ModelTreeCausalRole | undefined;
+      const truthState = httpCore.readOptionalBodyString({
+        body, keys: ['truthState', 'truth_state'], label: 'truthState', maxLength: 24, trimNonEmpty: true,
+      }) as ModelTreeTruthState | undefined;
+      const content = httpCore.readOptionalBodyString({
+        body, keys: ['content'], label: 'content', maxLength: 200_000,
+      });
       const collapsed = typeof body.collapsed === 'boolean' ? body.collapsed : undefined;
-      const sortOrder = typeof body.sortOrder === 'number' && Number.isFinite(body.sortOrder) ? body.sortOrder : undefined;
+      const { sortOrder: rawValue } = body;
+      const sortOrder = typeof rawValue === 'number' && Number.isFinite(rawValue) ? rawValue : undefined;
 
       const node = bus.CallFn({
         from: 'ch_web_api', plugin: 'modelTree', fn: 'upsertNode',
@@ -123,7 +140,9 @@ export function registerModelTreeRoutes(deps: {
           await reply.code(400).send({ ok: false, error: '提炼入树必须指定 parentId' });
           return;
         }
-        const title = httpCore.readOptionalBodyString({ body, keys: ['title'], label: 'title', maxLength: 120, trimNonEmpty: true });
+        const title = httpCore.readOptionalBodyString({
+          body, keys: ['title'], label: 'title', maxLength: 120, trimNonEmpty: true,
+        });
         const causalRole = httpCore.readOptionalBodyString({
           body, keys: ['causalRole', 'causal_role'], label: 'causalRole', maxLength: 24, trimNonEmpty: true,
         }) as ModelTreeCausalRole | undefined;
@@ -136,9 +155,13 @@ export function registerModelTreeRoutes(deps: {
         return;
       }
 
-      const treeId = httpCore.readOptionalBodyString({ body, keys: ['treeId', 'tree_id'], label: 'treeId', maxLength: 80, trimNonEmpty: true }) ?? '';
+      const treeId = httpCore.readOptionalBodyString({
+        body, keys: ['treeId', 'tree_id'], label: 'treeId', maxLength: 80, trimNonEmpty: true,
+      }) ?? '';
       const text = httpCore.readOptionalBodyString({ body, keys: ['text'], label: 'text', maxLength: 4000 }) ?? '';
-      const concept = httpCore.readOptionalBodyString({ body, keys: ['concept'], label: 'concept', maxLength: 60 });
+      const concept = httpCore.readOptionalBodyString({
+        body, keys: ['concept'], label: 'concept', maxLength: 60,
+      });
       const clip = bus.CallFn({
         from: 'ch_web_api', plugin: 'modelTree', fn: 'addClip', args: [{ treeId, text, concept }],
         reason: '向模型树中转台写入经典句子或概念碎片',
@@ -170,9 +193,14 @@ export function registerModelTreeRoutes(deps: {
     if (!await guard(req, reply)) return;
     const body = recordUtils.isPlainObject(req.body) ? recordUtils.toPlainObject(req.body) : {};
     try {
-      const parentKbId = httpCore.readOptionalBodyString({ body, keys: ['parentKbId', 'parent_kb_id'], label: 'parentKbId', maxLength: 80, trimNonEmpty: true });
-      const treeTitle = httpCore.readOptionalBodyString({ body, keys: ['treeTitle', 'tree_title'], label: 'treeTitle', maxLength: 100, trimNonEmpty: true });
-      const maxNodes = typeof body.maxNodes === 'number' && Number.isFinite(body.maxNodes) ? body.maxNodes : undefined;
+      const parentKbId = httpCore.readOptionalBodyString({
+        body, keys: ['parentKbId', 'parent_kb_id'], label: 'parentKbId', maxLength: 80, trimNonEmpty: true,
+      });
+      const treeTitle = httpCore.readOptionalBodyString({
+        body, keys: ['treeTitle', 'tree_title'], label: 'treeTitle', maxLength: 100, trimNonEmpty: true,
+      });
+      const { maxNodes: rawValue } = body;
+      const maxNodes = typeof rawValue === 'number' && Number.isFinite(rawValue) ? rawValue : undefined;
       const res = bus.CallFn({
         from: 'ch_web_api', plugin: 'modelTree', fn: 'importFromKnowledgeBase',
         args: [{ parentKbId, treeTitle, maxNodes }],

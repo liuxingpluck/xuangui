@@ -26,9 +26,8 @@ import * as pathGuard from '../../utils/PathGuard.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as thinkingGraphStore from './ThinkingGraphStore.ts';
 
-//==========================================================
-// 一、知识库路径、凭据脱敏正则与落盘规划类型
-//==========================================================
+
+// ======================================= 一、知识库路径、凭据脱敏正则与落盘规划类型 =======================================
 
 /** 默认知识库归属机器人 ID。 */
 const DEFAULT_KB_BOT_ID = 'xiaohe';
@@ -59,9 +58,8 @@ interface VaultPlanEntry {
   readonly markdown: string;                                          /** 生成的 Markdown 全文 */
 }
 
-//==========================================================
-// 二、凭据脱敏、路径清洗与磁盘文件扫描辅助
-//==========================================================
+
+// ======================================= 二、凭据脱敏、路径清洗与磁盘文件扫描辅助 =======================================
 
 /** 统一擦除文本中的 API 密钥、Bearer 令牌、`app_secret`、`api_key` 与 `cli_*` 敏感凭据。 */
 export function redactSecrets(text: string): string {
@@ -228,9 +226,8 @@ function isManagedVaultFile(filePath: string): boolean {
   return VAULT_NODE_FILE_RE.test(path.basename(filePath)) || readFrontmatterNodeId(filePath).length > 0;
 }
 
-//==========================================================
-// 三、Obsidian 原生 Markdown 仓库全量/单点镜像同步
-//==========================================================
+
+// ======================================= 三、Obsidian 原生 Markdown 仓库全量/单点镜像同步 =======================================
 
 /** 全量同步指定机器人（或全量机器人）的 `thinking_nodes` 至原生 Obsidian 文件夹，并清除陈旧 `.md`。 */
 export function syncAllNodesToVault(bus: Bus, botId?: string): KnowledgeSyncVaultResult {
@@ -340,9 +337,8 @@ export function removeNodeFilesFromVault(bus: Bus, botId: string, nodeIds: reado
   pruneEmptySubdirs(botDir, knowledgeRoot);
 }
 
-//==========================================================
-// 四、知识库查询、单点写入与树形批量幂等导入
-//==========================================================
+
+// ======================================= 四、知识库查询、单点写入与树形批量幂等导入 =======================================
 
 /** 查询知识库文档列表（支持跨机器人、parentId、category、tag 与关键词过滤）。 */
 export function listKnowledgeDocs(bus: Bus, query: KnowledgeListQuery = {}): KnowledgeListResult {

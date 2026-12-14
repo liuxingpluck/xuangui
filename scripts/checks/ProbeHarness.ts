@@ -4,7 +4,7 @@
  * 2. 提供通用断言（`check` / `mkOk` / `assertNoHostPathLeak`）、总线简写（`busCall` / `busRead`）与确定性模型钩子（`onModel` / `onReply`）；
  * 3. 核心导出：`DEMO_PROV`、`DEFAULT_PROBE_YAML`、`LEGACY_SESSIONS_DDL`、`withTempDir`、`withProbeApp`、
  *    `withLocalServer`、`injectJson`、`req`、`waitUntil`。
- * 上游调用方：`Check_App.ts` 及全部 5 个 `*Probes.ts` 探针套件；下游依赖：`src/Flow_A1_Main.ts`、`src/utils/RecordUtils.ts`。
+ * 上游调用方：`Check_App.ts` 及全部 5 个 `*Probes.ts` 探针套件；下游依赖：`src/flow/A1_Main.ts`、`src/utils/RecordUtils.ts`。
  */
 import * as fs from 'node:fs';
 import * as http from 'node:http';
@@ -12,16 +12,15 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type * as fastify from 'fastify';
 import type { JimuApp } from '../../src/Bus.ts';
-import * as mainEntry from '../../src/Flow_A1_Main.ts';
+import * as mainEntry from '../../src/flow.ts';
 import type {
   BusServiceMap, ChatRequest, CreateAppOptions, ServiceFnKey, ServiceMethod,
   ServiceKey, ServiceValKey, SessionInstance, ToolCall, ToolOutcome, WebApiMountConfig,
 } from '../../src/types/Types.ts';
 import * as recordUtils from '../../src/utils/RecordUtils.ts';
 
-//==========================================================
-//  1. 共享配置模板、老库建表夹具与类型契约
-//==========================================================
+
+// ======================================= 1. 共享配置模板、老库建表夹具与类型契约 =======================================
 
 /** 宿主机绝对路径泄漏检测正则（禁止响应体暴露 Windows 盘符、UNC 或常见 Unix 系统路径）。 */
 const HOST_PATH_LEAK_RE = /(?:[A-Za-z]:\\|\\\\|\/(?:Users|home|var|tmp|etc|opt|root)\/)/u;
@@ -78,9 +77,8 @@ export interface WithProbeAppInput {
   readonly extra?: Partial<CreateAppOptions>; /** 可选其他 CreateAppOptions 透传项 */
 }
 
-//==========================================================
-//  2. 临时目录、隔离应用与本地 HTTP 桩生命周期托管
-//==========================================================
+
+// ======================================= 2. 临时目录、隔离应用与本地 HTTP 桩生命周期托管 =======================================
 
 /** 在独立临时目录中执行回调并在结束后强制清理。 */
 export async function withTempDir<T>(prefix: string, fn: (tempDir: string) => Promise<T> | T): Promise<T> {
@@ -157,9 +155,8 @@ export async function waitUntil(checkFn: () => boolean | Promise<boolean>, timeo
   return checkFn();
 }
 
-//==========================================================
-//  3. 断言、数据规整、总线调用与确定性模型探针简写
-//==========================================================
+
+// ======================================= 3. 断言、数据规整、总线调用与确定性模型探针简写 =======================================
 
 /** 轻量断言：条件为假时向错误数组追加违例信息。 */
 export function check(errors: string[], ok: boolean, message: string): void {

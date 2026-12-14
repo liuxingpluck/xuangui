@@ -1,4 +1,4 @@
-/** 只将服务端历史和完成的会话转换为页面条目。请求和状态变化由 Flow_B1_Chat 管理。 */
+/** 只将服务端历史和完成的会话转换为页面条目。请求和状态变化由 flow/B1_Chat 管理。 */
 import type * as types from '../types/Types.ts';
 import * as domainUtils from './DomainUtils.ts';
 

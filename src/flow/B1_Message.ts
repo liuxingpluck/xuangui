@@ -1,11 +1,11 @@
 /** B1 · 新消息从 bots.receiveMessage 进入。合并窗口只派发一次，外置中继不进入本地推理。 */
-import type * as busService from './Bus.ts';
-import type { MergedTurn, MergeOutcome, ReceiveMessageInput } from './types/Types.ts';
-import * as tracer from './trace/Tracer.ts';
-import * as recordUtils from './utils/RecordUtils.ts';
-import * as modelCapabilities from './utils/ModelCapabilities.ts';
-import * as relayRouting from './plugins/bots/HarnessPrompt.ts';
-import * as inbox from './plugins/bots/ChannelInbox.ts';
+import type * as busService from '../Bus.ts';
+import type { MergedTurn, MergeOutcome, ReceiveMessageInput } from '../types/Types.ts';
+import * as tracer from '../trace/Tracer.ts';
+import * as recordUtils from '../utils/RecordUtils.ts';
+import * as modelCapabilities from '../utils/ModelCapabilities.ts';
+import * as relayRouting from '../plugins/bots/HarnessPrompt.ts';
+import * as inbox from '../plugins/bots/ChannelInbox.ts';
 
 
 const RESERVED_META_KEYS = new Set([
@@ -136,7 +136,7 @@ export async function 接收渠道消息(params: {
     }
 
 
-    // m: 本地消息从这里进入 Flow_B2_Session.run。
+    // m: 本地消息从这里进入 flow/B2_Session.run。
     session.appendMessage({ content: resolvedRoute.text });
     return { session, runResult: session.run() };
   };

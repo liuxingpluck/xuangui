@@ -1,16 +1,15 @@
-/** 会话集合。按编号创建、复用、筛选和清理。单场会话执行见 Flow_B2_Session。 */
+/** 会话集合。按编号创建、复用、筛选和清理。单场会话执行见 flow/B2_Session。 */
 import * as cordis from 'cordis';
 import type { Bus } from './Bus.ts';
 import type * as types from './types/Types.ts';
 import * as recordUtils from './utils/RecordUtils.ts';
 import * as details from './sessions/SessionDetails.ts';
-import * as flow from './Flow_B2_Session.ts';
+import * as flow from './flow/B2_Session.ts';
 
 const DEFAULT_MAX_CACHED_SESSIONS = 200;
 
-//==========================================================
-// 二、会话管理骨架插件（Cordis Service: sessions）
-//==========================================================
+
+// ======================================= 二、会话管理骨架插件（Cordis Service: sessions） =======================================
 
 /**
  * Cordis 会话管理骨架插件：负责创建、复用、LRU 回收与多维索引会话实例，。

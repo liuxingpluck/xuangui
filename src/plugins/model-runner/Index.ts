@@ -6,6 +6,7 @@
  *    `parseOpenAiResponse` 及 OpenAI 协议载荷接口；
  * 3. 上下游协作：依赖 `resources` 解析供应商凭据/代理/超时，被 `sessions`、`bots`（自动标题）与 `decision` 调用。
  */
+import { ModelFlow } from '../../flow/B5_Model.ts';
 import * as childProcess from 'node:child_process';
 import * as path from 'node:path';
 import * as cordis from 'cordis';
@@ -24,9 +25,8 @@ import type {
 import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as acpRunner from './AcpRunner.ts';
 
-//==========================================================
-//  0. 超时、重试与 OpenAI 协议数据结构常量
-//==========================================================
+
+// ======================================= 0. 超时、重试与 OpenAI 协议数据结构常量 =======================================
 
 /** 常规多轮对话单次上游模型请求默认超时时间（毫秒）。 */
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
@@ -40,12 +40,7 @@ const BASE_RETRY_DELAY_MS = 1000;
 const MAX_RETRY_DELAY_MS = 8000;
 /** 触发自动退避重试的瞬态 HTTP 状态码白名单。 */
 const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
-/** 上游触发配额耗尽或鉴权失败后的自动冷却时长（毫秒，15 分钟）。 */
-const FAILOVER_COOLDOWN_MS = 15 * 60_000;
-/** 禁止触发备用切流的调用参数/响应格式错误特征正则（确保 400 快败与响应校验探针语义不变）。 */
-const NON_FAILOVER_ERR_RE = /\bHTTP\s+400\b|参数 JSON 解析失败|返回空 choices|缺少有效的 choice\.message/iu;
-/** 触发 15 分钟冷却池的配额/鉴权错误特征正则。 */
-const COOLDOWN_ERR_RE = /\bHTTP\s+(?:401|402|403|429)\b|quota|exhausted|rate[\s_-]*limit|revoked|unauthenticated|unauthorized/iu;
+
 /** 内部思考强度档位向 OpenAI `reasoning_effort` 字段的映射表。 */
 const REASONING_EFFORT_MAP: Record<string, string> = {
   none: 'none', off: 'none', low: 'low', medium: 'medium',
@@ -80,9 +75,8 @@ export interface OpenAiToolPayload {
   };                                             /** 工具函数签名定义 */
 }
 
-//==========================================================
-//  1. OpenAI Chat Completions 协议编解码
-//==========================================================
+
+// ======================================= 1. OpenAI Chat Completions 协议编解码 =======================================
 
 /** 将积木 AI 会话消息列表与系统提示词转换为 OpenAI Chat Completions 消息数组。 */
 export function buildOpenAiMessages(input: {
@@ -172,9 +166,8 @@ export function parseOpenAiResponse(rawJson: unknown): ModelAnswer {
   return { text: replyText, toolCalls };
 }
 
-//==========================================================
-//  2. 本地 Antigravity CLI（agy-cli）桥接运行器
-//==========================================================
+
+// ======================================= 2. 本地 Antigravity CLI（agy-cli）桥接运行器 =======================================
 
 /** 动态推导 Antigravity CLI 可执行路径。 */
 function resolveDefaultAgyPath(): string {
@@ -375,9 +368,8 @@ async function callAgyCliSession(
   return { text: outcome.responseText, toolCalls: [] };
 }
 
-//==========================================================
-//  3. OpenAI 兼容 HTTP 上游请求与退避重试
-//==========================================================
+
+// ======================================= 3. OpenAI 兼容 HTTP 上游请求与退避重试 =======================================
 
 /** 计算重试前等待毫秒数（优先 Retry-After，回退指数退避封顶 8s）。 */
 function computeRetryDelayMs(retryAfterHeader: string | null, attempt: number): number {
@@ -527,9 +519,8 @@ async function callOpenAiCompatible(
   }
 }
 
-//==========================================================
-//  4. Cordis ModelRunner 服务类
-//==========================================================
+
+// ======================================= 4. Cordis ModelRunner 服务类 =======================================
 
 /** Cordis 模型运行服务：响应 `session/call-model` 事件并对外提供轻量单轮补全能力。 */
 export class ModelRunner extends cordis.Service {
@@ -559,13 +550,13 @@ export class ModelRunner extends cordis.Service {
   private readonly bus: Bus;
   /** 常驻 Antigravity ACP（agy-acp）协议连接池与会话管理器。 */
   private readonly acpManager: acpRunner.AcpRunnerManager;
-  /** 上游模型/账号配额或鉴权故障后的冷却截止时间戳表（冷却键 -> 截止毫秒时间戳）。 */
-  private readonly cooldownUntil = new Map<string, number>();
+  private readonly models: ModelFlow;
 
   /** 构造并挂载模型运行服务。 */
   constructor(ctx: cordis.Context, config: { readonly bus: Bus }) {
     super(ctx, 'model');
     this.bus = config.bus;
+    this.models = new ModelFlow(config.bus);
     this.acpManager = new acpRunner.AcpRunnerManager({
       bus: this.bus,
       resolveExecConfig: readAgyExecConfig,
@@ -584,134 +575,6 @@ export class ModelRunner extends cordis.Service {
     });
   }
 
-  /** 解析并校验目标模型对应的上游供应商与纯模型名。 */
-  private resolveAndValidateModel(fullModel: string): ResolvedModelTarget {
-    const target = this.bus.CallFn({
-      from: 'model-runner', plugin: 'resources', fn: 'resolveModel', args: [fullModel],
-      reason: '按 provider/model 解析上游供应商配置与纯模型名',
-    });
-    if (target === undefined) {
-      throw new Error(`在 config.yaml 的 providers 中找不到模型对应的供应商：${fullModel}`);
-    }
-    const isAgyApi = target.provider.api === 'agy-cli' || target.provider.api === 'agy-acp';
-    if (!isAgyApi && target.provider.baseUrl.length === 0) {
-      throw new Error(`供应商 ${target.provider.id} 缺少 base_url 配置`);
-    }
-    return target;
-  }
-
-  /** 计算故障转移冷却键：agy-acp / agy-cli 按账号供应商粒度冷却，聚合网关按完整模型粒度冷却。 */
-  private getCooldownKey(target: ResolvedModelTarget): string {
-    const isAgyApi = target.provider.api === 'agy-cli' || target.provider.api === 'agy-acp';
-    return isAgyApi ? target.provider.id : target.fullModel;
-  }
-
-  /** 解析首选模型及其供应商声明的 `fallback_providers` / `fallback_models` 候选链，并按冷却池健康度稳定排序。 */
-  private buildFailoverCandidates(primaryTarget: ResolvedModelTarget): ResolvedModelTarget[] {
-    const candidates: ResolvedModelTarget[] = [primaryTarget];
-    const seen = new Set<string>([primaryTarget.fullModel]);
-    const cfg = this.bus.ReadVal({
-      from: 'model-runner', plugin: 'resources', key: 'config',
-      reason: '读取供应商备用账号与备用模型链配置',
-    });
-    const rawProviders = recordUtils.isPlainObject(cfg.raw.providers) ? cfg.raw.providers : undefined;
-    const rawProv = rawProviders !== undefined && recordUtils.isPlainObject(rawProviders[primaryTarget.provider.id])
-      ? rawProviders[primaryTarget.provider.id] as Record<string, unknown>
-      : undefined;
-
-    const tryAdd = (rawModelRef: string): void => {
-      const clean = rawModelRef.trim();
-      if (clean.length === 0) return;
-      const attemptRefs = [clean];
-      if (!clean.startsWith(`${primaryTarget.provider.id}/`)) {
-        attemptRefs.push(`${primaryTarget.provider.id}/${clean}`);
-      }
-      for (const ref of attemptRefs) {
-        try {
-          const resolved = this.resolveAndValidateModel(ref);
-          if (!seen.has(resolved.fullModel)) {
-            seen.add(resolved.fullModel);
-            candidates.push(resolved);
-          }
-          return;
-        } catch {
-          // 忽略配置中拼写异常或未定义的备用项，继续尝试下一个候选。
-        }
-      }
-    };
-
-    if (rawProv !== undefined) {
-      if (Array.isArray(rawProv.fallback_providers)) {
-        for (const item of rawProv.fallback_providers) {
-          if (typeof item === 'string' && item.trim().length > 0) {
-            tryAdd(`${item.trim()}/${primaryTarget.modelId}`);
-          }
-        }
-      }
-      if (Array.isArray(rawProv.fallback_models)) {
-        for (const item of rawProv.fallback_models) {
-          if (typeof item === 'string' && item.trim().length > 0) tryAdd(item);
-        }
-      }
-    }
-    if (candidates.length <= 1) return candidates;
-
-    const nowMs = Date.now();
-    const healthy: ResolvedModelTarget[] = [];
-    const cooled: ResolvedModelTarget[] = [];
-    for (const item of candidates) {
-      const until = this.cooldownUntil.get(this.getCooldownKey(item)) ?? 0;
-      if (until <= nowMs) healthy.push(item);
-      else cooled.push(item);
-    }
-    return [...healthy, ...cooled];
-  }
-
-  /** 判定单次上游异常是否允许自动转移至下一个备用候选，以及是否需写入 15 分钟冷却池。 */
-  private classifyFailoverError(err: unknown, signal: AbortSignal): {
-    readonly canFailover: boolean;       /** 是否允许切换到下一个备用候选 */
-    readonly shouldCooldown: boolean;    /** 是否应将当前候选写入 15 分钟冷却池 */
-  } {
-    if (signal.aborted) return { canFailover: false, shouldCooldown: false };
-    const msg = recordUtils.getErrorMessage(err);
-    if (NON_FAILOVER_ERR_RE.test(msg)) return { canFailover: false, shouldCooldown: false };
-    return { canFailover: true, shouldCooldown: COOLDOWN_ERR_RE.test(msg) };
-  }
-
-  /** 按健康候选链顺序执行上游模型调用，故障时自动写入冷却池并无感切流至下一个备用账号或模型。 */
-  private async executeWithFailover<T>(input: {
-    readonly primaryTarget: ResolvedModelTarget;                         /** 首选解析目标 */
-    readonly signal: AbortSignal;                                        /** 本轮请求中止信号 */
-    readonly runCandidate: (target: ResolvedModelTarget) => Promise<T>;  /** 单个候选执行器 */
-  }): Promise<T> {
-    const candidates = this.buildFailoverCandidates(input.primaryTarget);
-    let lastErr: unknown;
-    for (let idx = 0; idx < candidates.length; idx += 1) {
-      const candidate = candidates[idx];
-      if (candidate === undefined) continue;
-      const coolKey = this.getCooldownKey(candidate);
-      try {
-        const result = await input.runCandidate(candidate);
-        this.cooldownUntil.delete(coolKey);
-        if (candidate.fullModel !== input.primaryTarget.fullModel) {
-          console.warn(
-            `[model-runner] 上游故障自动切流成功：${input.primaryTarget.fullModel} -> ${candidate.fullModel}`,
-          );
-        }
-        return result;
-      } catch (err: unknown) {
-        lastErr = err;
-        const { canFailover, shouldCooldown } = this.classifyFailoverError(err, input.signal);
-        if (shouldCooldown) this.cooldownUntil.set(coolKey, Date.now() + FAILOVER_COOLDOWN_MS);
-        const hasNext = idx + 1 < candidates.length;
-        if (!canFailover || !hasNext) throw err;
-        console.warn(
-          `[model-runner] 候选 ${candidate.fullModel} 调用失败，尝试备用切流：${recordUtils.getErrorMessage(err).slice(0, 160)}`,
-        );
-      }
-    }
-    throw lastErr instanceof Error ? lastErr : new Error('上游模型调用失败');
-  }
 
   /** 执行单个候选目标的轻量单轮纯文本补全。 */
   private async runSingleCompleteSimple(
@@ -786,10 +649,9 @@ export class ModelRunner extends cordis.Service {
     if (typeof input.userPrompt !== 'string' || input.userPrompt.trim().length === 0) {
       throw new Error('completeSimple 必须提供非空 userPrompt 参数');
     }
-    const primaryTarget = this.resolveAndValidateModel(input.model.trim());
     const signal = input.signal ?? new AbortController().signal;
-    return this.executeWithFailover({
-      primaryTarget,
+    return this.models.executeWithFailover({
+      model: input.model.trim(),
       signal,
       runCandidate: (target) => this.runSingleCompleteSimple(target, input, signal),
     });
@@ -798,9 +660,8 @@ export class ModelRunner extends cordis.Service {
   /** 沿用插件已提供的回答，否则按供应商与故障转移设置调用模型。建议英文：handleCallModel */
   private async 调用模型并写回回答(request: ChatRequest): Promise<boolean> {
     if (request.answer !== undefined || request.stop !== undefined) return true;
-    const primaryTarget = this.resolveAndValidateModel(request.model);
-    request.answer = await this.executeWithFailover({
-      primaryTarget,
+    request.answer = await this.models.executeWithFailover({
+      model: request.model,
       signal: request.signal,
       runCandidate: (target) => {
         if (target.provider.api === 'agy-acp') {

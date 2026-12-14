@@ -7,9 +7,8 @@ import * as zustand from 'zustand';
 import type * as domainTypes from '../types/DomainTypes.ts';
 import * as commonUtils from '../utils/CommonUtils.ts';
 
-//==========================================================
-// 坐标存储与拖拽位置合并工具
-//==========================================================
+
+// ======================================= 坐标存储与拖拽位置合并工具 =======================================
 
 /** 从 localStorage 安全恢复按 scopeId 分组的手动节点坐标表（防原型链污染）。 */
 export function loadScopedPositionsFromStorage(input: {
@@ -80,9 +79,8 @@ export function mergeManualAndDragPositions(input: {
   return out;
 }
 
-//==========================================================
-// 机器人主区域视图状态契约与 Zustand 5 Store 实例
-//==========================================================
+
+// ======================================= 机器人主区域视图状态契约与 Zustand 5 Store 实例 =======================================
 
 /** 机器人视图状态切片契约。 */
 export interface MapStoreState {

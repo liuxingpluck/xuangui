@@ -12,7 +12,7 @@ import * as url from 'node:url';
 import { Database } from 'bun:sqlite';
 import * as drizzle from 'drizzle-orm';
 import type * as fastify from 'fastify';
-import * as mainEntry from '../../src/Flow_A1_Main.ts';
+import * as mainEntry from '../../src/flow.ts';
 import * as harnessPrompt from '../../src/plugins/bots/HarnessPrompt.ts';
 import * as httpAuth from '../../src/plugins/ch_web_api/HttpCore.ts';
 import * as modelRunnerPlugin from '../../src/plugins/model-runner/Index.ts';
@@ -23,9 +23,8 @@ import * as channelPathUtils from '../../src/utils/BoardAndRoomUtils.ts';
 import * as recordUtils from '../../src/utils/RecordUtils.ts';
 import * as h from './ProbeHarness.ts';
 
-//==========================================================
-//  1. 共享辅助与两级日志 / 存储 / HTTP 核心闭环探针
-//==========================================================
+
+// ======================================= 1. 共享辅助与两级日志 / 存储 / HTTP 核心闭环探针 =======================================
 
 /** 源码根目录（`src/`）绝对路径。 */
 const SRC_DIR = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '../..', 'src');
@@ -272,9 +271,8 @@ export async function 检查存储与HTTP渠道(input: {
   });
 }
 
-//==========================================================
-//  2. Bots 提示词注入、连发合并、并发操控与按天聊天归档探针
-//==========================================================
+
+// ======================================= 2. Bots 提示词注入、连发合并、并发操控与按天聊天归档探针 =======================================
 
 /** 检查三段式系统提示词注入与旧逻辑清理。 */
 export async function 检查三段式提示词注入(input: { readonly errors: string[] /** 错误数组 */ }): Promise<void> {
@@ -450,9 +448,8 @@ export async function 检查聊天归档(input: { readonly errors: string[] /** 
   });
 }
 
-//==========================================================
-//  3. 工具链补全、回环鉴权、会话地图分叉与配置脱敏探针
-//==========================================================
+
+// ======================================= 3. 工具链补全、回环鉴权、会话地图分叉与配置脱敏探针 =======================================
 
 /** 检查孤儿 tool_calls 补全、serial 不短路与 first 仍短路。 */
 export async function 检查工具链补全与串行不短路(input: {
@@ -633,9 +630,8 @@ export function 检查单调编号与配置脱敏(input: { readonly errors: stri
   ok(masked.includes('https://example.com/@user?email=a@b.com'), '[URL 误伤]');
 }
 
-//==========================================================
-//  4. 超长会话恢复、模型重试/步数停机与次高档思考能力探测探针
-//==========================================================
+
+// ======================================= 4. 超长会话恢复、模型重试/步数停机与次高档思考能力探测探针 =======================================
 
 /** 检查超长会话重启恢复最新 500 条、MAX(seq) 连续性及停机排干队列。 */
 export async function 检查超长会话恢复与停机刷盘(input: {
@@ -735,7 +731,8 @@ export async function 检查模型重试与步数停机(input: { readonly errors
         `providers:\n  fast: { api: openai-completions, base_url: ${baseUrl}/v1, api_key: k, timeout_ms: 150,` +
           ` models: [m1] }`,
         `  slow: { api: openai-completions, base_url: ${baseUrl}/v1, api_key: k, timeout_ms: 10000, models: [m1] }`,
-        `  fb_primary: { api: openai-completions, base_url: ${baseUrl}/fb-primary, api_key: k, models: [m1], fallback_providers: [fb_backup] }`,
+        `  fb_primary: { api: openai-completions, base_url: ${baseUrl}/fb-primary, api_key: k,` +
+          ` models: [m1], fallback_providers: [fb_backup] }`,
         `  fb_backup: { api: openai-completions, base_url: ${baseUrl}/fb-backup, api_key: k, models: [m1] }`,
         'bots:\n  - { id: demo-bot, name: 自检助手, model: fast/m1, workspace: default }'].join('\n');
       await h.withTempDir('jimu-p1-model-', async (tempDir) => {

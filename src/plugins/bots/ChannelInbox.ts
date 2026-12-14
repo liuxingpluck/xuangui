@@ -1,4 +1,4 @@
-/** 渠道收件所需的分叉校验、中继表和附件操作。派发顺序在 Flow_B1_Message。 */
+/** 渠道收件所需的分叉校验、中继表和附件操作。派发顺序在 flow/B1_Message。 */
 import * as sqliteCore from 'drizzle-orm/sqlite-core';
 import type * as busService from '../../Bus.ts';
 import type {
@@ -34,9 +34,8 @@ const RELAY_INSERT_SQL = 'INSERT INTO relay_messages (worker_id, bot_id, source_
   + ' feishu_meta_json, default_channels_json, state, reply_text, created_at, replied_at)'
   + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)';
 
-//==========================================================
-// 二、外置中继表注册、入库分流与同工作区分叉校验
-//==========================================================
+
+// ======================================= 二、外置中继表注册、入库分流与同工作区分叉校验 =======================================
 
 /** 向 Store 按 Drizzle Schema 单点幂等登记 relay_messages 收件表与联合索引。 */
 export function 注册外置中继数据表(input: { readonly bus: busService.Bus /** 总线实例 */ }): void {
@@ -55,7 +54,12 @@ export function 注册外置中继数据表(input: { readonly bus: busService.Bu
 
 /** 为外置中继收件正文追加本作用域内可提取文档的纯文本内容与远端 HTTP 读取提示（不污染会话原文气泡）。 */
 export function enrichRelayTextWithAttachments({ bus, session, config, botId, workspace, text }: {
-  bus: busService.Bus; session: SessionInstance; config: ConfigSnapshot; botId: string; workspace: string; text: string;
+  bus: busService.Bus;         /** 跨插件调用 */
+  session: SessionInstance;    /** 目标会话 */
+  config: ConfigSnapshot;      /** 当前配置 */
+  botId: string;               /** 机器人编号 */
+  workspace: string;           /** 已验证的工作区 */
+  text: string;                /** 消息正文 */
 }): string {
   if (!text.includes('channels/') && !text.includes('/api/attachments/att_')) return text;
   const parts = [text];
@@ -124,7 +128,9 @@ export function 写入外置中继收件(input: {
 
 /** 校验同工作区分叉边界：归档或跨工作区父会话均直接抛 409 拒绝。 */
 export async function 校验同工作区分叉({ bus, forkFromSessionId, targetWorkspace }: {
-  bus: busService.Bus; forkFromSessionId: string; targetWorkspace: string;
+  bus: busService.Bus;          /** 跨插件调用 */
+  forkFromSessionId: string;    /** 来源会话 */
+  targetWorkspace: string;      /** 目标工作区 */
 }): Promise<void> {
   if (forkFromSessionId.length === 0) return;
 

@@ -9,6 +9,8 @@
  * 上游调用方：`ch_feishu/Index.ts`、`scripts/checks/FeishuAndAuditProbes.ts`；
  * 下游依赖：`@larksuiteoapi/node-sdk`、`trace/Tracer.ts`、`utils/RecordUtils.ts`。
  */
+import type { BotConfig } from '../../types/Types.ts';
+import { resolveBoundFeishuBot } from '../../utils/BoardAndRoomUtils.ts';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type * as larkSdk from '@larksuiteoapi/node-sdk';
@@ -127,6 +129,7 @@ export interface FeishuMediaDescriptor {
 
 /** 解析并鉴权后的飞书入站事件结果。 */
 export interface ParsedFeishuInbound {
+  readonly boundBotId?: string;                            /** 命中明确绑定时使用的机器人 */
   readonly accepted: boolean;                              /** 是否通过白名单与过滤 */
   readonly reason: string;                                 /** 放行或拒绝原因 */
   readonly messageId: string;                              /** 飞书消息 ID */
@@ -142,9 +145,8 @@ export interface ParsedFeishuInbound {
   readonly mediaRefs: readonly FeishuMediaDescriptor[];    /** 提取出的媒体引用清单 */
 }
 
-//==========================================================
-//  1. 飞书配置解析与密钥脱敏
-//==========================================================
+
+// ======================================= 1. 飞书配置解析与密钥脱敏 =======================================
 
 /** 读取多别名布尔字段。 */
 function readBoolAlias(rec: Record<string, unknown>, keys: readonly string[], fallback: boolean): boolean {
@@ -263,9 +265,8 @@ export function maskFeishuConfig(input: { readonly feishuConfig: FeishuConfig })
   };
 }
 
-//==========================================================
-//  2. SDK 脱敏日志器、WS 参数构造与默认工厂
-//==========================================================
+
+// ======================================= 2. SDK 脱敏日志器、WS 参数构造与默认工厂 =======================================
 
 /** 构造脱敏 SDK 日志适配器（静默 info/debug/trace，先全量擦除密钥再截断）。 */
 export function createSafeSdkLogger(input: { readonly getSecrets: () => readonly string[] }): larkSdk.Logger {
@@ -338,9 +339,8 @@ export function createDefaultSdkFactory(): FeishuSdkFactory {
   };
 }
 
-//==========================================================
-//  3. 飞书多应用长连接与表情运行时管理器
-//==========================================================
+
+// ======================================= 3. 飞书多应用长连接与表情运行时管理器 =======================================
 
 /** 飞书多应用长连接与表情运行时管理器。 */
 export class FeishuClientRuntime {
@@ -602,9 +602,8 @@ export class FeishuClientRuntime {
   }
 }
 
-//==========================================================
-//  4. 飞书全类型消息解析与白名单过滤
-//==========================================================
+
+// ======================================= 4. 飞书全类型消息解析与白名单过滤 =======================================
 
 /** 定位 post 富文本对象内部的多语言正文容器（优先 `zh_cn` / `en_us`）。 */
 function locatePostBody(record: Record<string, unknown>): Record<string, unknown> {
@@ -853,7 +852,7 @@ export function parseInboundEvent(input: {
   readonly ownerOpenIds: readonly string[];    /** 主人白名单 */
   readonly botOpenId?: string;                 /** 机器人自身 open_id */
   readonly botName?: string;                   /** 机器人展示名称 */
-  readonly isBoundTarget?: boolean;            /** 是否命中显式纳管绑定 */
+  readonly bots?: readonly BotConfig[];        /** 用最新机器人配置匹配私聊或群聊绑定 */
 }): ParsedFeishuInbound {
   // 1. 提取事件基础字段并构造默认拒绝模板
   const eventObj = recordUtils.toPlainObject(input.event);
@@ -883,7 +882,8 @@ export function parseInboundEvent(input: {
   }
   const isOwner = senderOpenId.length > 0 && input.ownerOpenIds.includes(senderOpenId);
   const isListedUser = senderOpenId.length > 0 && input.appConfig.allowedOpenIds.includes(senderOpenId);
-  if (!isOwner && input.appConfig.allowAllUsers !== true && !isListedUser && input.isBoundTarget !== true) {
+  const boundBot = resolveBoundFeishuBot({ bots: input.bots, senderOpenId, chatId });
+  if (!isOwner && input.appConfig.allowAllUsers !== true && !isListedUser && !boundBot) {
     return { ...base, reason: 'not_allowed' };
   }
 
@@ -897,15 +897,15 @@ export function parseInboundEvent(input: {
     botOpenId, botName: recordUtils.readNonEmptyText({ value: input.botName }),
   });
   return {
+    boundBotId: boundBot?.id,
     accepted: true, reason: 'ok', messageId, chatId, chatType, senderOpenId, messageType, parentId, isOwner,
     scopeKey, mergeKey: `feishu:${input.appConfig.appId}:${chatId}:${senderOpenId}`,
     text: parsedBody.text, mediaRefs: parsedBody.mediaRefs,
   };
 }
 
-//==========================================================
-//  5. 入站媒体下载、引用父消息拉取与 3500 字分片回复
-//==========================================================
+
+// ======================================= 5. 入站媒体下载、引用父消息拉取与 3500 字分片回复 =======================================
 
 /** 净化单段文件名（移除危险路径分隔符、`..` 与控制字符）。 */
 function sanitizeSegment(rawText: string, fallback: string, maxLen: number): string {

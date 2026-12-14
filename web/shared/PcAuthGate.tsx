@@ -10,9 +10,8 @@ import * as react from 'react';
 import * as errorUtils from '../utils/CommonUtils.ts';
 import * as uiStore from '../stores/UiStore.ts';
 
-//==========================================================
-// 属性契约与 PC 端令牌登录门禁组件
-//==========================================================
+
+// ======================================= 属性契约与 PC 端令牌登录门禁组件 =======================================
 
 /** PC 端公网令牌鉴权门禁组件属性契约。 */
 export interface PcAuthGateProps {

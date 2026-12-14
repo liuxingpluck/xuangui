@@ -1,7 +1,7 @@
-/** A3 · 飞书入站由 ChFeishu.handleInboundEvent 去重、解析，再交给 bots.receiveMessage → B1。 */
-import type { ChannelStartup } from './Flow_A1_Main.ts';
-import type { FeishuApi } from './types/Types.ts';
-import * as recordUtils from './utils/RecordUtils.ts';
+/** A3 · 飞书入站由 D2_Feishu.handleInboundEvent 去重、解析，再交给 bots.receiveMessage → B1。 */
+import type { ChannelStartup } from './A1_Main.ts';
+import type { FeishuApi } from '../types/Types.ts';
+import * as recordUtils from '../utils/RecordUtils.ts';
 
 
 // ======================================= 检查飞书开关 =======================================
@@ -12,7 +12,7 @@ export async function loadChannel({ bus, ctx, options, config }: ChannelStartup)
 
 
   // ======================================= 加载飞书插件 =======================================
-  const { ChFeishu } = await import('./plugins/ch_feishu/Index.ts');
+  const { ChFeishu } = await import('../plugins/ch_feishu/Index.ts');
   await bus.Mount({
     plugin: ChFeishu, config: { bus, snapshot: config, sdkFactory: options.feishu?.sdkFactory },
     reason: '加载飞书多应用插件',

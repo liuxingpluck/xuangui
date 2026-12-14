@@ -20,9 +20,8 @@ import * as channelsSection from './BotChannelsSection.tsx';
 import * as focusHelpers from './FocusStageHelpers.ts';
 import * as schedulerSection from './BotSchedulerSection.tsx';
 
-//==========================================================
-// 1. 常量、通用表单原子与匹配/构造纯函数
-//==========================================================
+
+// ======================================= 1. 常量、通用表单原子与匹配/构造纯函数 =======================================
 
 /** 新建机器人表单默认优先选用的推荐模型 ID。 */
 const DEFAULT_PREFERRED_MODEL = 'agy_cli/gemini-4-neon-high';
@@ -158,9 +157,8 @@ function buildMemberFromBot(bot: types.BotProfile, existing?: apiClient.GroupMem
   return { ...base, mode: 'bot' };
 }
 
-//==========================================================
-// 2. 机器人专属配置管理抽屉（BotConfigDrawer）
-//==========================================================
+
+// ======================================= 2. 机器人专属配置管理抽屉（BotConfigDrawer） =======================================
 
 /** 渲染机器人区右侧专属按需管理面板（基础配置 + 定时任务 + 渠道与 Webhook）。 */
 export function BotConfigDrawer(props: {
@@ -442,9 +440,8 @@ export function BotConfigDrawer(props: {
             onChange={(ev) => setPromptModal((p) => ({ ...p, text: ev.target.value }))} />)}</antd.Modal></aside>);
 }
 
-//==========================================================
-// 3. 新建机器人 / 接入外部 Agent 弹窗（CreateBotModal）
-//==========================================================
+
+// ===================================== 3. 新建机器人 / 接入外部 Agent 弹窗（CreateBotModal） =====================================
 
 /** 渲染新建机器人 / 接入外部 Agent 站内弹窗（支持直连模型 / 外置中继 / 出站 Webhook）。 */
 export function CreateBotModal(props: {
@@ -574,9 +571,8 @@ export function CreateBotModal(props: {
           onChange={(systemPrompt) => setF({ systemPrompt })} /></div></antd.Modal>);
 }
 
-//==========================================================
-// 4. 多 AI 群聊新建与成员配置弹窗（GroupRoomModal）
-//==========================================================
+
+// ======================================= 4. 多 AI 群聊新建与成员配置弹窗（GroupRoomModal） =======================================
 
 /** 渲染纯联系人勾选式的多 AI 群聊新建/管理弹窗（复用各机器人单聊配置）。 */
 export function GroupRoomModal(props: {

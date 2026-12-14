@@ -1,25 +1,25 @@
 /** A1 · 从 createApp 读起。启动顺序、渠道开放、失败回滚、服务停机都在这里。 */
-import { Bots } from './plugins/bots/Index.ts';
-import { BuiltinTools } from './plugins/builtin-tools/Index.ts';
-import * as externalFlows from './plugins/ExternalFlows.ts';
-import { Checklist } from './plugins/checklist/Index.ts';
-import { Decision } from './plugins/decision/Index.ts';
-import { ModelRunner } from './plugins/model-runner/Index.ts';
-import { ModelTree } from './plugins/model-tree/Index.ts';
-import { Scheduler } from './plugins/scheduler/Index.ts';
-import { SessionStore } from './plugins/session-store/Index.ts';
-import { Store } from './plugins/store/Index.ts';
-import { Workspaces } from './plugins/workspaces/Index.ts';
+import { Bots } from '../plugins/bots/Index.ts';
+import { BuiltinTools } from '../plugins/builtin-tools/Index.ts';
+import * as externalFlows from '../plugins/ExternalFlows.ts';
+import { Checklist } from '../plugins/checklist/Index.ts';
+import { Decision } from '../plugins/decision/Index.ts';
+import { ModelRunner } from '../plugins/model-runner/Index.ts';
+import { ModelTree } from '../plugins/model-tree/Index.ts';
+import { Scheduler } from '../plugins/scheduler/Index.ts';
+import { SessionStore } from '../plugins/session-store/Index.ts';
+import { Store } from '../plugins/store/Index.ts';
+import { Workspaces } from '../plugins/workspaces/Index.ts';
 import * as cordis from 'cordis';
-import * as busService from './Bus.ts';
-import * as tracing from './trace/Tracer.ts';
-import * as http from './Flow_A2_Http.ts';
-import * as feishu from './Flow_A3_Feishu.ts';
-import { Resources } from './Resources.ts';
-import { Sessions } from './Sessions.ts';
-import { Tools } from './Tools.ts';
-import * as recordUtils from './utils/RecordUtils.ts';
-import type { ConfigSnapshot, CreateAppOptions, FeishuApi, ModuleManifest, WebApiApi } from './types/Types.ts';
+import * as busService from '../Bus.ts';
+import * as tracing from '../trace/Tracer.ts';
+import * as http from './A2_Http.ts';
+import * as feishu from './A3_Feishu.ts';
+import { Resources } from '../Resources.ts';
+import { Sessions } from '../Sessions.ts';
+import { Tools } from '../Tools.ts';
+import * as recordUtils from '../utils/RecordUtils.ts';
+import type { ConfigSnapshot, CreateAppOptions, FeishuApi, ModuleManifest, WebApiApi } from '../types/Types.ts';
 
 
 // ======================================= 应用清单与启动参数 =======================================

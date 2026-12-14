@@ -1,11 +1,11 @@
 /** Web A1 · 桌面和手机都在这里校验登录、加载首屏、启动探活并在退出后停掉轮询。 */
 import { useEffect } from 'react';
-import { onUnauthorized } from './core/ApiClient.ts';
-import { useBotStore } from './stores/BotStore.ts';
-import { useChatStore } from './Flow_B1_Chat.ts';
-import { useChecklistStore } from './stores/ChecklistStore.ts';
-import { useUiStore } from './stores/UiStore.ts';
-import { useWorkspaceStore } from './stores/WorkspaceStore.ts';
+import { onUnauthorized } from '../core/ApiClient.ts';
+import { useBotStore } from '../stores/BotStore.ts';
+import { useChatStore } from './B1_Chat.ts';
+import { useChecklistStore } from '../stores/ChecklistStore.ts';
+import { useUiStore } from '../stores/UiStore.ts';
+import { useWorkspaceStore } from '../stores/WorkspaceStore.ts';
 
 
 // ======================================= 启动与退出 =======================================

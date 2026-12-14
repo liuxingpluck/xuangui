@@ -6,6 +6,7 @@
  * 3. 核心导出：`workspacesTable`、`Workspaces`（暴露 5 个白名单方法与 2 个 AI 工具）；
  * 4. 上下游协作：依赖 `resources`、`sessions`、`store`、`sessionStore`、`tools`，服务于工作区 Web 面板与 AI 会话。
  */
+import { startOrForkSession } from '../../flow/C2_Workspace.ts';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as cordis from 'cordis';
@@ -13,7 +14,6 @@ import * as drizzle from 'drizzle-orm';
 import type { BunSQLiteDatabase } from 'drizzle-orm/bun-sqlite';
 import * as sqliteCore from 'drizzle-orm/sqlite-core';
 import type * as busService from '../../Bus.ts';
-import * as tracer from '../../trace/Tracer.ts';
 import type {
   ConfigSnapshot,
   CreateWorkspaceInput,
@@ -32,11 +32,9 @@ import type {
 } from '../../types/Types.ts';
 import * as pathGuard from '../../utils/PathGuard.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
-import * as modelCapabilities from '../../utils/ModelCapabilities.ts';
 
-//==========================================================
-// 一、工作区常量与 workspaces Drizzle Schema
-//==========================================================
+
+// ======================================= 一、工作区常量与 workspaces Drizzle Schema =======================================
 
 /** 系统默认工作区短标识。 */
 const DEFAULT_WORKSPACE_ID = 'default';
@@ -74,9 +72,8 @@ const WORKSPACES_INDEXES_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_workspaces_updated ON workspaces (updated_at DESC, id ASC);',
 ] as const;
 
-//==========================================================
-// 二、标识校验、配置工作区解析与脱敏错误映射
-//==========================================================
+
+// ======================================= 二、标识校验、配置工作区解析与脱敏错误映射 =======================================
 
 /** 构造携带明确 HTTP 状态码与安全中文消息的工作区业务错误对象（绝不含宿主机路径）。 */
 function createWorkspaceError(statusCode: number, message: string): Error & { statusCode: number } {
@@ -224,9 +221,8 @@ function mapFsError(fsErr: unknown, relBase: string): Error & { statusCode: numb
   return createWorkspaceError(500, `读取工作区目录失败：${relBase}`);
 }
 
-//==========================================================
-// 三、多工作区服务类（Cordis Service: workspaces）
-//==========================================================
+
+// ======================================= 三、多工作区服务类（Cordis Service: workspaces） =======================================
 
 /** Cordis 多工作区服务：管理受控工作区、安全文件清单、多级树形分叉会话与 AI 工作区工具。 */
 export class Workspaces extends cordis.Service {
@@ -467,75 +463,13 @@ export class Workspaces extends cordis.Service {
     const safeWsId = assertSafeWorkspaceId(input.workspaceId);
     const workspace = this.getWorkspaceRecord(safeWsId);
     if (workspace === undefined) throw createWorkspaceError(404, `工作区不存在：${safeWsId}`);
-    if (typeof input.text !== 'string' || input.text.trim().length === 0) {
-      throw createWorkspaceError(400, '消息正文不能为空');
-    }
-    const cleanText = input.text.trim();
-    let sessionKind = 'front';
-    if (typeof input.kind === 'string' && input.kind.trim().length > 0) {
-      const trimmedKind = input.kind.trim();
-      if (!VALID_SESSION_KINDS.has(trimmedKind)) {
-        throw createWorkspaceError(400, `无效的会话类型：${trimmedKind}（仅支持 front 或 work）`);
-      }
-      sessionKind = trimmedKind;
-    }
-
-    let cleanForkId = '';
-    if (typeof input.forkFromSessionId === 'string') cleanForkId = input.forkFromSessionId.trim();
-    if (cleanForkId.length > 0) await this.assertForkParentInWorkspace(safeWsId, cleanForkId);
-
-
-    // 2. 按优先级解析目标机器人、生效模型与默认次高思考强度
-    const bot = this.bus.CallFn({
-      from: 'workspaces', plugin: 'resources', fn: 'resolveBotAndModel',
-      args: [{ botId: input.botId, fallbackBotId: workspace.defaultBotId, model: input.model, strictBot: true }],
-      reason: '统一按优先级解析工作区会话的目标机器人与生效模型',
-    });
-    let cleanSender = 'user';
-    if (typeof input.sender === 'string' && input.sender.trim().length > 0) cleanSender = input.sender.trim();
-    const thinkingEffort = modelCapabilities.解析思考档位({
-      bus: this.bus, from: 'workspaces', model: bot.model, requested: input.thinkingEffort,
-    });
-
-    // 3. 创建 20 位并发会话、写入首条用户消息并触发异步运行
-    const meta: Record<string, unknown> = {
-      botId: bot.botId, botName: bot.botName, workspace: safeWsId, workspaceId: safeWsId,
-      channel: 'workspace', sender: cleanSender, originBotId: bot.botId, currentBotId: bot.botId,
-      handledBotIds: [bot.botId], thinkingEffort,
-    };
-    if (cleanForkId.length > 0) meta.forkFromSessionId = cleanForkId;
-
-    const entryTrace = tracer.NormalizeEntryTrace({
-      raw: input.entryTrace, fallbackChannel: 'workspace',
-    });
-    const createdAt = Date.now();
-    const session = this.bus.CallFn({
-      from: 'workspaces', plugin: 'sessions', fn: 'create',
-      args: [{
-        kind: sessionKind, model: bot.model, thinkingEffort,
-        originBotId: bot.botId, currentBotId: bot.botId, handledBotIds: [bot.botId], meta, entryTrace,
-      }],
-      reason: '在工作区创建 20 位并发会话并记录归属与分叉血缘',
-    });
-    session.appendMessage({ content: cleanText, createdAt });
-    void session.run().catch((err: unknown) => {
-      const errText = recordUtils.getErrorMessage(err);
-      console.error(`[workspaces] 异步运行会话 ${session.row.id} 失败：${errText}`);
-      if (session.row.state === 'running') {
-        try {
-          session.stop(`执行异常中止：${errText}`);
-        } catch {
-          // 忽略异常收敛时的二次停机错误。
-        }
-      }
-    });
-
-    return {
-      workspaceId: safeWsId, sessionId: session.row.id, kind: session.row.kind,
-      botId: bot.botId, botName: bot.botName, model: session.row.model, thinkingEffort,
-      forkFromSessionId: cleanForkId.length > 0 ? cleanForkId : undefined,
-      state: session.row.state, createdAt,
-    };
+    const text = recordUtils.readNonEmptyText({ value: input.text });
+    if (!text) throw createWorkspaceError(400, '消息正文不能为空');
+    const kind = recordUtils.readNonEmptyText({ value: input.kind, fallback: 'front' });
+    if (!VALID_SESSION_KINDS.has(kind)) throw createWorkspaceError(400, `无效的会话类型：${kind}（仅支持 front 或 work）`);
+    const forkFromSessionId = recordUtils.readNonEmptyText({ value: input.forkFromSessionId });
+    if (forkFromSessionId) await this.assertForkParentInWorkspace(safeWsId, forkFromSessionId);
+    return startOrForkSession({ bus: this.bus, workspace, input: { ...input, text, kind, forkFromSessionId } });
   }
 
   /** 组装指定工作区内全部会话的树形分层地图节点与血缘连线。 */

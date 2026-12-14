@@ -9,15 +9,14 @@ import * as antd from 'antd';
 import * as react from 'react';
 import * as apiClient from '../../core/ApiClient.ts';
 import * as chatTurnCards from '../../shared/ChatTurnCards.tsx';
-import type * as chatStoreMod from '../../Flow_B1_Chat.ts';
+import type * as chatStoreMod from '../../flow.ts';
 import type * as types from '../../types/Types.ts';
 import * as commonUtils from '../../utils/CommonUtils.ts';
 import * as domainUtils from '../../utils/DomainUtils.ts';
 import * as quoteHelper from './ReplyQuoteHelper.tsx';
 
-//==========================================================
-// 1. 常量与消息组件属性契约
-//==========================================================
+
+// ======================================= 1. 常量与消息组件属性契约 =======================================
 
 /** 存在运行中会话或待审核卡片时的快速轮询间隔（2 秒）。 */
 const ACTIVE_APPROVAL_POLL_MS = 2_000;
@@ -61,9 +60,7 @@ export interface MessageBubbleProps {
 }
 
 
-//==========================================================
-// 2. 工具执行模式开关与待审核 CLI 命令卡片栏
-//==========================================================
+// ======================================= 2. 工具执行模式开关与待审核 CLI 命令卡片栏 =======================================
 
 /** 渲染顶栏/输入框的「审核确认 / 自动模式」切换胶囊按钮。 */
 export function ExecutionModeToggle(props: {
@@ -174,9 +171,8 @@ export function PendingApprovalCardsBar(props: {
       })}</section>);
 }
 
-//==========================================================
-// 3. 单条虚拟流消息气泡组件（含 @ 提及与轨迹按钮）
-//==========================================================
+
+// ======================================= 3. 单条虚拟流消息气泡组件（含 @ 提及与轨迹按钮） =======================================
 
 /** 提取用户消息开头的连续 `@成员` 标签。 */
 function splitLeadingMentions(text: string): { readonly mentions: readonly string[]; readonly restText: string } {

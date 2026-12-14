@@ -22,9 +22,8 @@ import type { EventDispatchMode, ModuleManifest, SessionMessage } from '../../sr
 import * as checkSuiteRegistry from './CheckSuiteRegistry.ts';
 import * as h from './ProbeHarness.ts';
 
-//==========================================================
-//  1. 静态门禁常量与源码扫描辅助
-//==========================================================
+
+// ======================================= 1. 静态门禁常量与源码扫描辅助 =======================================
 
 /** 合法的事件投递语义集合。 */
 const VALID_DISPATCH_MODES = new Set<EventDispatchMode>(['serial', 'first', 'emit']);
@@ -65,6 +64,24 @@ function collectSourceFiles(dirPath: string): string[] {
   }
   return collected.sort();
 }
+
+
+/** 检查主要分区标题（建议英文 checkSectionHeaders）。文件开头和刚进入代码块时允许直接写标题。 */
+function 检查分区注释(errors: string[]): void {
+  const cwd = path.dirname(APP_DIR);
+  const exclude = ['**/node_modules/**', '**/dist/**', '**/cache/**'];
+  for (const file of fs.globSync('{src,web,scripts}/**/*.{ts,tsx,js}', { cwd, exclude })) {
+    const lines = fs.readFileSync(path.join(cwd, file), 'utf8').split(/\r?\n/u);
+    lines.forEach((line, i) => {
+      if (!/^\s*\/\/\s*={10,}/u.test(line)) return;
+      const title = /^\s*\/\/ (={20,}) .*\p{Script=Han}.* \1\s*$/u.test(line);
+      const first = i < 2 || lines[i - 1].trim().endsWith('{');
+      if (title && (first || (!lines[i - 1].trim() && !lines[i - 2].trim()))) return;
+      errors.push('[分区注释] ' + file + ':' + String(i + 1) + ' 请用单行长等号夹中文标题，独立段前留两个空行');
+    });
+  }
+}
+
 
 /** 剥离单行与块级注释但保留换行符（保证静态扫描报错行号精确对齐）。 */
 function stripCommentsKeepLines(source: string): string {
@@ -154,10 +171,16 @@ function runStaticScans(
     if (RAW_CTX_EXEMPT_FILES.has(relPath)) continue;
 
     const cleanText = stripCommentsKeepLines(rawText);
+    // 普通插件不得直接创建或唤醒会话。SQL 的 .run() 不属于会话运行。
+    if (!relPath.startsWith('flow/')) {
+      const entry = /plugin:\s*['"](?:sessions['"],\s*fn:\s*['"]create|bots['"],\s*fn:\s*['"]receiveMessage)['"]/u;
+      const run = /\b(?:session|target|mem|memSession|activeSessionRef)\s*\.\s*(?:run|appendMessage)\s*\(/u;
+      if (entry.test(cleanText) || run.test(cleanText)) errors.push('[会话入口越界] ' + relPath + ' 请交给 flow/ 处理');
+    }
     // 限制关键关口的发起位置，禁止插件通过声明同名事件取得循环推进权。
     const drivesTurn = /\.Emit\(\s*\{[^}]*?event:\s*['"]session\/(before-model|call-model|after-model|after-tool)['"]/u;
-    if (relPath !== 'Flow_B3_Turn.ts' && drivesTurn.test(cleanText)) {
-      errors.push('[会话推进越界] ' + relPath + ' 只能反馈给 Flow_B3_Turn');
+    if (relPath !== 'flow/B3_Turn.ts' && drivesTurn.test(cleanText)) {
+      errors.push('[会话推进越界] ' + relPath + ' 只能反馈给 flow/B3_Turn');
     }
     if (/\b(?:from\s+|import\s*\(\s*)['"](?:[^'"]*\/)?(?:srcChecks|checks)\//u.test(cleanText)) {
       errors.push(`[目录隔离违例] 运行期源码 ${relPath} 禁止导入离线探针目录 scripts/checks/`);
@@ -175,9 +198,8 @@ function runStaticScans(
   }
 }
 
-//==========================================================
-//  2. 运行时契约验证与主入口调度
-//==========================================================
+
+// ======================================= 2. 运行时契约验证与主入口调度 =======================================
 
 /** 断言给定同步动作抛出含期望文本的错误，未抛出或消息不符时记录违例。 */
 function assertThrowsExpected(
@@ -323,6 +345,7 @@ export async function runChecks(): Promise<number> {
 
 
   // 2. 执行静态边界扫描与全量运行时回归探针
+  检查分区注释(errors);
   runStaticScans(sourceFiles, serviceExports, catalog.fileEmits, errors);
   await checkRuntimeContracts(errors);
 

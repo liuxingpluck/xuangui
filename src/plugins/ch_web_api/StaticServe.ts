@@ -13,9 +13,8 @@ import * as url from 'node:url';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import * as pathGuard from '../../utils/PathGuard.ts';
 
-//==========================================================
-//  1. 静态 MIME 映射与构建产物目录探测
-//==========================================================
+
+// ======================================= 1. 静态 MIME 映射与构建产物目录探测 =======================================
 
 /** 常见前端静态资源扩展名到 `Content-Type` 映射表。 */
 const STATIC_MIME_MAP: Readonly<Record<string, string>> = {
@@ -62,9 +61,8 @@ export function findStaticDirByName(dirName: string): string | undefined {
   return undefined;
 }
 
-//==========================================================
-//  2. 安全静态文件发送与 Fastify 路由挂载
-//==========================================================
+
+// ======================================= 2. 安全静态文件发送与 Fastify 路由挂载 =======================================
 
 /** 校验相对静态路径是否命中目录穿越、空字节、反斜杠或绝对路径特征（含 URI 解码后二次核验）。 */
 function isForbiddenRelativePath(rawRelativePath: string): boolean {

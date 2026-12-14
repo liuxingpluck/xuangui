@@ -26,9 +26,8 @@ import type {
 import * as pathGuard from '../../utils/PathGuard.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 
-//==========================================================
-// 一、落盘阈值常量与审计数据结构
-//==========================================================
+
+// ======================================= 一、落盘阈值常量与审计数据结构 =======================================
 
 /** 主文档单条工具返回预览最大字符数（超出后截取前 3000 字并链接外部 `.txt` 文件）。 */
 export const MAX_TOOL_RESULT_PREVIEW_CHARS = 3000;
@@ -77,9 +76,8 @@ interface SessionDocTrackState {
   readonly writtenToolFiles: Map<string, string>;       /** 已写盘超长工具输出相对路径映射 */
 }
 
-//==========================================================
-// 二、日期目录推导、Markdown 审计渲染与磁盘扫描辅助
-//==========================================================
+
+// ======================================= 二、日期目录推导、Markdown 审计渲染与磁盘扫描辅助 =======================================
 
 /** 归一化推导会话归属自然日目录名（YYYY-MM-DD）：优先取 20 位 ID 前 8 位保证跨午夜一致。 */
 export function resolveSessionDayText(input: {
@@ -376,9 +374,8 @@ function scanExistingToolFiles(promptsDir: string, sessionId: string): Map<strin
   return result;
 }
 
-//==========================================================
-// 三、可读审计文档串行托管器（SessionReadableDocManager）
-//==========================================================
+
+// ===================================== 三、可读审计文档串行托管器（SessionReadableDocManager） =====================================
 
 /** 会话人类可读审计 Markdown 文档托管器（在 `Bots` 插件内实例化并随卸载优雅刷盘）。 */
 export class SessionReadableDocManager {
@@ -406,9 +403,9 @@ export class SessionReadableDocManager {
     });
     const lines = [
       '# 玄圭 AI · 启动全景', '',
-      '启动　src/Flow_A1_Main.ts → A2 HTTP / A3 飞书（按配置）',
+      '启动　src/flow/A1_Main.ts → A2 HTTP / A3 飞书（按配置）',
       '新消息　B1 合并与分流 → B2 运行会话 → B3 推理和工具',
-      '会话推进入口　src/Flow_B3_Turn.ts → runTurn',
+      '会话推进入口　src/flow/B3_Turn.ts → runTurn',
       '可选分支　B4 长上下文压缩（如有需要） · C1 工作子会话 → B2',
       '日志归属　A1 创建 Trace，B2 绑定会话编号。执行顺序由 Flow 决定。',
       '', '## 会话关口与响应者', '',

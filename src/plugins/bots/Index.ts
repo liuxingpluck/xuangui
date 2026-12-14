@@ -6,6 +6,7 @@
  * 3. 统一渠道收件：暴露 `receiveMessage`（1 秒连发合帧 + 20 位并发会话或外置中继分流）、`getPromptFiles`、`getReadableSessionDoc`；
  * 4. 上下游协作：依赖 `resources` / `sessions` / `tools`，内部委托 `ChannelInbox.ts`、`HarnessPrompt.ts` 与 `SessionReadableDoc.ts`。
  */
+import { queryRunningSessions, runStopSession, runAppendToSession } from '../../flow/C1_WorkSession.ts';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as cordis from 'cordis';
@@ -16,9 +17,7 @@ import type {
   MergeOutcome,
   ModuleManifest,
   ReceiveMessageInput,
-  SessionInstance,
   SessionReadableDocResult,
-  ToolRunInput,
   ToolSpec,
 } from '../../types/Types.ts';
 import * as boardRoomUtils from '../../utils/BoardAndRoomUtils.ts';
@@ -26,14 +25,13 @@ import * as docTextUtils from '../../utils/DocTextUtils.ts';
 import * as pathGuard from '../../utils/PathGuard.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as vgrMemorySync from '../../utils/VgrMemorySync.ts';
-import * as messageFlow from '../../Flow_B1_Message.ts';
+import * as messageFlow from '../../flow/B1_Message.ts';
 import * as channelInbox from './ChannelInbox.ts';
 import * as harnessPrompt from './HarnessPrompt.ts';
 import * as sessionReadableDoc from './SessionReadableDoc.ts';
 
-//==========================================================
-// 一、会话工具范围常量与并发会话操控工具构造
-//==========================================================
+
+// ======================================= 一、会话工具范围常量与并发会话操控工具构造 =======================================
 
 /** 两个会话操控工具开放的会话类型。 */
 const TOOL_SESSION_KINDS: readonly string[] = ['front', 'work'];
@@ -41,92 +39,10 @@ const TOOL_SESSION_KINDS: readonly string[] = ['front', 'work'];
 /** 仅前台会话可见的追加消息工具会话类型集合。 */
 const FRONT_ONLY_SESSION_KINDS: readonly string[] = ['front'];
 
-/** 未指定停止原因时写入目标会话的默认原因。 */
-const DEFAULT_STOP_REASON = '已被同机器人的新会话停止';
-
-/** 查询同机器人同工作区下除当前会话外仍在运行的会话。 */
-function queryRunningSessions(bus: Bus, session: SessionInstance): SessionInstance[] {
-  const botId = harnessPrompt.读取机器人编号({ session });
-  const currentWsId = session.getWorkspaceId();
-  const running = bus.CallFn({
-    from: 'bots', plugin: 'sessions', fn: 'listRunning',
-    args: [{ botId, excludeId: session.row.id, workspaceId: currentWsId }], reason: '查询同机器人且同工作区下除当前会话外仍在运行的会话',
-  });
-  return running.filter((item) => item.getWorkspaceId() === currentWsId);
-}
 
 /** 构造 listRunningSessions / stopSession / append_to_session 三个会话操控工具。 */
 function buildSessionTools(bus: Bus): ToolSpec[] {
-  // 1. 定义 stopSession 与 append_to_session 两个会话操控执行闭包（含同机同工作区与非归档校验）
-  const runStopSession = (input: ToolRunInput): string => {
-    const current = input.session;
-    if (boardRoomUtils.isExternalCustomerSession(current) || current.读取扩展数据('isOwner') === false) {
-      throw new Error('权限拦截：外部或非主人会话禁止调用 stopSession');
-    }
-    const args = input.args;
-    const targetId = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
-    if (targetId.length === 0) throw new Error('sessionId 不能为空');
-    if (targetId === current.row.id) throw new Error('不能停止当前会话自身');
-    if (boardRoomUtils.isExternalTurnRunning(targetId)) throw new Error('禁止停止正在运行中的外部客户会话');
-    const parentId = recordUtils.readNonEmptyText({ value: current.读取扩展数据('forkFromSessionId') });
-    if (parentId.length > 0 && targetId === parentId) throw new Error('不能停止派生当前会话的父会话');
-    const target = queryRunningSessions(bus, current).find((item) => item.row.id === targetId);
-    if (target === undefined) return `未停止：同机器人下没有运行中的会话 ${targetId}（可能已结束或不存在）`;
-    if (boardRoomUtils.isExternalCustomerSession(target)) throw new Error('禁止停止外部客户沙箱会话');
-    if (current.row.kind === 'work' && target.row.kind === 'front') throw new Error('工作子会话不能停止前台会话');
-    let reason = DEFAULT_STOP_REASON;
-    if (typeof args.reason === 'string' && args.reason.trim().length > 0) reason = args.reason.trim();
-    target.stop(reason);
-    return `已停止：会话 ${targetId}`;
-  };
 
-  const runAppendToSession = (input: ToolRunInput): string => {
-    const current = input.session;
-    if (boardRoomUtils.isExternalCustomerSession(current) || current.读取扩展数据('isOwner') === false) {
-      throw new Error('权限拦截：外部或非主人会话禁止调用 append_to_session');
-    }
-    if (current.row.kind !== 'front') throw new Error('仅前台会话可调用 append_to_session');
-    const args = input.args;
-    const targetId = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
-    if (targetId.length === 0) throw new Error('sessionId 不能为空');
-    if (targetId === current.row.id) throw new Error('不能向当前会话自身追加消息');
-    if (boardRoomUtils.isExternalTurnRunning(targetId)) {
-      throw new Error(`目标外部客户会话 ${targetId} 正在自动回复中，禁止并发插队追加消息`);
-    }
-    const rawContent = args.content;
-    if (typeof rawContent !== 'string' || rawContent.trim().length === 0) throw new Error('content 不能为空');
-    const target = bus.CallFn({
-      from: 'bots', plugin: 'sessions', fn: 'get', args: [targetId], reason: '查找同机器人同工作区目标会话以追加消息',
-    });
-    if (target === undefined) throw new Error(`未找到目标会话：${targetId}`);
-    if (boardRoomUtils.isExternalCustomerSession(target)) {
-      throw new Error(`权限拦截：禁止跨工具向外部客户沙箱会话 ${targetId} 追加内部消息`);
-    }
-    if (harnessPrompt.读取机器人编号({ session: target }) !== harnessPrompt.读取机器人编号({ session: current })) {
-      throw new Error(`禁止跨机器人向会话 ${targetId} 追加消息`);
-    }
-    if (current.getWorkspaceId() !== target.getWorkspaceId()) {
-      throw new Error(`工作区越权：禁止跨工作区向会话 ${targetId} 追加消息`);
-    }
-    if (target.row.state === 'archived') throw new Error(`目标会话 ${targetId} 已归档，禁止追加消息`);
-    const wasRunning = target.row.state === 'running';
-    target.appendMessage({ content: rawContent });
-    const queuedCount = target.appendMessages.length;
-    let resumed = false;
-    if (!wasRunning) {
-      resumed = true;
-      void target.run().catch((err: unknown) => {
-        console.error(`[bots] append_to_session 异步唤醒会话 ${targetId} 失败：${String(err)}`);
-      });
-    }
-    return JSON.stringify({
-      ok: true, accepted: true, delivered: false, sessionId: targetId,
-      state: target.row.state, queuedCount, resumed,
-    });
-  };
-
-
-  // 2. 组装 listRunningSessions / stopSession / append_to_session 工具声明清单并返回
   return [
     {
       name: 'listRunningSessions',
@@ -159,7 +75,7 @@ function buildSessionTools(bus: Bus): ToolSpec[] {
       },
       requiredParams: ['sessionId'],
       sessionKinds: TOOL_SESSION_KINDS,
-      run: runStopSession,
+      run: (input) => runStopSession({ bus, input }),
     },
     {
       name: 'append_to_session',
@@ -176,14 +92,13 @@ function buildSessionTools(bus: Bus): ToolSpec[] {
       },
       requiredParams: ['sessionId', 'content'],
       sessionKinds: FRONT_ONLY_SESSION_KINDS,
-      run: runAppendToSession,
+      run: (input) => runAppendToSession({ bus, input }),
     },
   ];
 }
 
-//==========================================================
-// 二、机器人插件主服务类（Cordis Service: bots）
-//==========================================================
+
+// ======================================= 二、机器人插件主服务类（Cordis Service: bots） =======================================
 
 /** Cordis 机器人服务：提供统一渠道收件、分段系统提示词注入与异步目的标题提炼。 */
 export class Bots extends cordis.Service {
@@ -214,7 +129,7 @@ export class Bots extends cordis.Service {
   };
 
   private readonly bus: Bus;                                                     /** 强类型总线门面实例 */
-  private readonly batches = new Map<string, messageFlow.MergeBatchSlot>();    /** 待合并的收件 */
+  private readonly batches = new Map<string, messageFlow.MergeBatchSlot>();      /** 待合并的收件 */
   private readonly titleAbortController = new AbortController();                 /** 停机中止标题请求控制器 */
   private disposed = false;                                                      /** 插件是否已停机卸载 */
   private readonly promptsDir: string;                                           /** 独立系统提示词目录 */
@@ -353,17 +268,13 @@ export class Bots extends cordis.Service {
         from: 'bots', plugin: 'resources', fn: 'getRuntimeDir', args: ['memory'], reason: '定位按机器人隔离的 memory 目录',
       });
       const idxPath = path.resolve(memRoot, memScope, 'INDEX.md');
-      if (pathGuard.严格位于目录内({ rootPath: memRoot, targetPath: idxPath, allowRoot: false })) {
-        const stat = pathGuard.安全读取链接状态({ targetPath: idxPath });
-        if (stat !== undefined && !stat.isSymbolicLink() && stat.isFile()) {
-          const rawMem = fs.readFileSync(idxPath, 'utf8').trim();
-          if (rawMem.length > 0) {
-            const clipped = rawMem.length > 4000
-              ? `${rawMem.slice(0, 4000)}\n…（完整记忆请用 memory_read 查看）`
-              : rawMem;
-            blocks.push(`## 当前对象长期记忆索引（memory/${memScope}/INDEX.md）\n\n${clipped}`);
-          }
-        }
+      const inside = pathGuard.严格位于目录内({ rootPath: memRoot, targetPath: idxPath, allowRoot: false });
+      const stat = inside ? pathGuard.安全读取链接状态({ targetPath: idxPath }) : undefined;
+      if (stat?.isFile() && !stat.isSymbolicLink()) {
+        const rawMem = fs.readFileSync(idxPath, 'utf8').trim();
+        const suffix = rawMem.length > 4000 ? '\n…（完整记忆请用 memory_read 查看）' : '';
+        const clipped = rawMem.slice(0, 4000) + suffix;
+        if (rawMem) blocks.push(`## 当前对象长期记忆索引（memory/${memScope}/INDEX.md）\n\n${clipped}`);
       }
 
       const l1Block = vgrMemorySync.buildL1MemoryDirectory({

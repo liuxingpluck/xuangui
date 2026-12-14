@@ -20,9 +20,8 @@ import {
 import { ChecklistBlockList } from './ChecklistBlockList.tsx';
 import { ChecklistParentBreadcrumb, ChecklistSubtaskSection } from './ChecklistSubtaskSection.tsx';
 
-//==========================================================
-// 1. 常量与属性契约
-//==========================================================
+
+// ======================================= 1. 常量与属性契约 =======================================
 
 /** 任务正文停手防抖自动保存延迟（1.2 秒）。 */
 const CONTENT_AUTOSAVE_DEBOUNCE_MS = 1_200;
@@ -33,9 +32,7 @@ export interface ChecklistDetailPaneProps {
 }
 
 
-//==========================================================
-// 2. 右侧任务详情极简编辑主面板
-//==========================================================
+// ======================================= 2. 右侧任务详情极简编辑主面板 =======================================
 
 /** 渲染工作清单右侧任务详情编辑面板。 */
 export function ChecklistDetailPane(props: ChecklistDetailPaneProps): JSX.Element {

@@ -8,9 +8,8 @@ import * as react from 'react';
 import * as zustand from 'zustand';
 import * as storageUtils from '../utils/CommonUtils.ts';
 
-//==========================================================
-// 语种常量、下拉选项与四语种词典真源
-//==========================================================
+
+// ======================================= 语种常量、下拉选项与四语种词典真源 =======================================
 
 /** 前端支持的应用区域语言联合类型。 */
 export type AppLocale = 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP';
@@ -410,9 +409,8 @@ export const I18N_DICT = {
   'settings.dev.saveConfig': ['保存配置', '儲存設定', 'Save Config', '設定を保存'],
 } as const satisfies Record<string, readonly [string, string, string, string]>;
 
-//==========================================================
-// 翻译键类型、设置分类映射与 Zustand Store
-//==========================================================
+
+// ======================================= 翻译键类型、设置分类映射与 Zustand Store =======================================
 
 /** 全部受控的国际化翻译键名联合类型。 */
 export type I18nKey = keyof typeof I18N_DICT;

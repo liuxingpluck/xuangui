@@ -13,9 +13,8 @@ import type { BotConfig, ConfigSnapshot, SessionInstance } from '../types/Types.
 import * as pathGuard from './PathGuard.ts';
 import * as recordUtils from './RecordUtils.ts';
 
-//==========================================================
-//  0. 模块常量、数据结构接口与内存订阅池
-//==========================================================
+
+// ======================================= 0. 模块常量、数据结构接口与内存订阅池 =======================================
 
 /** 目录段安全白名单：只允许 Unicode 字母、数字、下划线与连字符，长度 1~64。 */
 export const SAFE_CHANNEL_SEGMENT_RE = /^[\p{L}\p{N}_-]{1,64}$/u;
@@ -125,9 +124,8 @@ const chatTypingListeners = new Set<(payload: {
 /** 按会话 ID 索引的当前正在处理成员字典。 */
 const activeTypersByBotId = new Map<string, Map<string, ActiveTyperEntry>>();
 
-//==========================================================
-//  1. 共享 web_preferences 读写与通道目录/飞书归属解析
-//==========================================================
+
+// ======================================= 1. 共享 web_preferences 读写与通道目录/飞书归属解析 =======================================
 
 /** 通过 Bus 检测 store 在线并读取 web_preferences 中指定键的 value_json 文本。 */
 function readWebPrefJson(bus: Bus, from: string, prefKey: string, reason: string): string | undefined {
@@ -362,9 +360,8 @@ export function resolveChannelDirName(input: {
   return `ch_bot_${safeBot}`;
 }
 
-//==========================================================
-//  2. 聚焦画布（Focus Board）读写、5 卡限流与物理镜像
-//==========================================================
+
+// ======================================= 2. 聚焦画布（Focus Board）读写、5 卡限流与物理镜像 =======================================
 
 /** 订阅聚焦画布变更事件（返回取消订阅函数）。 */
 export function subscribeFocusChanges(
@@ -671,9 +668,8 @@ export function applyNextTurnFocus(input: {
   return nextState;
 }
 
-//==========================================================
-//  3. 多 AI 群聊（Group Rooms）、实时状态事件与代理 Webhook 推送
-//==========================================================
+
+// =================================== 3. 多 AI 群聊（Group Rooms）、实时状态事件与代理 Webhook 推送 ===================================
 
 /** 清理指定会话中已超时的正在处理成员并返回当前有效清单。 */
 export function readActiveTypers(input: {

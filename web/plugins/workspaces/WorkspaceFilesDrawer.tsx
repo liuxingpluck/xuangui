@@ -12,9 +12,8 @@ import { useMemo, type JSX } from 'react';
 import { useWorkspaceStore } from '../../stores/WorkspaceStore.ts';
 import { formatFileSize } from '../../utils/CommonUtils.ts';
 
-//==========================================================
-// 1. 工作区安全相对文件浏览器抽屉组件
-//==========================================================
+
+// ======================================= 1. 工作区安全相对文件浏览器抽屉组件 =======================================
 
 /** 渲染右侧「工作区文件」安全相对目录浏览抽屉。 */
 export function WorkspaceFilesDrawer(props?: { readonly fullWidth?: boolean }): JSX.Element {

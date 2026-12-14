@@ -13,9 +13,8 @@ import * as commonUtils from '../../utils/CommonUtils.ts';
 import * as domainUtils from '../../utils/DomainUtils.ts';
 import * as thinkingEffortSelect from '../ThinkingEffortSelect.tsx';
 
-//==========================================================
-// 状态标签查表与组件属性契约
-//==========================================================
+
+// ======================================= 状态标签查表与组件属性契约 =======================================
 
 /** 状态对应的 Ant Design Tag 颜色与中文标签查表。 */
 export const INSPECTOR_STATUS_MAP: Readonly<Record<types.SessionState, {
@@ -57,9 +56,8 @@ export interface SessionMetaHeaderProps {
   }) => Promise<void>;                             /** 可选行内标题重命名保存回调 */
 }
 
-//==========================================================
-// 多 Bot 协作归属与会话元信息头部组件
-//==========================================================
+
+// ======================================= 多 Bot 协作归属与会话元信息头部组件 =======================================
 
 /**
  * 渲染选中会话的多 Bot 归属与协作轨迹（单 Bot 时简洁，多 Bot 时展示来源、当前与历史链条）。

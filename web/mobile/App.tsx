@@ -9,11 +9,11 @@ import { App as AntdApp, ConfigProvider, Popconfirm, Spin, theme as antdTheme } 
 import zhCN from 'antd/locale/zh_CN';
 import { lazy, Suspense, useState, type JSX } from 'react';
 import { getSavedAuthToken } from '../core/ApiClient.ts';
-import { useAppStartup, loadInitialAppData, loadCatalog } from '../Flow_A1_Main.ts';
+import { useAppStartup, loadInitialAppData, loadCatalog } from '../flow.ts';
 import { logLine } from '../core/Logger.ts';
 import { PcAuthGate } from '../shared/PcAuthGate.tsx';
 import { useBotStore } from '../stores/BotStore.ts';
-import { useChatStore } from '../Flow_B1_Chat.ts';
+import { useChatStore } from '../flow.ts';
 import { useChecklistStore } from '../stores/ChecklistStore.ts';
 import { useSessionLogStore } from '../stores/SessionLogStore.ts';
 import { ANTD_TOKENS_BY_THEME, useUiStore } from '../stores/UiStore.ts';

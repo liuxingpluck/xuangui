@@ -10,9 +10,9 @@ use std::{env, fs, path::Path};
 //==========================================================
 
 /// 仓根 `version.json` 缺失或 `shellVersion` 非法时的默认兜底版本号。
-const DEFAULT_SHELL_VERSION: &str = "1.003";
+const DEFAULT_SHELL_VERSION: &str = "1.004";
 /// 无法读取 `version.json` 时写入 `OUT_DIR/version_snapshot.json` 的兜底 JSON 文本。
-const FALLBACK_VERSION_JSON: &str = "{\n  \"appVersion\": \"1.003\",\n  \"shellVersion\": \"1.003\"\n}\n";
+const FALLBACK_VERSION_JSON: &str = "{\n  \"appVersion\": \"1.004\",\n  \"shellVersion\": \"1.004\"\n}\n";
 
 /// 跳过字节切片中从索引 `i` 开始的连续 ASCII 空白字符，返回首个非空白字节下标。
 fn skip_ws(b: &[u8], mut i: usize) -> usize {

@@ -13,9 +13,8 @@ import * as zustand from 'zustand';
 import * as apiClient from '../core/ApiClient.ts';
 import * as commonUtils from '../utils/CommonUtils.ts';
 
-//==========================================================
-// 弹窗模式契约与 Zustand 5 全局 Store
-//==========================================================
+
+// ======================================= 弹窗模式契约与 Zustand 5 全局 Store =======================================
 
 /** 弹窗内容模式枚举（会话产物文件 / 静态 Markdown 正文 / 外部链接详情）。 */
 export type InAppModalMode = 'artifact' | 'markdown' | 'external-link';
@@ -127,9 +126,8 @@ export const useInAppModalStore = zustand.create<InAppModalStoreState>((set, get
   },
 }));
 
-//==========================================================
-// 全站统一应用内内容弹窗组件（InAppContentModal）
-//==========================================================
+
+// ======================================= 全站统一应用内内容弹窗组件（InAppContentModal） =======================================
 
 /** 应用内内容弹窗组件属性契约。 */
 export interface InAppContentModalProps {

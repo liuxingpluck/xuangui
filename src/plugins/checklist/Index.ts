@@ -30,9 +30,8 @@ import type {
 } from '../../types/Types.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 
-//==========================================================
-// 一、模块常量与 Drizzle 双表 Schema 定义
-//==========================================================
+
+// ======================================= 一、模块常量与 Drizzle 双表 Schema 定义 =======================================
 
 /** 工作清单 AI 工具允许调用的会话类型列表。 */
 const CHECKLIST_TOOL_SESSION_KINDS = ['front', 'work'] as const;
@@ -79,9 +78,8 @@ const BLOCKS_INDEXES = [
   'CREATE INDEX IF NOT EXISTS idx_checklist_blocks_item_created ON checklist_blocks (item_id, created_at ASC);',
 ] as const;
 
-//==========================================================
-// 二、标签归一化与表行映射辅助
-//==========================================================
+
+// ======================================= 二、标签归一化与表行映射辅助 =======================================
 
 /** 归一化单个标签字符串（去除首尾空白与全部前导 #）。 */
 function normalizeSingleTag(rawTag: unknown): string {
@@ -158,9 +156,8 @@ function readOptionalTags(rawTags: unknown): readonly string[] | undefined {
   return recordUtils.readStringList(rawTags);
 }
 
-//==========================================================
-// 三、工作清单服务类（Cordis Service: checklist）
-//==========================================================
+
+// ======================================= 三、工作清单服务类（Cordis Service: checklist） =======================================
 
 /** Cordis 极简工作清单服务：统一管理工作清单任务、进展记录块、轻量变更修订号与 AI 清单工具。 */
 export class Checklist extends cordis.Service {

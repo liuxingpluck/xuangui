@@ -12,14 +12,13 @@ import type * as apiClient from '../../core/ApiClient.ts';
 import * as i18nStore from '../../i18n/I18nStore.ts';
 import * as paneResize from '../../shared/PaneResizeHook.ts';
 import * as botStoreMod from '../../stores/BotStore.ts';
-import * as chatStoreMod from '../../Flow_B1_Chat.ts';
+import * as chatStoreMod from '../../flow.ts';
 import * as botModals from './BotModals.tsx';
 import * as chatPane from './ChatPane.tsx';
 import * as focusHelpers from './FocusStageHelpers.ts';
 
-//==========================================================
-// 1. 常量、属性契约与时间/置顶持久化工具
-//==========================================================
+
+// ======================================= 1. 常量、属性契约与时间/置顶持久化工具 =======================================
 
 /** 左侧对话列表折叠的父级机器人 ID 列表本地持久化键名。 */
 const COLLAPSED_PARENTS_STORAGE_KEY = 'jb:chat:collapsedParents:v1';
@@ -70,9 +69,8 @@ function formatShortChatTime(ts: number): string {
   return `${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 }
 
-//==========================================================
-// 2. 左侧统一单聊/群聊会话列表子组件
-//==========================================================
+
+// ======================================= 2. 左侧统一单聊/群聊会话列表子组件 =======================================
 
 /** 渲染左侧统一消息会话列表（单聊与群聊混排、置顶优先、最近活跃自动顶前）。 */
 function BotSidebar(props: { readonly onAfterSelect?: () => void }): react.JSX.Element {
@@ -397,9 +395,8 @@ function BotSidebar(props: { readonly onAfterSelect?: () => void }): react.JSX.E
         })} /></section>);
 }
 
-//==========================================================
-// 3. 对话工作区主视图容器组件
-//==========================================================
+
+// ======================================= 3. 对话工作区主视图容器组件 =======================================
 
 /** 组装 bots-chat 插件完整工作区界面。挂载方：web/App.tsx。 */
 export function BotsChatView(props: BotsChatViewProps): react.JSX.Element {

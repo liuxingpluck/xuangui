@@ -11,7 +11,7 @@ import * as apiClient from '../../core/ApiClient.ts';
 import * as httpBase from '../../core/HttpBase.ts';
 import * as i18nStore from '../../i18n/I18nStore.ts';
 import * as botStoreMod from '../../stores/BotStore.ts';
-import * as chatStoreMod from '../../Flow_B1_Chat.ts';
+import * as chatStoreMod from '../../flow.ts';
 import * as checklistStoreMod from '../../stores/ChecklistStore.ts';
 import * as mapStoreMod from '../../stores/MapStore.ts';
 import * as uiStoreMod from '../../stores/UiStore.ts';
@@ -20,9 +20,8 @@ import type * as types from '../../types/Types.ts';
 import * as commonUtils from '../../utils/CommonUtils.ts';
 import * as domainUtils from '../../utils/DomainUtils.ts';
 
-//==========================================================
-//  0. 类型契约、置顶默认、Q版动态头像与本地存储辅助工具
-//==========================================================
+
+// ======================================= 0. 类型契约、置顶默认、Q版动态头像与本地存储辅助工具 =======================================
 
 /** 各机器人未读消息数映射的 localStorage 持久化键名。 */
 const UNREAD_STORAGE_KEY = 'jb:chat:unreadCounts:v1';
@@ -192,9 +191,8 @@ export function writeStorageJson(key: string, val: unknown): void {
   try { window.localStorage.setItem(key, JSON.stringify(val)); } catch { /* 忽略受限存储 */ }
 }
 
-//==========================================================
-//  1. 单例实时聊天 SSE、未读红点与任务栏闪烁提醒 Hook
-//==========================================================
+
+// ======================================= 1. 单例实时聊天 SSE、未读红点与任务栏闪烁提醒 Hook =======================================
 
 /** 模块级共享未读状态订阅者集合与单例 SSE 连接引用。 */
 const unreadSubscribers = new Set<() => void>();
@@ -366,9 +364,8 @@ export function useChatLiveAndUnread(
   return { unreadByBotId, markRead: react.useCallback((botId: string): void => markReadShared(botId), []) };
 }
 
-//==========================================================
-//  2. 聚焦画布 HTTP 客户端、规整函数与共享同步 Hook
-//==========================================================
+
+// ======================================= 2. 聚焦画布 HTTP 客户端、规整函数与共享同步 Hook =======================================
 
 /** 构造指定机器人的空聚焦画布初始快照。 */
 export const createEmptyFocusBoard = (botId: string): FocusBoardState => ({
@@ -506,9 +503,7 @@ export function buildFocusedCardPromptPrefix(input: { readonly card: FocusedCard
 }
 
 
-//==========================================================
-//  3. 聚焦画布共享状态与实时 SSE 同步 Hook
-//==========================================================
+// ======================================= 3. 聚焦画布共享状态与实时 SSE 同步 Hook =======================================
 
 /** AI 通过工具或 API 下发的聚焦画布实时视口缩放与居中指令。 */
 export interface FocusViewportEvent {

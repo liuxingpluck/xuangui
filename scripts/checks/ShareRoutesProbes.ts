@@ -10,13 +10,12 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type * as fastify from 'fastify';
-import * as mainEntry from '../../src/Flow_A1_Main.ts';
+import * as mainEntry from '../../src/flow.ts';
 import * as recordUtils from '../../src/utils/RecordUtils.ts';
 import * as h from './ProbeHarness.ts';
 
-//==========================================================
-//  1. 局域网开放目录读写与安全边界全链路探针
-//==========================================================
+
+// ======================================= 1. 局域网开放目录读写与安全边界全链路探针 =======================================
 
 /** 校验局域网开放目录配置持久化、私网鉴权隔离、流式读写及路径安全护栏。 */
 export async function 检查开放目录接口闭环(input: {

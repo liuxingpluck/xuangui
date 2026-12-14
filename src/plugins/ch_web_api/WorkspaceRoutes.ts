@@ -6,6 +6,7 @@
  * 4. 核心导出：`registerWorkspaceAndBoardRoutes`。
  * 上游调用方：`ch_web_api/Index.ts`；下游依赖：`HttpCore.ts`、`trace/Tracer.ts`、`utils/BoardAndRoomUtils.ts`。
  */
+import { handleWorkspaceAgentReply } from '../../flow/E2_AgentReply.ts';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Bus } from '../../Bus.ts';
 import * as tracer from '../../trace/Tracer.ts';
@@ -13,12 +14,9 @@ import type { ChecklistSeedBlockInput } from '../../types/Types.ts';
 import * as focusBoardUtils from '../../utils/BoardAndRoomUtils.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as httpCore from './HttpCore.ts';
-import * as sessionRoutes from './SessionRoutes.ts';
-import * as workspaceAgentReply from './WorkspaceAgentReply.ts';
 
-//==========================================================
-//  0. 边界常量、异常脱敏映射与通用插件路由包装
-//==========================================================
+
+// ======================================= 0. 边界常量、异常脱敏映射与通用插件路由包装 =======================================
 
 /** 工作区会话地图默认返回节点数。 */
 const DEFAULT_WS_MAP_LIMIT = 200;
@@ -323,8 +321,8 @@ export function registerWorkspaceAndBoardRoutes(deps: {
   app.post('/api/workspaces/:workspaceId/agent/reply', wsRoute(async (req, reply) => {
     const params = recordUtils.toPlainObject(req.params);
     const workspaceId = recordUtils.readStringField({ record: params, keys: ['workspaceId'] });
-    await workspaceAgentReply.handleWorkspaceAgentReply({
-      bus, req, reply, explicitWorkspaceId: workspaceId, resolveAppend: sessionRoutes.resolveSessionForAppend,
+    await handleWorkspaceAgentReply({
+      bus, req, reply, explicitWorkspaceId: workspaceId,
     });
   }));
 

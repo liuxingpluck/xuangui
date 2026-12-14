@@ -14,7 +14,7 @@ import * as sqlite from 'bun:sqlite';
 import * as fastifyPkg from 'fastify';
 import type * as fastify from 'fastify';
 import * as browserAdapter from '../../extensions/aobb/Index.ts';
-import * as mainEntry from '../../src/Flow_A1_Main.ts';
+import * as mainEntry from '../../src/flow.ts';
 import * as harnessPrompt from '../../src/plugins/bots/HarnessPrompt.ts';
 import * as httpTrace from '../../src/plugins/ch_web_api/HttpCore.ts';
 import * as staticServe from '../../src/plugins/ch_web_api/StaticServe.ts';
@@ -27,9 +27,8 @@ import * as docTextUtils from '../../src/utils/DocTextUtils.ts';
 import * as coreProbes from './CoreRuntimeProbes.ts';
 import * as h from './ProbeHarness.ts';
 
-//==========================================================
-//  1. 路径常量与手机版托管 / Serve 入口探针
-//==========================================================
+
+// ======================================= 1. 路径常量与手机版托管 / Serve 入口探针 =======================================
 
 /** 仓库根目录绝对路径（用于 dev.source_dir 探针与零路径泄漏核对）。 */
 const REPO_ROOT = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '../..');
@@ -168,9 +167,8 @@ export async function 检查手机版托管与Serve入口(input: {
   });
 }
 
-//==========================================================
-//  2. 全站附件托管闭环探针
-//==========================================================
+
+// ======================================= 2. 全站附件托管闭环探针 =======================================
 
 /** 构造最小合法 PKZIP 缓冲区（用于离线验证 `.docx` 零脚本提取）。 */
 function buildMinimalZip(
@@ -386,9 +384,8 @@ export async function 检查附件托管闭环(input: {
   });
 }
 
-//==========================================================
-//  3. VGR 记忆库公网网关与独立界面探针
-//==========================================================
+
+// ======================================= 3. VGR 记忆库公网网关与独立界面探针 =======================================
 
 /** 串联执行 VGR 记忆库公网网关、独立鉴权隔离、CORS、只读 SQLite 及危险路径 404 拦截探针。 */
 export async function 检查Vgr网关与界面闭环(input: {
@@ -417,16 +414,19 @@ export async function 检查Vgr网关与界面闭环(input: {
         'VGR BGE-M3 检索', 1733300000000, 0, 24, Buffer.from([1, 2]), 1]);
       db.run('INSERT INTO docs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', [2, 'chat:101', 'history', 'demo-bot', 'feishu:u1',
         's1', '客户会话', '合同 36 万', 1733300100000, 0, 16, null, 0]);
-      db.run('INSERT INTO docs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', [3, 'xgai:msg:s_m:1-2', 'history', 'demo-bot', 'xgai:master',
+      db.run('INSERT INTO docs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', [
+        3, 'xgai:msg:s_m:1-2', 'history', 'demo-bot', 'xgai:master',
         's_m', '星河科技尾款改6万', '[用户] 星河科技合同尾款改6万\n[助手] 已记录星河科技尾款6万元整', 1733300200000, 0, 2, null, 1]);
       db.run('INSERT INTO entities(id,space,name) VALUES(?,?,?)', [1, 'k:', 'VGR引擎']);
       db.run('INSERT INTO entities(id,space,name) VALUES(?,?,?)', [2, 'k:', 'BGE-M3']);
       db.run('INSERT INTO relations(id,space,text,subj,obj,pred,valid_from,valid_to) VALUES(?,?,?,?,?,?,?,?)',
         [1, 'k:', '使用模型', 1, 2, '使用模型', 1000, null]);
-      db.run('INSERT INTO relations(id,space,text,subj,obj,pred,valid_from,valid_to,superseded_by) VALUES(?,?,?,?,?,?,?,?,?)',
+      db.run('INSERT INTO relations(id,space,text,subj,obj,pred,valid_from,valid_to,superseded_by)' +
+        ' VALUES(?,?,?,?,?,?,?,?,?)',
         [2, 'k:', '旧模型', 1, 2, '使用模型', 500, 1000, 1]);
       db.run('INSERT INTO rel_docs VALUES(1,1)');
-    } finally { db.close();
+    } finally {
+      db.close();
     }
 
     const calls: Array<{ readonly path: string; readonly body: unknown }> = [];
@@ -450,17 +450,21 @@ export async function 检查Vgr网关与界面闭环(input: {
           return Response.json({ ok: true, count: cnt });
         }
         if (u.pathname === '/search') return Response.json({
-            hits: [{ id: 3, title: '星河科技尾款改6万', scope: 'history', bot: 'demo-bot', score: 0.95, snippet: '星河科技合同尾款改6万' }],
+            hits: [{ id: 3, title: '星河科技尾款改6万', scope: 'history', bot: 'demo-bot',
+              score: 0.95, snippet: '星河科技合同尾款改6万' }],
             mode: body?.mode, relations: ['星河科技 合同尾款 6万'], ms: { total: 3 } });
         if (u.pathname === '/remove') return Response.json({ ok: true, deleted: 1 });
         if (u.pathname === '/embed') return Response.json({ ok: true, vectors: [[0.1, 0.2]] });
-        if (u.pathname === '/passages/12') return Response.json({ passage: { id: 12, scope: 'knowledge', customer: '', text: '原文' }, relations: [] });
+        if (u.pathname === '/passages/12') return Response.json({
+            passage: { id: 12, scope: 'knowledge', customer: '', text: '原文' }, relations: [] });
         if (u.pathname === '/passages/3') return Response.json({
-            passage: { id: 3, scope: 'history', customer: 'xgai:master', bot: 'demo-bot', session: 's_m', title: '星河科技尾款改6万',
+            passage: { id: 3, scope: 'history', customer: 'xgai:master', bot: 'demo-bot', session: 's_m',
+              title: '星河科技尾款改6万',
               text: '[用户] 星河科技合同尾款改6万\n[助手] 已记录星河科技尾款6万元整', at: 1733300200000 },
             relations: ['星河科技 合同尾款 6万'], expiredRelations: ['星河科技 合同尾款 8万'] });
         if (u.pathname === '/passages/2') return Response.json({
-            passage: { id: 2, scope: 'history', customer: 'feishu:u1', bot: 'demo-bot', text: '他人机密合同' }, relations: [] });
+            passage: { id: 2, scope: 'history', customer: 'feishu:u1', bot: 'demo-bot', text: '他人机密合同' },
+            relations: [] });
         if (u.pathname === '/relations/supersede') return Response.json({ ok: true, relationId: 9, expired: 1 });
         if (u.pathname === '/relations/invalidate') return Response.json({ ok: true, invalidated: 1 });
         if (u.pathname === '/graph/retry') return Response.json({ ok: true, retry: 2 });
@@ -527,11 +531,14 @@ export async function 检查Vgr网关与界面闭环(input: {
       });
       const grR = await h.injectJson(f, { method: 'GET', url: '/vgr/api/graph?space=k:&limit=120',
         remoteAddress: '10.20.30.40', headers: auth });
-      const grAllR = await h.injectJson(f, { method: 'GET', url: '/vgr/api/graph?space=k:&limit=120&includeExpired=true',
+      const grAllR = await h.injectJson(f, {
+        method: 'GET', url: '/vgr/api/graph?space=k:&limit=120&includeExpired=true',
         remoteAddress: '10.20.30.40', headers: auth });
-      const supR = await h.injectJson(f, { method: 'POST', url: '/vgr/api/relations/supersede', remoteAddress: '10.20.30.40',
+      const supR = await h.injectJson(f, {
+        method: 'POST', url: '/vgr/api/relations/supersede', remoteAddress: '10.20.30.40',
         headers: auth, payload: { space: 'h:xgai:master', subj: '星河科技', pred: '合同尾款', newObj: '6万' } });
-      const invR = await h.injectJson(f, { method: 'POST', url: '/vgr/api/relations/invalidate', remoteAddress: '10.20.30.40',
+      const invR = await h.injectJson(f, {
+        method: 'POST', url: '/vgr/api/relations/invalidate', remoteAddress: '10.20.30.40',
         headers: auth, payload: { space: 'h:xgai:master', subj: '星河科技', pred: '合同尾款' } });
       const asOfSrc = await h.injectJson(f, { method: 'POST', url: '/vgr/api/search', remoteAddress: '10.20.30.40',
         headers: auth, payload: { query: '尾款', customer: 'xgai:master', asOf: '2026-12-08' } });
@@ -566,15 +573,19 @@ export async function 检查Vgr网关与界面闭环(input: {
       const mSess = h.createProbeSession(app, 'demo-bot', 'web');
       mSess.send('确认一下星河科技尾款');
       await mSess.run();
-      await h.waitUntil(() => calls.some((c) => c.path === '/ingest' && JSON.stringify(c.body).includes('确认一下星河科技尾款')), 2500);
+      const ingested = (text: string) =>
+        calls.some((c) => c.path === '/ingest' && JSON.stringify(c.body).includes(text));
+      await h.waitUntil(() => ingested('确认一下星河科技尾款'), 2500);
       const firstSys = capturedPrompts[0]?.join('\n') ?? '';
-      ok(firstSys.includes('<stored-memory-index scope="master">') && firstSys.includes('ptr=vgr:3'), '[L1 中文超短目录注入失败]');
-      ok(calls.some((c) => c.path === '/ingest' && JSON.stringify(c.body).includes('xgai:master')), '[回合停顿自动落盘 VGR 失败]');
+      ok(firstSys.includes('<stored-memory-index scope="master">') && firstSys.includes('ptr=vgr:3'),
+        '[L1 中文超短目录注入失败]');
+      ok(ingested('xgai:master'), '[回合停顿自动落盘 VGR 失败]');
 
       const sig = new AbortController().signal;
       const runMemTool = (sess: typeof mSess, name: string, args: Record<string, unknown>) =>
         app.bus.CallFn({ from: 'check', plugin: 'tools', fn: 'execute',
-          args: [{ call: { id: `tc_${name}`, name, arguments: args }, session: sess, signal: sig }], reason: `自检 ${name}` });
+          args: [{ call: { id: `tc_${name}`, name, arguments: args }, session: sess, signal: sig }],
+          reason: `自检 ${name}` });
       mSess.row.state = 'running';
       const msRes = await runMemTool(mSess, 'memory_search', { query: '尾款', asOf: '2026-12-09' });
       const mdOk = await runMemTool(mSess, 'memory_drawer_read', { ptr: 'vgr:3' });
@@ -617,9 +628,8 @@ export async function 检查Vgr网关与界面闭环(input: {
   });
 }
 
-//==========================================================
-//  4. 思考强度全链路与可读审计文档探针
-//==========================================================
+
+// ======================================= 4. 思考强度全链路与可读审计文档探针 =======================================
 
 /** 串联执行全链路 thinkingEffort、HTTP 400 自动剥离降级、次高档模型探测与可读审计 Markdown 文档探针。 */
 export async function 检查思考强度与可读审计文档(input: {
@@ -789,9 +799,8 @@ export async function 检查思考强度与可读审计文档(input: {
     });
 }
 
-//==========================================================
-//  5. 阶段一扩展能力回归探针（CallSiteResolver / KB Vault / AOBB）
-//==========================================================
+
+// ================================ 5. 阶段一扩展能力回归探针（CallSiteResolver / KB Vault / AOBB） ================================
 
 /** 串联执行阶段一扩展能力回归探针（CallSiteResolver / dev.source_dir / prompt-artifact / KB Vault / AOBB 6 工具）。 */
 export async function 检查阶段一扩展能力(input: { readonly errors: string[] /** 错误数组 */ }): Promise<void> {
@@ -1182,7 +1191,7 @@ export async function 检查Antigravity双池额度探测(params: {
   const fakeRefreshedToken = 'ya29.probe-refreshed-secret-token-acct2';
   const fakeSecret = 'GOCSPX-AbCdEfGhIjKlMnOpQrStUvWxYz01';
 
-  await h.withLocalServer(async (req, res) => {
+  await h.withLocalServer((req, res) => {
     const reqUrl = req.url ?? '';
     res.setHeader('content-type', 'application/json');
     if (reqUrl.includes('/oauth2/token')) {
@@ -1258,12 +1267,14 @@ export async function 检查Antigravity双池额度探测(params: {
         },
       }), 'utf8');
 
+      const exe1 = JSON.stringify(exe1Path);
+      const exe2 = JSON.stringify(exe2Path);
       const yamlText = [
         `server:\n  token: ${tok}`,
         'providers:',
-        `  agy_acp: { api: agy-acp, base_url: ${JSON.stringify(exe1Path)}, proxy: direct, models: [claude-opus-5-5-high] }`,
-        `  agy_cli: { api: agy-cli, base_url: ${JSON.stringify(exe1Path)}, proxy: direct, models: [gemini-3.1-pro-high] }`,
-        `  agy_acp_acct2: { api: agy-acp, base_url: ${JSON.stringify(exe2Path)}, proxy: direct, models: [claude-opus-5-5-high] }`,
+        `  agy_acp: { api: agy-acp, base_url: ${exe1}, proxy: direct, models: [claude-opus-5-5-high] }`,
+        `  agy_cli: { api: agy-cli, base_url: ${exe1}, proxy: direct, models: [gemini-3.1-pro-high] }`,
+        `  agy_acp_acct2: { api: agy-acp, base_url: ${exe2}, proxy: direct, models: [claude-opus-5-5-high] }`,
         'bots:',
         '  - { id: agy-bot, name: 探针助手, model: agy_acp/claude-opus-5-5-high, workspace: default }',
       ].join('\n');
@@ -1334,14 +1345,17 @@ export async function 检查Antigravity双池额度探测(params: {
                   {
                     name: 'Gemini Models',
                     buckets: [
-                      { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.4992365, reset_time: '2026-12-12T21:52:45Z' },
-                      { id: 'gemini-5h', window: '5h', remaining_fraction: 0.953616, reset_time: '2026-12-10T15:17:15Z' },
+                      { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.4992365,
+                        reset_time: '2026-12-12T21:52:45Z' },
+                      { id: 'gemini-5h', window: '5h', remaining_fraction: 0.953616,
+                        reset_time: '2026-12-10T15:17:15Z' },
                     ],
                   },
                   {
                     name: 'Claude and GPT models',
                     buckets: [
-                      { id: '3p-weekly', window: 'weekly', remaining_fraction: 0.2716295, reset_time: '2026-12-17T01:53:45Z' },
+                      { id: '3p-weekly', window: 'weekly', remaining_fraction: 0.2716295,
+                        reset_time: '2026-12-17T01:53:45Z' },
                       { id: '3p-5h', window: '5h', remaining_fraction: 0, reset_time: '2026-12-10T14:40:04Z' },
                     ],
                   },
@@ -1368,9 +1382,8 @@ export async function 检查Antigravity双池额度探测(params: {
   });
 }
 
-//==========================================================
-//  7. 独立可插拔「模型树」因果认知插件闭环探针
-//==========================================================
+
+// ======================================= 7. 独立可插拔「模型树」因果认知插件闭环探针 =======================================
 
 /** 校验独立模型树插件的鉴权边界、默认示例树、CRUD、中转提炼、只读知识库导入与 AI 工具闭环。 */
 export async function 检查模型树独立插件闭环(input: {
@@ -1452,7 +1465,8 @@ export async function 检查模型树独立插件闭环(input: {
       causalRole: 'cause_pos',
     });
     const promoId = h.field(h.obj(promoRes.body.node), 'id');
-    ok(promoRes.status === 201 && promoId.startsWith('mt_') && h.field(h.obj(promoRes.body.node), 'parentId') === createdId,
+    ok(promoRes.status === 201 && promoId.startsWith('mt_') &&
+        h.field(h.obj(promoRes.body.node), 'parentId') === createdId,
       `[中转台提炼升格失败] ${promoRes.raw}`);
 
     // 4. 级联删除父节点应一并清理升格的子节点
@@ -1485,7 +1499,10 @@ export async function 检查模型树独立插件闭环(input: {
     const sig = new AbortController().signal;
     const listTool = await app.bus.CallFn({
       from: 'check', plugin: 'tools', fn: 'execute',
-      args: [{ call: { id: 'tc_mt_list', name: 'model_tree_list', arguments: { treeId: activeTreeId } }, session: sess, signal: sig }],
+      args: [{
+        call: { id: 'tc_mt_list', name: 'model_tree_list', arguments: { treeId: activeTreeId } },
+        session: sess, signal: sig,
+      }],
       reason: '自检调用 model_tree_list 工具',
     });
     const upsertTool = await app.bus.CallFn({
@@ -1502,7 +1519,8 @@ export async function 检查模型树独立插件闭环(input: {
       reason: '自检调用 model_tree_upsert 工具',
     });
     sess.row.state = 'done';
-    ok(!listTool.isError && listTool.text.includes('模型树训练') && !upsertTool.isError && upsertTool.text.includes('AI协同追加子因'),
+    ok(!listTool.isError && listTool.text.includes('模型树训练') &&
+        !upsertTool.isError && upsertTool.text.includes('AI协同追加子因'),
       `[模型树 AI 工具执行异常] list=${listTool.text.slice(0, 120)} upsert=${upsertTool.text.slice(0, 120)}`);
   });
 }

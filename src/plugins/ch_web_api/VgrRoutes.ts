@@ -17,9 +17,8 @@ import * as vgrMemorySync from '../../utils/VgrMemorySync.ts';
 import * as httpCore from './HttpCore.ts';
 import vgrPageHtml from './vgr-page.html' with { type: 'text' };
 
-//==========================================================
-//  1. 网关常量、配置读取、独立鉴权与上游转发
-//==========================================================
+
+// ======================================= 1. 网关常量、配置读取、独立鉴权与上游转发 =======================================
 
 /** 上游 Rust VGR 本地记忆服务的默认监听基址。 */
 const DEFAULT_UPSTREAM_URL = 'http://127.0.0.1:30188';
@@ -364,9 +363,8 @@ function buildTemporalRelationBody(rawBody: unknown, requireNewObj: boolean): Re
   return out;
 }
 
-//==========================================================
-//  2. 只读 VGR SQLite（memory.db）查询辅助
-//==========================================================
+
+// ======================================= 2. 只读 VGR SQLite（memory.db）查询辅助 =======================================
 
 /** 从配置快照解析 VGR memory.db 磁盘路径（不对外暴露）。 */
 export function resolveVgrDbPath(bus: Bus): string {
@@ -527,9 +525,8 @@ function queryVgrGraph(dbPath: string, space: string, limit: number, includeExpi
   }
 }
 
-//==========================================================
-//  3. VGR 独立界面与 9 条受鉴权开放 API 路由注册
-//==========================================================
+
+// ======================================= 3. VGR 独立界面与 9 条受鉴权开放 API 路由注册 =======================================
 
 /** 注册 VGR 本地记忆库公网网关全套界面路由、CORS 支持与 9 条受鉴权开放 API。 */
 export function registerVgrRoutes(deps: {

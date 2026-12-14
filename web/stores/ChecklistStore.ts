@@ -10,9 +10,8 @@ import * as logger from '../core/Logger.ts';
 import type * as domainTypes from '../types/DomainTypes.ts';
 import * as commonUtils from '../utils/CommonUtils.ts';
 
-//==========================================================
-// 常量、状态契约与列表归并辅助函数
-//==========================================================
+
+// ======================================= 常量、状态契约与列表归并辅助函数 =======================================
 
 /** 工作清单接口请求失败时的默认中文兜底提示文案。 */
 const CHECKLIST_ERR_FALLBACK = '工作清单请求失败，请稍后重试';
@@ -103,9 +102,8 @@ function syncBlockChange(
   });
 }
 
-//==========================================================
-// 工作清单全局 Zustand 5 Store 实例
-//==========================================================
+
+// ======================================= 工作清单全局 Zustand 5 Store 实例 =======================================
 
 /** 工作清单全局 Zustand 5 Store 实例。 */
 export const useChecklistStore = zustand.create<ChecklistStoreState>((set, get) => ({

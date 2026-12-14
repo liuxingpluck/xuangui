@@ -1,7 +1,7 @@
 /** A2 · 只有 server.enabled 明确开启才允许监听。新对话由 SessionRoutes → bots.receiveMessage → B1。 */
-import type { ChannelStartup } from './Flow_A1_Main.ts';
-import type { WebApiApi } from './types/Types.ts';
-import * as recordUtils from './utils/RecordUtils.ts';
+import type { ChannelStartup } from './A1_Main.ts';
+import type { WebApiApi } from '../types/Types.ts';
+import * as recordUtils from '../utils/RecordUtils.ts';
 
 
 // ======================================= 检查 HTTP 开关 =======================================
@@ -24,7 +24,7 @@ export async function loadChannel({ bus, ctx, options, config }: ChannelStartup)
 
 
   // ======================================= 加载 HTTP 插件 =======================================
-  const { WebApiChannel } = await import('./plugins/ch_web_api/Index.ts');
+  const { WebApiChannel } = await import('../plugins/ch_web_api/Index.ts');
   await bus.Mount({
     plugin: WebApiChannel, config: { bus, host, port },
     reason: '装配 HTTP 对话与网页渠道',

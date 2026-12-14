@@ -12,9 +12,8 @@ import * as uiStoreMod from '../../stores/UiStore.ts';
 import type * as types from '../../types/Types.ts';
 import * as deepLinkUtils from '../../utils/CommonUtils.ts';
 
-//==========================================================
-// 1. 常量、属性契约与校验纯函数
-//==========================================================
+
+// ======================================= 1. 常量、属性契约与校验纯函数 =======================================
 
 /** 渠道与 Webhook 说明文档在知识库中的直达节点 ID。 */
 const CHANNELS_GUIDE_KB_DOC_ID = 'tg_20261208042205999000';
@@ -57,9 +56,8 @@ export function sanitizeFeishuOpenIds(rawValues: readonly unknown[], onInvalid?:
   return cleanIds;
 }
 
-//==========================================================
-// 2. 渠道与 Webhook 配置管理主区块组件
-//==========================================================
+
+// ======================================= 2. 渠道与 Webhook 配置管理主区块组件 =======================================
 
 /** 渲染飞书应用只读连接状态、外置中继 Worker 输入与 Webhook 列表编辑区。 */
 export function BotChannelsSection(props: BotChannelsSectionProps): react.JSX.Element {

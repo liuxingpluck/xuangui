@@ -7,6 +7,7 @@
  * 5. 核心导出：`registerApiAndSystemRoutes`（返回 `notifyConfigReloaded` 句柄）。
  * 上游调用方：`ch_web_api/Index.ts`；下游依赖：`HttpCore.ts`、`builtin-tools/FileAndCmdOps.ts`、`utils/ConfigUtils.ts`。
  */
+import { executeHttpTool } from '../../flow/D1_Http.ts';
 import * as childProcess from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -17,7 +18,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import * as yaml from 'yaml';
 import type { Bus } from '../../Bus.ts';
 import * as tracer from '../../trace/Tracer.ts';
-import type { BotConfig, BotWebhookConfig, ConfigSnapshot, SessionInstance, SessionState } from '../../types/Types.ts';
+import type { BotConfig, BotWebhookConfig, ConfigSnapshot } from '../../types/Types.ts';
 import * as agyQuotaProbe from '../../utils/AgyQuotaProbe.ts';
 import * as botConfigWriter from '../../utils/ConfigUtils.ts';
 import * as d3RuntimeManager from '../../utils/D3RuntimeManager.ts';
@@ -29,9 +30,8 @@ import * as shellAttention from '../builtin-tools/FileAndCmdOps.ts';
 import * as modelCapabilities from '../../utils/ModelCapabilities.ts';
 import * as httpCore from './HttpCore.ts';
 
-//==========================================================
-//  0. 常量与安全路径/配置/会话辅助函数
-//==========================================================
+
+// ======================================= 0. 常量与安全路径/配置/会话辅助函数 =======================================
 
 /** 单次 `POST /api/client-logs` 允许批量落盘的最大日志条数。 */
 const MAX_CLIENT_LOG_BATCH = 100;
@@ -64,7 +64,7 @@ function launchDetachedCommand(cmd: string, args: readonly string[]): void {
   childProcess.spawn(cmd, args, { detached: true, stdio: 'ignore' }).unref();
 }
 
-/** 解析当前生效的本地源码 src/ 根目录（定位 Flow_A1_Main，绝不暴露给远端）。 */
+/** 解析当前生效的本地源码 src/ 根目录（定位 flow/A1_Main，绝不暴露给远端）。 */
 function resolveEffectiveSourceRoot(bus?: Bus): { readonly available: boolean; readonly srcRoot: string } {
   let configuredSourceDir = '';
   if (bus !== undefined) {
@@ -76,7 +76,7 @@ function resolveEffectiveSourceRoot(bus?: Bus): { readonly available: boolean; r
     }
   }
   const hasMainEntry = (root: string): boolean => (
-    fs.existsSync(path.join(root, 'Flow_A1_Main.ts')) || fs.existsSync(path.join(root, 'Flow_A1_Main.js'))
+    fs.existsSync(path.join(root, 'flow/A1_Main.ts')) || fs.existsSync(path.join(root, 'flow/A1_Main.js'))
   );
   if (configuredSourceDir.length > 0) {
     const configuredSrcRoot = path.resolve(configuredSourceDir, 'src');
@@ -260,36 +260,6 @@ function parseNewBotWebhooks(rawHooks: unknown): BotWebhookConfig[] {
   return cleanHooks;
 }
 
-/** 解析并校验外部工具调用绑定会话（传入合法 20 位 ID 则复用，否则新建临时隔离会话）。 */
-function resolveToolExecSession(bus: Bus, botId: string, sessionId: string): {
-  readonly session: SessionInstance;                                  /** 目标会话实例 */
-  readonly created: boolean;                                          /** 是否本次临时创建 */
-  readonly prevState: SessionState;                                   /** 调用前状态 */
-} {
-  if (recordUtils.ID20_RE.test(sessionId)) {
-    const existing = bus.CallFn({
-      from: 'ch_web_api', plugin: 'sessions', fn: 'get', args: [sessionId], reason: '外部 HTTP 工具调用复用指定 20 位会话上下文',
-    });
-    if (existing !== undefined) return { session: existing, created: false, prevState: existing.row.state };
-  }
-  let workspaceId = 'default';
-  const resolvedBotId = botId.length > 0 ? botId : 'default';
-  if (botId.length > 0) {
-    const picked = bus.CallFn({
-      from: 'ch_web_api', plugin: 'resources', fn: 'pickBot', args: [botId], reason: '为外部 HTTP 工具调用匹配所属机器人与工作区范围',
-    });
-    if (picked !== undefined && picked.workspace.trim().length > 0) workspaceId = picked.workspace.trim();
-  }
-  const createdSession = bus.CallFn({
-    from: 'ch_web_api', plugin: 'sessions', fn: 'create',
-    args: [{
-      kind: 'front', originBotId: resolvedBotId, currentBotId: resolvedBotId,
-      meta: { botId: resolvedBotId, workspace: workspaceId, workspaceId, channel: 'http_tool' },
-    }],
-    reason: '为外部 HTTP 工具调用创建受控会话容器',
-  });
-  return { session: createdSession, created: true, prevState: createdSession.row.state };
-}
 
 /** 注册系统、配置热同步、目录与工具执行、审批与本机开发全部 HTTP 路由。 */
 export function registerApiAndSystemRoutes(deps: {
@@ -848,44 +818,20 @@ export function registerApiAndSystemRoutes(deps: {
     if (rawArgs !== undefined && rawArgs !== null && !recordUtils.isPlainObject(rawArgs)) {
       await reply.code(400).send({ ok: false, error: '参数 arguments 必须为 JSON 对象' }); return;
     }
-    const ctx = resolveToolExecSession(
-      bus,
-      recordUtils.readStringField({ record: body, keys: ['botId'] }),
-      recordUtils.readStringField({ record: body, keys: ['sessionId'] }),
-    );
-    if (ctx.prevState === 'archived' || ctx.session.row.archived === true) {
-      await reply.code(409).send({ ok: false, error: '目标会话已归档，禁止执行工具' }); return;
-    }
     const ac = new AbortController();
-    const onClientAbort = () => { if (!reply.raw.writableEnded) ac.abort(); };
-    reply.raw.once('close', onClientAbort);
-
-    const prevReply = ctx.session.row.reply;
-    const prevMsgLen = ctx.session.messages.length;
-    if (ctx.prevState !== 'running') ctx.session.标记运行中();
-    let outcome;
+    const abort = () => { if (!reply.raw.writableEnded) ac.abort(); };
+    reply.raw.once('close', abort);
     try {
-      const toolCall = {
-        id: recordUtils.generateId20(), name: toolName, arguments: recordUtils.toPlainObject(rawArgs),
-      };
-      outcome = await bus.CallFn({
-        from: 'ch_web_api', plugin: 'tools', fn: 'execute',
-        args: [{ call: toolCall, session: ctx.session, signal: ac.signal }], reason: '外部 HTTP 接口按机器人与会话边界安全执行已注册工具',
+      const result = await executeHttpTool({
+        bus, toolName, args: recordUtils.toPlainObject(rawArgs), signal: ac.signal,
+        botId: recordUtils.readStringField({ record: body, keys: ['botId'] }),
+        sessionId: recordUtils.readStringField({ record: body, keys: ['sessionId'] }),
       });
+      if (!result) await reply.code(409).send({ ok: false, error: '目标会话已归档，禁止执行工具' });
+      else await reply.code(200).send(result);
     } finally {
-      reply.raw.removeListener('close', onClientAbort);
-      if (ctx.prevState !== 'running') {
-        ctx.session.applyExternalMessage({
-          role: 'assistant', text: '', timestamp: Date.now(),
-          state: ctx.prevState === 'idle' ? 'done' : ctx.prevState,
-        });
-        if (!ctx.created) { ctx.session.messages.length = prevMsgLen; ctx.session.row.reply = prevReply; }
-      }
+      reply.raw.removeListener('close', abort);
     }
-    await reply.code(200).send({
-      ok: !outcome.isError, name: toolName, isError: outcome.isError,
-      text: outcome.text, sessionId: ctx.session.row.id,
-    });
   });
 
 

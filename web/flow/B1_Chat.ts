@@ -1,14 +1,14 @@
 /** Web B1 · 桌面与手机聊天。读 sendMessage → startConcurrentPoll → finishTurn，手动停止看 stopSessionById。 */
 import * as zustand from 'zustand';
-import * as apiClient from './core/ApiClient.ts';
-import * as logger from './core/Logger.ts';
-import type * as types from './types/Types.ts';
-import * as commonUtils from './utils/CommonUtils.ts';
-import * as domainUtils from './utils/DomainUtils.ts';
-import * as botStoreMod from './stores/BotStore.ts';
-import * as sessionLogStoreMod from './stores/SessionLogStore.ts';
-import * as uiStoreMod from './stores/UiStore.ts';
-import { buildEntriesFromBotMessages, finalizeRunningEntry } from './utils/ChatTimeline.ts';
+import * as apiClient from '../core/ApiClient.ts';
+import * as logger from '../core/Logger.ts';
+import type * as types from '../types/Types.ts';
+import * as commonUtils from '../utils/CommonUtils.ts';
+import * as domainUtils from '../utils/DomainUtils.ts';
+import * as botStoreMod from '../stores/BotStore.ts';
+import * as sessionLogStoreMod from '../stores/SessionLogStore.ts';
+import * as uiStoreMod from '../stores/UiStore.ts';
+import { buildEntriesFromBotMessages, finalizeRunningEntry } from '../utils/ChatTimeline.ts';
 
 
 /** 单条正在处理/敲键盘成员状态快照（零 CPU SSE 实时推送）。 */

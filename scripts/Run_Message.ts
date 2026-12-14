@@ -3,7 +3,7 @@
  * 直接运行演示普通对话。加 --child 演示前台派生工作会话。所有输出都在本项目 cache/MessageDemo。
  */
 import * as path from 'node:path';
-import * as main from '../src/Flow_A1_Main.ts';
+import * as main from '../src/flow.ts';
 import type { JimuApp } from '../src/Bus.ts';
 import type { ChatRequest } from '../src/types/Types.ts';
 
@@ -40,7 +40,7 @@ try {
     },
   });
 
-  // m: 调试可在下一行和 Flow_B3_Turn.ts 的「runTurn」中打断点。
+  // m: 调试可在下一行和 flow/B3_Turn.ts 的「runTurn」中打断点。
   const text = 演示子会话 ? '请用工作子会话计算 6 × 7' : '你好';
   console.log('用户发送　' + text);
   const result = await 发送一条消息(app, text);

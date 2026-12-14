@@ -15,9 +15,8 @@ import * as commonUtils from '../utils/CommonUtils.ts';
 import * as canvasEngine from './ChatCanvasParser.ts';
 import * as jimuFlow from './flow/JimuFlowCanvas.tsx';
 
-//==========================================================
-// 属性契约、React Flow 自定义节点与协议降级代码块
-//==========================================================
+
+// ======================================= 属性契约、React Flow 自定义节点与协议降级代码块 =======================================
 
 /** 聊天内嵌交互画布组件属性契约。 */
 export interface ChatCanvasCardProps {
@@ -79,9 +78,8 @@ function CanvasFallbackCodeBlock(props: { readonly rawCode: string; readonly rea
   );
 }
 
-//==========================================================
-// 对外画布入口与交互式主渲染体
-//==========================================================
+
+// ======================================= 对外画布入口与交互式主渲染体 =======================================
 
 /** 渲染聊天内嵌交互画布卡片（基于 @xyflow/react：自动居中、缩放、源码切换与全网页 Portal 放大）。 */
 export function ChatCanvasCard(props: ChatCanvasCardProps): react.JSX.Element {

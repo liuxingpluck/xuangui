@@ -1,9 +1,9 @@
 /** B3 · 只在 runTurn 决定何时继续、重试、调工具或结束。工具权限由 Tools.execute 统一检查。 */
-import type { Session } from './Flow_B2_Session.ts';
-import type * as types from './types/Types.ts';
-import type { SessionInstance } from './types/Types.ts';
-import * as recordUtils from './utils/RecordUtils.ts';
-import * as context from './Flow_B4_Summary.ts';
+import type { Session } from './B2_Session.ts';
+import type * as types from '../types/Types.ts';
+import type { SessionInstance } from '../types/Types.ts';
+import * as recordUtils from '../utils/RecordUtils.ts';
+import * as context from './B4_Summary.ts';
 
 
 // ======================================= 推理循环 =======================================

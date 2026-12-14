@@ -10,9 +10,8 @@ import * as logger from '../core/Logger.ts';
 import type * as types from '../types/Types.ts';
 import * as commonUtils from '../utils/CommonUtils.ts';
 
-//==========================================================
-// 本地存储键常量与 Store 状态契约
-//==========================================================
+
+// ======================================= 本地存储键常量与 Store 状态契约 =======================================
 
 /** 当前激活机器人/群聊 ID 的 localStorage 持久化键名。 */
 const SELECTED_BOT_KEY = 'jimubots.web.selectedBot';
@@ -49,9 +48,8 @@ export interface BotStoreState {
   readonly upsertBotProfile: (input: { readonly bot: types.BotProfile }) => void;
 }
 
-//==========================================================
-// 持久化读取、名称解析辅助与 Zustand Store 实例
-//==========================================================
+
+// ======================================= 持久化读取、名称解析辅助与 Zustand Store 实例 =======================================
 
 /** 从 localStorage 安全读取按机器人保存的模型覆盖映射表。 */
 function readSavedModelByBot(): Record<string, string> {

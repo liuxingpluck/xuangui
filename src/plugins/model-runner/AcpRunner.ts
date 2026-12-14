@@ -16,9 +16,8 @@ import type { Bus } from '../../Bus.ts';
 import type { ChatRequest, ModelAnswer, ProviderConfig, SessionMessage } from '../../types/Types.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 
-//==========================================================
-//  1. 协议常量、绑定表结构与外部注入依赖契约
-//==========================================================
+
+// ======================================= 1. 协议常量、绑定表结构与外部注入依赖契约 =======================================
 
 /** 持久化 ACP 会话绑定表文件名（位于 `<dataDir>/` 下）。 */
 const ACP_BINDINGS_FILE_NAME = 'acp-session-bindings.json';
@@ -29,7 +28,8 @@ const ACP_IDLE_RECYCLE_MS = 45 * 60_000;
 /** 常驻 ACP 空闲连接定时巡检间隔（10 分钟，不阻止进程退出）。 */
 const ACP_IDLE_SWEEP_MS = 10 * 60_000;
 /** 复用常驻 ACP 连接时允许透明销毁并重连重试 1 次的断管/握手异常特征正则。 */
-const STALE_ACP_CONN_ERR_RE = /连接已关闭|常驻 agy acp 进程已退出|启动 agy acp 进程失败|请求 (?:initialize|session\/resume|session\/new|session\/set_model) 超时|EPIPE|EOF/iu;
+const STALE_ACP_CONN_ERR_RE = /连接已关闭|常驻 agy acp 进程已退出|启动 agy acp 进程失败|EPIPE|EOF/iu;
+const ACP_HANDSHAKE_TIMEOUT_RE = /请求 (?:initialize|session\/(?:resume|new|set_model)) 超时/iu;
 /** 飞书首次从 132 迁移至宿主机原生 ACP 时自动附加的一次性环境切换声明。 */
 const MIGRATED_CUTOVER_NOTICE = [
   '【系统环境切换通知】你已从 132 Linux 虚拟机无损迁移至 Windows 宿主机玄圭 AI 原生 ACP 直连通道：',
@@ -77,9 +77,8 @@ export interface AcpRunnerDeps {
   ) => string;                                                                           /** 首轮与续聊提示词拼装器 */
 }
 
-//==========================================================
-//  2. 持久化绑定表读写与隔离工作区目录解析
-//==========================================================
+
+// ======================================= 2. 持久化绑定表读写与隔离工作区目录解析 =======================================
 
 /** 创建空白 ACP 会话绑定表对象。 */
 function createEmptyBindings(): AcpBindingsState {
@@ -146,9 +145,8 @@ function pickAllowOptionId(rawOptions: unknown): string {
   return firstId.length > 0 ? firstId : 'allow_once';
 }
 
-//==========================================================
-//  3. 单供应商常驻 ACP JSON-RPC 子进程连接器
-//==========================================================
+
+// ======================================= 3. 单供应商常驻 ACP JSON-RPC 子进程连接器 =======================================
 
 /** 维护单个供应商对应的常驻 `agy acp` 子进程、JSON-RPC 请求表与流式分片收集器。 */
 class AcpConnection {
@@ -363,13 +361,13 @@ class AcpConnection {
   }
 }
 
-//==========================================================
-//  4. 多供应商 ACP 连接池与会话序列化管理器
-//==========================================================
+
+// ======================================= 4. 多供应商 ACP 连接池与会话序列化管理器 =======================================
 
 /** 判断复用常驻连接发生的异常是否属于断管/握手假死，可销毁后透明重连重试 1 次。 */
 function isRetryableStaleConnError(err: unknown): boolean {
-  return STALE_ACP_CONN_ERR_RE.test(recordUtils.getErrorMessage(err));
+  const message = recordUtils.getErrorMessage(err);
+  return STALE_ACP_CONN_ERR_RE.test(message) || ACP_HANDSHAKE_TIMEOUT_RE.test(message);
 }
 
 /** 统一托管各 `agy-acp` 供应商常驻进程、持久化会话绑定与同会话串行排队。 */
@@ -428,12 +426,10 @@ export class AcpRunnerManager {
           const isResumed = binding.isResumed && opened.resumed;
 
           request.session.写入扩展数据({ key: 'agyConversationId', value: sessionId });
-          if (binding.scopeToken.length > 0) {
-            const latestState = loadBindingsFile(bindingsPath);
-            if (latestState.scopeSessions[binding.scopeToken] !== sessionId) {
-              latestState.scopeSessions[binding.scopeToken] = sessionId;
-              saveBindingsFile(bindingsPath, latestState);
-            }
+          const latestState = binding.scopeToken.length > 0 ? loadBindingsFile(bindingsPath) : undefined;
+          if (latestState && latestState.scopeSessions[binding.scopeToken] !== sessionId) {
+            latestState.scopeSessions[binding.scopeToken] = sessionId;
+            saveBindingsFile(bindingsPath, latestState);
           }
           await this.ensureSessionModel(conn, sessionId, modelId);
 

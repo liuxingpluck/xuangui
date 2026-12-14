@@ -6,6 +6,7 @@
  * 上游调用方：`ch_web_api/Index.ts`、`ch_web_api/RelayRoutes.ts`；
  * 下游依赖：`HttpCore.ts`、`RelayRoutes.ts`、`utils/BoardAndRoomUtils.ts`、`utils/PathGuard.ts`。
  */
+import { createGroupFlow } from '../../flow/C3_Group.ts';
 import * as crypto from 'node:crypto';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
@@ -13,20 +14,17 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Bus } from '../../Bus.ts';
 import * as tracer from '../../trace/Tracer.ts';
 import * as channelPathUtils from '../../utils/BoardAndRoomUtils.ts';
-import * as focusBoardUtils from '../../utils/BoardAndRoomUtils.ts';
 import * as groupRoomUtils from '../../utils/BoardAndRoomUtils.ts';
 import * as docTextUtils from '../../utils/DocTextUtils.ts';
 import * as pathGuard from '../../utils/PathGuard.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as httpCore from './HttpCore.ts';
-import * as relayRoutes from './RelayRoutes.ts';
+import * as relayRoutes from './RelayDelivery.ts';
 
-//==========================================================
-//  1. 群聊上下文常量与附件安全辅助函数
-//==========================================================
 
-/** 群消息广播时携带的最近历史发言条数上限。 */
-const RECENT_CONTEXT_LIMIT = 8;
+// ======================================= 1. 群聊上下文常量与附件安全辅助函数 =======================================
+
+
 /** 全站附件上传单文件字节硬上限（100 MiB）。 */
 const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024;
 /** 清洗后展示与存储文件名的最大字符长度。 */
@@ -69,28 +67,6 @@ const EXT_TO_MIME_MAP = new Map<string, string>([
   ['.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
 ]);
 
-/** 读取指定群聊最近若干条历史发言作为上下文摘要。 */
-function readRecentGroupMessages(
-  bus: Bus, groupId: string,
-): readonly { readonly role: string; readonly sender: string; readonly text: string }[] {
-  try {
-    const rows = bus.CallFn({
-      from: 'ch_web_api', plugin: 'store', fn: 'queryAll',
-      args: [{
-        sql: 'SELECT role, sender, content FROM bot_messages WHERE bot_id = ? ORDER BY created_at DESC LIMIT ?',
-        params: [groupId, RECENT_CONTEXT_LIMIT],
-      }],
-      reason: '读取多 AI 群聊最近几条发言作为广播上下文',
-    });
-    return [...rows].reverse().map((r) => ({
-      role: typeof r.role === 'string' && r.role.length > 0 ? r.role : 'assistant',
-      sender: typeof r.sender === 'string' && r.sender.length > 0 ? r.sender : 'user',
-      text: (typeof r.content === 'string' ? r.content : '').slice(0, 600),
-    }));
-  } catch {
-    return [];
-  }
-}
 
 /** 清洗上传附件文件名并限制最大长度。 */
 function sanitizeAttachmentFileName(rawName: string): string {
@@ -363,9 +339,8 @@ function mapAttachmentError(err: unknown): { readonly statusCode: number; readon
   return { statusCode: 500, errorText: '附件服务内部处理失败，请稍后重试' };
 }
 
-//==========================================================
-//  2. 多 AI 群聊、全站聊天 SSE 与附件托管路由注册
-//==========================================================
+
+// ======================================= 2. 多 AI 群聊、全站聊天 SSE 与附件托管路由注册 =======================================
 
 /** 注册多 AI 群聊路由、全站聊天 SSE 流及全站附件托管路由。 */
 export function registerGroupAndAttachmentRoutes(deps: {
@@ -378,12 +353,7 @@ export function registerGroupAndAttachmentRoutes(deps: {
     app, bus, path: '/api/chat/events',
     initial: () => ({ ready: { ok: true }, typing_snapshot: groupRoomUtils.readAllActiveTypersSnapshot() }),
   });
-  const setMemberTyping = (
-    botId: string, memberId: string, memberName: string, active: boolean, sessionId?: string,
-  ): void => {
-    if (active) groupRoomUtils.markChatTypingStarted({ botId, memberId, memberName, sessionId });
-    else groupRoomUtils.markChatTypingCleared({ botId, memberId, memberName });
-  };
+
   const unsubChat = groupRoomUtils.subscribeChatMessageEvents((payload) => {
     broadcast({ event: 'message_created', payload });
   });
@@ -396,189 +366,7 @@ export function registerGroupAndAttachmentRoutes(deps: {
   app.addHook('onClose', async () => { unsubChat(); unsubTyping(); unsubUi(); });
 
 
-  type GroupRoom = NonNullable<ReturnType<typeof groupRoomUtils.normalizeGroupRoom>>;
-
-  /** 将单条群消息向命中的各成员分派（本机模型 / 长轮询 / Webhook）。 */
-  const fanOutGroupMessage = async (input: {
-    readonly room: GroupRoom;             /** 目标群聊配置 */
-    readonly senderName: string;          /** 当前发言人名 */
-    readonly excludeMemberId?: string;    /** 需跳过的发言成员 ID */
-    readonly text: string;                /** 发言正文 */
-    readonly hop: number;                 /** 当前互聊轮次 */
-    readonly sessionId: string;           /** 关联会话编号 */
-  }): Promise<number> => {
-    const targets = groupRoomUtils.resolveTargetMembers({
-      room: input.room, text: input.text, excludeMemberId: input.excludeMemberId,
-    });
-    if (targets.length === 0) return 0;
-
-    const recentMessages = readRecentGroupMessages(bus, input.room.id);
-    const recentText = recentMessages.map((m) => `[${m.sender}]: ${m.text}`).join('\n');
-    const headerLine = `【多AI群聊 · ${input.room.name} | 第 ${String(input.hop)}/${String(input.room.maxAiHops)} 轮`
-      + ` | 发言人：${input.senderName}】`;
-    const relayPrompt = [
-      headerLine,
-      input.text, '',
-      recentText.length > 0 ? `--- 近期群聊记录 ---\n${recentText}` : '',
-      '--- 群协作规则 ---',
-      '1. 如你有新观点、执行结果或对其他 AI 的补充指导，请直接回复；',
-      '2. 若无新补充请只回复 [PASS] 保持安静，避免群内刷屏；',
-      '3. 如需把讨论收敛到聚焦画布，可调用 focus_set 点亮本群 1~5 张工作卡。',
-    ].filter((line) => line.length > 0).join('\n');
-
-    const configSnap = bus.ReadVal({
-      from: 'ch_web_api', plugin: 'resources', key: 'config', reason: '群消息派发时读取最新机器人配置以统一支持本地模型/agy_cli/中继/Webhook',
-    });
-    let dispatched = 0;
-    for (const member of targets) {
-      const linkedBot = configSnap.bots.find((b) => (
-        (member.botId.length > 0 && b.id === member.botId) || b.id === member.id || b.name === member.name
-      ));
-      let effectiveMode = member.mode;
-      let effectiveWorkerId = member.workerId;
-      let effectiveWebhookUrl = member.webhookUrl;
-      let effectiveWebhookProxy = member.webhookProxy;
-      let effectiveWebhookToken = member.webhookToken;
-      if (linkedBot !== undefined) {
-        const botRelay = typeof linkedBot.relayWorker === 'string' ? linkedBot.relayWorker.trim() : '';
-        let extRelay = '';
-        if (linkedBot.model.startsWith('external/')) {
-          extRelay = linkedBot.model.slice('external/'.length).trim();
-        }
-        const enabledHook = (linkedBot.webhooks ?? []).find((h) => h.enabled && h.url.trim().length > 0);
-        if (enabledHook !== undefined) {
-          effectiveMode = 'webhook';
-          effectiveWebhookUrl = enabledHook.url.trim();
-          effectiveWebhookProxy = enabledHook.proxy || effectiveWebhookProxy;
-          effectiveWebhookToken = enabledHook.token || effectiveWebhookToken;
-        } else if (botRelay.length > 0 || extRelay.length > 0) {
-          effectiveMode = 'relay';
-          effectiveWorkerId = botRelay || extRelay;
-        }
-      }
-
-      if (effectiveMode === 'bot' && linkedBot !== undefined) {
-        dispatched += 1;
-        setMemberTyping(input.room.id, member.id, member.name, true, input.sessionId);
-        void (async () => {
-          try {
-            const outcome = await bus.CallFn({
-              from: 'ch_web_api', plugin: 'bots', fn: 'receiveMessage',
-              args: [{
-                botId: linkedBot.id, channel: 'group', sender: input.senderName,
-                scopeKey: `group:${input.room.id}`, text: relayPrompt, sessionKind: 'work',
-              }],
-              reason: `多AI群聊(${input.room.name})静默直连调用本机机器人 ${linkedBot.name}（不污染其单聊）`,
-            });
-            let finalRes;
-            if (outcome?.turn !== undefined) finalRes = await outcome.turn.runResult;
-            const isFailed = finalRes !== undefined && (finalRes.state === 'failed' || finalRes.state === 'stopped');
-            let replyText = '';
-            if (!isFailed && typeof finalRes?.reply === 'string') replyText = finalRes.reply.trim();
-            if (replyText.length > 0 && !replyText.startsWith('Unable to connect')) {
-              await acceptMemberReply({
-                room: input.room, memberId: member.id, memberName: member.name,
-                text: replyText, hop: input.hop, sessionId: input.sessionId,
-              });
-            } else {
-              setMemberTyping(input.room.id, member.id, member.name, false);
-            }
-          } catch (err) {
-            setMemberTyping(input.room.id, member.id, member.name, false);
-            console.warn(`[groups] 本机机器人 ${member.name} 回复失败：${recordUtils.getErrorMessage(err)}`);
-          }
-        })();
-      } else if (effectiveMode === 'relay') {
-        const wid = effectiveWorkerId || member.name;
-        const groupMeta = {
-          groupId: input.room.id, groupName: input.room.name, memberId: member.id,
-          memberName: member.name, hop: input.hop, maxAiHops: input.room.maxAiHops,
-        };
-        relayRoutes.execRelaySql(
-          bus, relayRoutes.SQL_INS_RELAY,
-          [
-            wid, input.room.id, 'group', input.sessionId, relayPrompt,
-            JSON.stringify(groupMeta), JSON.stringify(['web']), 'pending', '', Date.now(), 0,
-          ],
-          `多AI群聊(${input.room.name})向长轮询成员 ${wid} 投递消息`,
-        );
-        notifyRelayWaiters({ workerId: wid });
-        setMemberTyping(input.room.id, member.id, member.name, true, input.sessionId);
-        dispatched += 1;
-      } else if (effectiveMode === 'webhook' && effectiveWebhookUrl.length > 0) {
-        dispatched += 1;
-        setMemberTyping(input.room.id, member.id, member.name, true, input.sessionId);
-        const payload = {
-          event: 'group.message', groupId: input.room.id, groupName: input.room.name, memberId: member.id,
-          memberName: member.name, sender: input.senderName, text: input.text, hop: input.hop,
-          maxAiHops: input.room.maxAiHops, recentMessages,
-          replyEndpoint: `/api/groups/${encodeURIComponent(input.room.id)}/member-reply`,
-        };
-        void groupRoomUtils
-          .dispatchWebhookWithProxy({
-            url: effectiveWebhookUrl, proxy: effectiveWebhookProxy, token: effectiveWebhookToken, payload,
-          })
-          .then(async (whRes) => {
-            if (!whRes.ok) {
-              setMemberTyping(input.room.id, member.id, member.name, false);
-              console.warn(`[groups] Webhook 推送 ${member.name} 失败：${whRes.error}`);
-              return;
-            }
-            if (whRes.replyText.length > 0 && !groupRoomUtils.isPassReply(whRes.replyText)) {
-              await acceptMemberReply({
-                room: input.room, memberId: member.id, memberName: member.name,
-                text: whRes.replyText, hop: input.hop, sessionId: input.sessionId,
-              });
-            } else if (whRes.replyText.length > 0) {
-              setMemberTyping(input.room.id, member.id, member.name, false);
-            }
-          })
-          .catch((err: unknown) => {
-            setMemberTyping(input.room.id, member.id, member.name, false);
-            console.warn(`[groups] Webhook 处理 ${member.name} 异常：${recordUtils.getErrorMessage(err)}`);
-          });
-      }
-    }
-    return dispatched;
-  };
-
-  /** 接纳群成员回复：落盘 bot_messages、同步聚焦卡并在未超 maxAiHops 时继续互聊。 */
-  const acceptMemberReply = async (input: {
-    readonly room: GroupRoom;          /** 所属群聊对象 */
-    readonly memberId: string;         /** 成员编号 */
-    readonly memberName: string;       /** 成员名称 */
-    readonly text: string;             /** 回复正文 */
-    readonly hop: number;              /** 当前跳数 */
-    readonly sessionId?: string;       /** 可选会话编号 */
-    readonly focusCards?: unknown;     /** 可选附带聚焦卡片 */
-  }): Promise<{ readonly skipped: boolean; readonly deliveredCount: number; readonly sessionId: string }> => {
-    setMemberTyping(input.room.id, input.memberId, input.memberName, false);
-    if (groupRoomUtils.isPassReply(input.text)) {
-      return { skipped: true, deliveredCount: 0, sessionId: input.sessionId ?? '' };
-    }
-    const webRes = await relayRoutes.appendWebSessionMessage({
-      bus, sessionId: input.sessionId ?? '', botId: input.room.id, sourceChannel: 'group',
-      role: 'assistant', text: `**【${input.memberName}】**\n\n${input.text.trim()}`,
-    });
-    if (Array.isArray(input.focusCards) && input.focusCards.length > 0) {
-      const normalized = input.focusCards
-        .map((c) => focusBoardUtils.normalizeSingleFocusCard(c, 'ai'))
-        .filter((c) => c !== undefined);
-      if (normalized.length > 0) {
-        focusBoardUtils.applyNextTurnFocus({
-          bus, from: 'ch_web_api', botId: input.room.id, nextCards: normalized, turnSessionId: webRes.sessionId,
-        });
-      }
-    }
-    let deliveredCount = 0;
-    if (input.hop < input.room.maxAiHops) {
-      deliveredCount = await fanOutGroupMessage({
-        room: input.room, senderName: input.memberName, excludeMemberId: input.memberId,
-        text: input.text.trim(), hop: input.hop + 1, sessionId: webRes.sessionId,
-      });
-    }
-    return { skipped: false, deliveredCount, sessionId: webRes.sessionId };
-  };
+  const { fanOutGroupMessage, acceptMemberReply } = createGroupFlow({ bus, notifyRelayWaiters });
 
   // 2. 多 AI 群聊 CRUD、群发与异步回调路由
   app.get('/api/groups', async (req) => {

@@ -1,7 +1,6 @@
 /**
- * 积木 AI 机器人隔离记忆、主动陪伴、飞书出站发送与聚焦画布内建工具集（归属 `plugins/builtin-tools`）：
- * 1. 提供 7 项高阶协作与陪伴工具：`memory_list` / `memory_read` / `memory_write` /
- *    `read_channel_history` / `push_message` / `feishu_send_file` / `focus_set`；
+ * 玄圭 AI 机器人隔离记忆、主动陪伴、飞书出站发送与聚焦画布内建工具集（归属 `plugins/builtin-tools`）：
+ * 1. 提供记忆检索、原文读取、时序更新、渠道历史、主动推送、飞书文件发送和画布控制工具；
  * 2. 严格实施人头记忆域隔离（外部飞书绑定机器人仅读写 `bot_<id>`，其余归属 `master`）与目标越权拦截；
  * 3. 核心导出：`构造记忆与陪伴工具清单`、`构造飞书发送工具清单`、`buildFocusSetToolSpec`。
  * 上游调用方：`builtin-tools/Index.ts`（工具装配）、`src/plugins/bots/`（提示词注入人头记忆索引）；
@@ -67,9 +66,8 @@ function parseViewportFromArgs(
 /** 规范化后的单张聚焦画布卡片结构类型。 */
 type FocusCard = NonNullable<ReturnType<typeof focusBoardUtils.normalizeSingleFocusCard>>;
 
-//==========================================================
-//  1. 机器人隔离记忆与主动陪伴工具
-//==========================================================
+
+// ======================================= 1. 机器人隔离记忆与主动陪伴工具 =======================================
 
 /**
  * 解析当前会话归属的机器人记忆隔离域：外部客户会话彻底禁读记忆，非主人隔离至 `guest_<id>` / `bot_<id>`，
@@ -155,10 +153,43 @@ async function collectMemoryFiles(currentDir: string, prefix: string): Promise<s
   return out;
 }
 
-/**
- * 构造 5 项记忆与主动陪伴内建工具（`memory_list` / `memory_read` / `memory_write` /
- * `read_channel_history` / `push_message`），供 `builtin-tools/Index.ts` 注册。
- */
+
+/** 优先读取 VGR 原文和关系，服务不可用时只读本地记忆库。建议英文名 readVgrPassage。 */
+async function 读取记忆原文(input: {
+  readonly docId: string;                                                 /** 已校验的原文编号 */
+  readonly config: ReturnType<typeof vgrMemorySync.readVgrSyncConfig>;    /** VGR 服务与本地库位置 */
+}): Promise<Record<string, unknown>> {
+  const { docId, config } = input;
+  if (config.autoSyncEnabled) {
+    try {
+      const res = await fetch(`${config.upstreamUrl}/passages/${docId}`, { signal: AbortSignal.timeout(4_000) });
+      if (res.ok) {
+        const body: unknown = await res.json();
+        return recordUtils.toPlainObject(body);
+      }
+    } catch {
+      // VGR 请求失败或响应无法解析时，继续查询本地库。
+    }
+  }
+
+  if (!config.dbPath || !fs.existsSync(config.dbPath)) return {};
+  const db = new sqlite.Database(config.dbPath, { readonly: true });
+  try {
+    const stmt = db.prepare<Record<string, unknown>, [number]>(
+      'SELECT id, source, scope, bot, customer, session, title, text, at FROM docs WHERE id = ? LIMIT 1',
+    );
+    try {
+      return { passage: stmt.get(Number(docId)) };
+    } finally {
+      stmt.finalize();
+    }
+  } finally {
+    db.close();
+  }
+}
+
+
+/** 构造记忆与主动陪伴工具，供 `builtin-tools/Index.ts` 注册。 */
 export function 构造记忆与陪伴工具清单(deps: { readonly bus: Bus }): ToolSpec[] {
   const { bus } = deps;
   return [
@@ -488,18 +519,24 @@ export function 构造记忆与陪伴工具清单(deps: { readonly bus: Bus }): 
               body: JSON.stringify(payload), signal: AbortSignal.timeout(5_000),
             });
             if (res.ok) {
-              const data = recordUtils.toPlainObject(await res.json() as unknown);
+              const body: unknown = await res.json();
+              const data = recordUtils.toPlainObject(body);
               const rawHits = Array.isArray(data.hits) ? data.hits : [];
               const hits = rawHits.map((item) => {
                 const rec = recordUtils.toPlainObject(item);
                 const id = Number(rec.id ?? 0);
-                return {
+                const hit: Record<string, unknown> = {
                   ptr: `vgr:${String(id)}`, title: rec.title, scope: rec.scope, bot: rec.bot,
                   score: rec.score, at: rec.at, snippet: rec.snippet,
-                  ...(Array.isArray(rec.relations) && rec.relations.length > 0 ? { relations: rec.relations } : {}),
                 };
+                if (Array.isArray(rec.relations) && rec.relations.length > 0) {
+                  hit.relations = rec.relations;
+                }
+                return hit;
               });
-              return JSON.stringify({ ok: true, engine: 'vgr', scope, customer: identity.vgrCustomer, hits, relations: data.relations ?? [] });
+              return JSON.stringify({
+                ok: true, engine: 'vgr', scope, customer: identity.vgrCustomer, hits, relations: data.relations ?? [],
+              });
             }
           } catch { /* VGR 离线时自动降级本地只读 SQLite 检索 */ }
         }
@@ -510,16 +547,21 @@ export function 构造记忆与陪伴工具清单(deps: { readonly bus: Bus }): 
         if (vgrCfg.dbPath.length > 0 && fs.existsSync(vgrCfg.dbPath)) {
           const db = new sqlite.Database(vgrCfg.dbPath, { readonly: true });
           try {
-            const stmt = db.prepare(
+            const stmt = db.prepare<Record<string, unknown>, [string, string, string, number]>(
               'SELECT id, scope, bot, title, substr(text, 1, 240) AS snippet, at FROM docs '
               + "WHERE ((scope = 'history' AND customer = ?) OR scope = 'knowledge') "
               + 'AND (title LIKE ? OR text LIKE ?) ORDER BY at DESC, id DESC LIMIT ?',
             );
             let rows: Array<Record<string, unknown>>;
-            try { rows = stmt.all(identity.vgrCustomer, likePattern, likePattern, limit) as Array<Record<string, unknown>>; }
-            finally { stmt.finalize(); }
+            try {
+              rows = stmt.all(identity.vgrCustomer, likePattern, likePattern, limit);
+            } finally {
+              stmt.finalize();
+            }
             for (const r of rows) {
-              fallbackHits.push({ ptr: `vgr:${String(r.id)}`, title: r.title, scope: r.scope, bot: r.bot, at: r.at, snippet: r.snippet });
+              fallbackHits.push({
+                ptr: `vgr:${String(r.id)}`, title: r.title, scope: r.scope, bot: r.bot, at: r.at, snippet: r.snippet,
+              });
             }
           } catch { /* 忽略缺表异常 */ } finally { db.close(); }
         }
@@ -528,7 +570,8 @@ export function 构造记忆与陪伴工具清单(deps: { readonly bus: Bus }): 
             from: 'builtin-tools', plugin: 'store', fn: 'queryAll',
             args: [{
               sql: 'SELECT m.session_id, m.seq, m.role, substr(m.text, 1, 240) AS snippet, m.timestamp, s.bot_id '
-                + "FROM messages m JOIN sessions s ON m.session_id = s.id WHERE s.bot_id = ? AND m.role IN ('user','assistant') "
+                + 'FROM messages m JOIN sessions s ON m.session_id = s.id '
+                + "WHERE s.bot_id = ? AND m.role IN ('user','assistant') "
                 + 'AND m.text LIKE ? ORDER BY m.timestamp DESC LIMIT ?',
               params: [identity.targetBotId, likePattern, limit],
             }],
@@ -563,34 +606,12 @@ export function 构造记忆与陪伴工具清单(deps: { readonly bus: Bus }): 
         const vgrMatch = /^vgr:([1-9]\d{0,15})$/u.exec(ptr);
         if (vgrMatch !== null) {
           const docId = vgrMatch[1] ?? '';
-          const vgrCfg = vgrMemorySync.readVgrSyncConfig(bus, domain.config);
-          let passage: Record<string, unknown> | undefined;
-          let relations: unknown[] = [];
-          let expiredRelations: unknown[] = [];
-          if (vgrCfg.autoSyncEnabled) {
-            try {
-              const res = await fetch(`${vgrCfg.upstreamUrl}/passages/${docId}`, { signal: AbortSignal.timeout(4_000) });
-              if (res.ok) {
-                const body = recordUtils.toPlainObject(await res.json() as unknown);
-                passage = recordUtils.toPlainObject(body.passage);
-                if (Array.isArray(body.relations)) relations = body.relations;
-                if (Array.isArray(body.expiredRelations)) expiredRelations = body.expiredRelations;
-              }
-            } catch { /* 回退只读 SQLite */ }
-          }
-          if (passage === undefined && vgrCfg.dbPath.length > 0 && fs.existsSync(vgrCfg.dbPath)) {
-            const db = new sqlite.Database(vgrCfg.dbPath, { readonly: true });
-            try {
-              const stmt = db.prepare(
-                'SELECT id, source, scope, bot, customer, session, title, text, at FROM docs WHERE id = ? LIMIT 1',
-              );
-              let row: Record<string, unknown> | null;
-              try { row = stmt.get(Number(docId)) as Record<string, unknown> | null; }
-              finally { stmt.finalize(); }
-              if (row !== null) passage = row;
-            } finally { db.close(); }
-          }
-          if (passage === undefined || Object.keys(passage).length === 0) {
+          const body = await 读取记忆原文({ docId, config: vgrMemorySync.readVgrSyncConfig(bus, domain.config) });
+          const passage = recordUtils.toPlainObject(body.passage);
+          const relations: unknown[] = Array.isArray(body.relations) ? body.relations : [];
+          const expired = body.expiredRelations;
+          const expiredRelations: unknown[] = Array.isArray(expired) ? expired : [];
+          if (Object.keys(passage).length === 0) {
             return JSON.stringify({ ok: false, error: '未找到指定原文抽屉', ptr });
           }
           const pScope = typeof passage.scope === 'string' ? passage.scope : 'history';
@@ -600,7 +621,8 @@ export function 构造记忆与陪伴工具清单(deps: { readonly bus: Bus }): 
           }
           const rawText = typeof passage.text === 'string' ? passage.text : '';
           return JSON.stringify({
-            ok: true, ptr, title: passage.title, scope: pScope, bot: passage.bot, session: passage.session, at: passage.at,
+            ok: true, ptr, title: passage.title, scope: pScope,
+            bot: passage.bot, session: passage.session, at: passage.at,
             text: rawText.slice(0, MAX_READ_CHARS), relations,
             ...(expiredRelations.length > 0 ? { expiredRelations } : {}),
           });
@@ -618,30 +640,40 @@ export function 构造记忆与陪伴工具清单(deps: { readonly bus: Bus }): 
           });
           if (sessRow === undefined) return JSON.stringify({ ok: false, error: '目标会话不存在', ptr });
           let metaObj: Record<string, unknown> = {};
-          try { metaObj = recordUtils.toPlainObject(JSON.parse(String(sessRow.meta_json ?? '{}')) as unknown); } catch { /* ignore */ }
+          try {
+            const metaJson = typeof sessRow.meta_json === 'string' ? sessRow.meta_json : '{}';
+            metaObj = recordUtils.toPlainObject(JSON.parse(metaJson));
+          } catch {
+            // 旧会话可能没有可解析的扩展字段。
+          }
           if (metaObj.sessionAudience === 'external' || metaObj.channel === 'workspace-api') {
             throw new Error(`权限拦截：禁止经 memory_drawer_read 读取外部客户沙箱会话 ${sid}`);
           }
-          const targetBot = String(sessRow.bot_id ?? '');
+          const targetBot = typeof sessRow.bot_id === 'string' ? sessRow.bot_id : '';
           const accessibleSubs = new Set(channelPathUtils.listAccessibleSubBotIds({
             config: domain.config, botId: domain.botId, isMaster: identity.isMaster,
           }));
-          const isExternalTarget = channelPathUtils.isExternalFeishuBoundBot({ config: domain.config, botId: targetBot });
-          const canRead = identity.isMaster
-            ? (!isExternalTarget || accessibleSubs.has(targetBot) || targetBot === domain.botId)
-            : (targetBot === domain.botId || accessibleSubs.has(targetBot));
+          const isExternalTarget = channelPathUtils.isExternalFeishuBoundBot({
+            config: domain.config, botId: targetBot,
+          });
+          const canRead = targetBot === domain.botId || accessibleSubs.has(targetBot)
+            || (identity.isMaster && !isExternalTarget);
           if (!canRead) throw new Error(`权限拦截：无权跨机器人读取会话原文抽屉 ${ptr}`);
 
           const msgRows = bus.CallFn({
             from: 'builtin-tools', plugin: 'store', fn: 'queryAll',
             args: [{
-              sql: 'SELECT seq, role, text, timestamp FROM messages WHERE session_id = ? AND seq >= ? AND seq <= ? ORDER BY seq ASC LIMIT 40',
+              sql: 'SELECT seq, role, text, timestamp FROM messages WHERE session_id = ? '
+                + 'AND seq >= ? AND seq <= ? ORDER BY seq ASC LIMIT 40',
               params: [sid, startSeq, endSeq],
             }],
             reason: '按指针区间展开一字不改原始对话抽屉',
           });
           const joined = msgRows
-            .map((r) => `#${String(r.seq)} [${String(r.role)}] ${String(r.text ?? '')}`)
+            .map((r) => {
+              const text = typeof r.text === 'string' ? r.text : '';
+              return `#${String(r.seq)} [${String(r.role)}] ${text}`;
+            })
             .join('\n\n')
             .slice(0, MAX_READ_CHARS);
           return JSON.stringify({ ok: true, ptr, sessionId: sid, count: msgRows.length, text: joined });
@@ -684,28 +716,34 @@ export function 构造记忆与陪伴工具清单(deps: { readonly bus: Bus }): 
         if (isKnowledge && !identity.isMaster) throw new Error('权限拦截：仅主人会话允许修改知识库时序关系');
         const space = isKnowledge ? `k:${identity.botId}` : `h:${identity.vgrCustomer}`;
         const expireOnly = newObj.length === 0 || newObj === '__EXPIRE__';
-        const endpoint = expireOnly ? '/relations/invalidate' : '/relations/supersede';
-        const body = expireOnly
-          ? { space, subj, pred, ...(oldObj.length > 0 ? { obj: oldObj } : {}) }
-          : { space, subj, pred, newObj, ...(oldObj.length > 0 ? { oldObj } : {}) };
+        const action = expireOnly ? 'invalidate' : 'supersede';
+        const body: Record<string, string> = { space, subj, pred };
+        if (!expireOnly) {
+          body.newObj = newObj;
+        }
+        if (oldObj.length > 0) {
+          const key = expireOnly ? 'obj' : 'oldObj';
+          body[key] = oldObj;
+        }
 
-        const res = await fetch(`${vgrCfg.upstreamUrl}${endpoint}`, {
+        const res = await fetch(`${vgrCfg.upstreamUrl}/relations/${action}`, {
           method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify(body), signal: AbortSignal.timeout(5_000),
         });
-        const data = recordUtils.toPlainObject(await res.json().catch(() => ({})) as unknown);
+        const response: unknown = await res.json().catch(() => ({}));
+        const data = recordUtils.toPlainObject(response);
         if (!res.ok || data.ok === false) {
-          throw new Error(recordUtils.readStringField({ record: data, keys: ['error'] }) || `时序更新失败（HTTP ${String(res.status)}）`);
+          const error = recordUtils.readStringField({ record: data, keys: ['error'] });
+          throw new Error(error || `时序更新失败（HTTP ${String(res.status)}）`);
         }
-        return JSON.stringify({ ...data, space, subj, pred, action: expireOnly ? 'invalidate' : 'supersede' });
+        return JSON.stringify({ ...data, space, subj, pred, action });
       },
     },
   ];
 }
 
-//==========================================================
-//  2. 飞书文件与全媒体发送内建工具
-//==========================================================
+
+// ======================================= 2. 飞书文件与全媒体发送内建工具 =======================================
 
 /**
  * 解析当前会话对应的默认飞书目标 `chatId` / `open_id`。
@@ -881,9 +919,8 @@ export function 构造飞书发送工具清单(deps: { readonly bus: Bus }): Too
   }];
 }
 
-//==========================================================
-//  3. 聚焦画布实时增删改内建工具（focus_set）
-//==========================================================
+
+// ======================================= 3. 聚焦画布实时增删改内建工具（focus_set） =======================================
 
 /** 为 AI 点亮的聚焦卡按标题匹配既有工作清单项，未命中时自动创建并绑定 ID（复用现有清单零新表）。 */
 function bindOrCreateChecklistCard(
@@ -1084,9 +1121,8 @@ export function buildFocusSetToolSpec(deps: { readonly bus: Bus }): ToolSpec {
   };
 }
 
-//==========================================================
-//  4. 前端全嘴控界面自控内建工具（ui_control，前后台会话通用）
-//==========================================================
+
+// ======================================= 4. 前端全嘴控界面自控内建工具（ui_control，前后台会话通用） =======================================
 
 /** 允许 `ui_control` 切换的一级主导航页签白名单。 */
 const ALLOWED_UI_NAVS = new Set(['bots', 'workspace', 'checklist', 'knowledge', 'settings']);

@@ -14,9 +14,8 @@ import type { ChecklistItem } from '../../types/DomainTypes.ts';
 import { extractErrorMessage } from '../../utils/CommonUtils.ts';
 import { computeChecklistStatsMap, getChecklistAncestors } from './ChecklistTreeHelper.ts';
 
-//==========================================================
-// 1. 模块状态与属性契约
-//==========================================================
+
+// ======================================= 1. 模块状态与属性契约 =======================================
 
 /** 记录已消费的子任务聚焦脉冲序号，避免普通切换或重挂时重复抢焦滚动。 */
 let lastConsumedFocusTick = 0;
@@ -32,9 +31,7 @@ export interface ChecklistSubtaskSectionProps {
 }
 
 
-//==========================================================
-// 2. 父任务面包屑导航组件
-//==========================================================
+// ======================================= 2. 父任务面包屑导航组件 =======================================
 
 /** 渲染当前子任务顶部的祖先面包屑导航与「升为根任务」按钮。 */
 export function ChecklistParentBreadcrumb(props: ChecklistParentBreadcrumbProps): JSX.Element | null {
@@ -77,9 +74,8 @@ export function ChecklistParentBreadcrumb(props: ChecklistParentBreadcrumbProps)
   );
 }
 
-//==========================================================
-// 3. 直属子任务列表与极速创建区块
-//==========================================================
+
+// ======================================= 3. 直属子任务列表与极速创建区块 =======================================
 
 /** 渲染当前任务的「子任务（已完成/总数）」交互区块与极速单行新增栏。 */
 export function ChecklistSubtaskSection(props: ChecklistSubtaskSectionProps): JSX.Element {

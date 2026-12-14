@@ -11,9 +11,8 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-//==========================================================
-//  1. 排除清单、类型契约与内置脱敏泄露规则
-//==========================================================
+
+// ======================================= 1. 排除清单、类型契约与内置脱敏泄露规则 =======================================
 
 /** 仓库根目录绝对路径。 */
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
@@ -214,9 +213,8 @@ const BUILTIN_LEAK_RULES: readonly { readonly id: string; readonly severity: Lea
   { id: 'local-user-path', severity: 'paranoia', regex: /(?:[A-Za-z]:\\Users\\[^\\\s'"]+|\/(?:Users|home)\/[^/\s'"]+)/gu },
 ];
 
-//==========================================================
-//  2. 路径排除判定、参数解析与私有规则加载
-//==========================================================
+
+// ======================================= 2. 路径排除判定、参数解析与私有规则加载 =======================================
 
 /** 格式化永不回显原文的脱敏命中摘要。 */
 export function formatRedactedHitDetail(matchedText: string): string {
@@ -311,9 +309,8 @@ export function loadLocalAuditRules(input: LoadLocalRulesInput): CompiledLocalRu
   return { ...compileLocalRulesConfig(JSON.parse(rawText), rawText), sourceFile: target };
 }
 
-//==========================================================
-//  3. 目录零泄露扫描与干净发布导出主流程
-//==========================================================
+
+// ======================================= 3. 目录零泄露扫描与干净发布导出主流程 =======================================
 
 /** 扫描目标目录执行全量零泄露脱敏检测（绝不回显命中的真实密钥或路径原文）。 */
 export function scanDirectoryForLeaks(input: ScanDirectoryForLeaksInput): LeakScanResult {

@@ -11,16 +11,14 @@ import * as path from 'node:path';
 import { Database } from 'bun:sqlite';
 import type * as fastify from 'fastify';
 import * as dbUpgrade from '../Db_Upgrade.js';
-import * as mainEntry from '../../src/Flow_A1_Main.ts';
+import * as mainEntry from '../../src/flow.ts';
 import * as harnessPrompt from '../../src/plugins/bots/HarnessPrompt.ts';
 import * as httpTrace from '../../src/plugins/ch_web_api/HttpCore.ts';
 import * as recordUtils from '../../src/utils/RecordUtils.ts';
 import * as h from './ProbeHarness.ts';
 
 
-//==========================================================
-//  1. 多工作区、安全隔离、老库迁移与会话归档/标题探针
-//==========================================================
+// ======================================= 1. 多工作区、安全隔离、老库迁移与会话归档/标题探针 =======================================
 
 /** 串联执行 Workspaces 插件主闭环、老库迁移、深度安全隔离及会话归档/自动标题全量探针。 */
 export async function 检查工作区插件闭环(input: {
@@ -431,9 +429,8 @@ export async function 检查工作区插件闭环(input: {
     });
 }
 
-//==========================================================
-//  2. 工作清单（Checklist）插件与 AI 工具闭环探针
-//==========================================================
+
+// ======================================= 2. 工作清单（Checklist）插件与 AI 工具闭环探针 =======================================
 
 /** 执行工作清单插件全量离线闭环自检探针（门控、鉴权、meta 递增、CRUD、记录块、删父升子级与 4 AI 工具）。 */
 export async function 检查工作清单插件闭环(input: {
@@ -543,9 +540,8 @@ export async function 检查工作清单插件闭环(input: {
     });
 }
 
-//==========================================================
-//  3. 后台定时扫描（Scheduler）与画布提示词契约探针
-//==========================================================
+
+// ======================================= 3. 后台定时扫描（Scheduler）与画布提示词契约探针 =======================================
 
 /** 执行内嵌画布提示词契约与后台定时扫描插件全量离线闭环探针。 */
 export async function 检查定时扫描插件闭环(input: {

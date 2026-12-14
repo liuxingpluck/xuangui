@@ -17,9 +17,8 @@ import { useUiStore } from '../../stores/UiStore.ts';
 import type { ChecklistItem } from '../../types/DomainTypes.ts';
 import { extractErrorMessage, formatRelativeTimeLabel } from '../../utils/CommonUtils.ts';
 
-//==========================================================
-// 1. 属性契约
-//==========================================================
+
+// ======================================= 1. 属性契约 =======================================
 
 /** 进展记录块区组件属性契约。 */
 export interface ChecklistBlockListProps {
@@ -27,9 +26,7 @@ export interface ChecklistBlockListProps {
 }
 
 
-//==========================================================
-// 2. 进展记录块列表与按需折叠追加组件
-//==========================================================
+// ======================================= 2. 进展记录块列表与按需折叠追加组件 =======================================
 
 /** 渲染单条任务底部的「进展 / 记录块」时间列表与 TipTap 富文本追加框。 */
 export function ChecklistBlockList(props: ChecklistBlockListProps): JSX.Element {

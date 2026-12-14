@@ -8,7 +8,7 @@
 import * as antdIcons from '@ant-design/icons';
 import * as antd from 'antd';
 import * as react from 'react';
-import { useVoiceInput } from '../../Flow_C1_Voice.ts';
+import { useVoiceInput } from '../../flow.ts';
 
 /** 底部语音输入组件属性契约。 */
 export interface ComposerVoiceDockProps {

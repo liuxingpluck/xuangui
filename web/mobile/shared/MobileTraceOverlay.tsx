@@ -17,9 +17,8 @@ import { useSessionLogStore } from '../../stores/SessionLogStore.ts';
 import type { TracePayloadRef } from '../../types/Types.ts';
 import { copyWithToast, MobileIconBtn, useVisiblePoll } from './MobileSharedParts.tsx';
 
-//==========================================================
-// 常量定义与 JSON 格式化/展开集翻转辅助
-//==========================================================
+
+// ======================================= 常量定义与 JSON 格式化/展开集翻转辅助 =======================================
 
 /** 轨迹弹层自动追帧周期（1.5 秒）与载荷 JSON 最大展示字符上限（64KB）。 */
 const LIVE_LOG_POLL_MS = 1_500;
@@ -43,9 +42,8 @@ function flipKey(prev: Record<string, true>, id: string): Record<string, true> {
   return next;
 }
 
-//==========================================================
-// 手机端全屏树形执行轨迹弹层主组件
-//==========================================================
+
+// ======================================= 手机端全屏树形执行轨迹弹层主组件 =======================================
 
 /** 渲染手机端全屏 5 层线条树形执行轨迹弹层。 */
 export function MobileTraceOverlay(): ReactPortal | null {

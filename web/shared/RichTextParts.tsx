@@ -17,9 +17,8 @@ import * as attachmentApi from '../core/ApiClient.ts';
 import type * as attachmentLightbox from './AttachmentLightbox.tsx';
 import * as markdownBody from './MarkdownBody.tsx';
 
-//==========================================================
-// 扩展配置契约、正则常量与图片/附件 React NodeView
-//==========================================================
+
+// ======================================= 扩展配置契约、正则常量与图片/附件 React NodeView =======================================
 
 /** 图片节点扩展配置项契约（用于传递编辑器内点击图片触发灯箱的回调）。 */
 export interface ImageNodeExtensionOptions {
@@ -143,9 +142,8 @@ function AttachmentNodeView(props: tiptapReact.ReactNodeViewProps): react.JSX.El
   );
 }
 
-//==========================================================
-// TipTap 自定义扩展定义（ImageNode / AttachmentNode / 段落桥接）
-//==========================================================
+
+// ================================= TipTap 自定义扩展定义（ImageNode / AttachmentNode / 段落桥接） =================================
 
 /** 自定义内联图片原子节点（支持带鉴权缩略图预览、灯箱放大与 `![alt](src)` 无损双向往返）。 */
 const ImageNode = tiptapCore.Node.create<ImageNodeExtensionOptions>({
@@ -288,9 +286,8 @@ export function buildRichTextExtensions(input: {
   ];
 }
 
-//==========================================================
-// 富文本格式化工具栏组件（RichTextToolbar）
-//==========================================================
+
+// ======================================= 富文本格式化工具栏组件（RichTextToolbar） =======================================
 
 /** 工具栏当前格式激活态快照结构。 */
 interface ToolbarActiveState {

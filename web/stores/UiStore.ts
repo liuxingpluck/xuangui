@@ -11,9 +11,8 @@ import type * as types from '../types/Types.ts';
 import * as commonUtils from '../utils/CommonUtils.ts';
 import * as sessionLogStoreMod from './SessionLogStore.ts';
 
-//==========================================================
-// 主题常量、DOM 同步与后端偏好读写辅助
-//==========================================================
+
+// ======================================= 主题常量、DOM 同步与后端偏好读写辅助 =======================================
 
 /** 首帧防白闪主题缓存的 localStorage 键名。 */
 const THEME_CACHE_KEY = 'jb.theme';
@@ -80,9 +79,8 @@ async function loadNormalizedPrefs(fallbackTheme: types.ThemeMode): Promise<{
   }
 }
 
-//==========================================================
-// 全局界面状态契约与 Zustand 5 Store 实例
-//==========================================================
+
+// ======================================= 全局界面状态契约与 Zustand 5 Store 实例 =======================================
 
 /** 全局界面状态字段与动作契约。 */
 export interface UiStoreState {

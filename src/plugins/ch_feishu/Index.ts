@@ -4,9 +4,10 @@
  * 2. 提供全媒体出站发送引擎：支持 5 种来源（`base64` / `content` / `attachmentId` / `filePath` / `url`）与
  *    6 种飞书消息形态（`image` / `file` / `audio` / `media` / `post` / `card`），并内置敏感路径与 SSRF 硬防线；
  * 3. 核心导出：`ChFeishu`、`MAX_OUTBOUND_FILE_BYTES`、`resolveFeishuUploadFileType`、`sendOutboundFile`、`sendOutboundCard`。
- * 上游调用方：`src/Flow_A1_Main.ts`、`builtin-tools/CompanionOps.ts`、`ch_web_api/FeatureRoutes.ts`；
+ * 上游调用方：`src/flow/A1_Main.ts`、`builtin-tools/CompanionOps.ts`、`ch_web_api/FeatureRoutes.ts`；
  * 下游依赖：`ClientRuntime.ts`、`DedupeStore.ts`、`utils/BoardAndRoomUtils.ts`、`utils/PathGuard.ts`。
  */
+import { handleInboundEvent } from '../../flow/D2_Feishu.ts';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
@@ -33,9 +34,8 @@ import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as rt from './ClientRuntime.ts';
 import * as dedupeStore from './DedupeStore.ts';
 
-//==========================================================
-//  1. 出站媒体常量、安全校验与多来源加载器
-//==========================================================
+
+// ======================================= 1. 出站媒体常量、安全校验与多来源加载器 =======================================
 
 /** 飞书单文件上传硬上限（30 MiB）。 */
 export const MAX_OUTBOUND_FILE_BYTES = 30 * 1024 * 1024;
@@ -320,9 +320,8 @@ function toSanitizedHttpError(err: unknown, secrets: readonly string[]): HttpErr
   return createHttpError(statusCode, safeMsg);
 }
 
-//==========================================================
-//  2. 飞书出站消息投递、归档与全媒体/卡片发送引擎
-//==========================================================
+
+// ======================================= 2. 飞书出站消息投递、归档与全媒体/卡片发送引擎 =======================================
 
 /** 将已外发的媒体副本存档至 `channels/ch_feishu_<botId>/YYYY-MM-DD/attachments/` 并按需写入 Web 聊天流留痕。 */
 async function archiveAndRecordOutbound(input: {
@@ -587,9 +586,8 @@ export async function sendOutboundCard(params: {
   }
 }
 
-//==========================================================
-//  3. Cordis ChFeishu 渠道服务类
-//==========================================================
+
+// ======================================= 3. Cordis ChFeishu 渠道服务类 =======================================
 
 /** Cordis 飞书多应用渠道服务：负责入站事件调度、去重落盘、主动出站发送与连接状态观测。 */
 export class ChFeishu extends cordis.Service {
@@ -648,7 +646,13 @@ export class ChFeishu extends cordis.Service {
     this.runtime = new rt.FeishuClientRuntime({
       feishuConfig: this.feishuConfig,
       sdkFactory: config.sdkFactory,
-      onInboundEvent: (payload) => this.handleInboundEvent(payload),
+      onInboundEvent: async ({ entry, event }) => {
+        if (this.disposed) return;
+        await handleInboundEvent({
+          bus: this.bus, entry, event, config: this.feishuConfig,
+          runtime: this.runtime, dedupe: this.dedupe, pending: this.pendingReactions,
+        });
+      },
     });
 
     this.ctx.effect(() => async () => {
@@ -763,136 +767,5 @@ export class ChFeishu extends cordis.Service {
     const res = await sendOutboundCard({ bus: this.bus, ...target, input });
     void this.clearPendingReactions(input.chatId.trim());
     return res;
-  }
-
-  /**
-   * 处理单条飞书入站消息：纳管机器人路由、白名单过滤、SQLite 原子去重、媒体下载、1 秒合帧与尾条分片回复。
-   * 异常恢复：若在投递到 `bots.receiveMessage` 前发生瞬时失败，自动释放去重键以允许飞书重推；无论成败均撤回 Typing 表情。
-   */
-  private async handleInboundEvent(input: {
-    readonly entry: rt.FeishuAppRuntimeEntry;    /** 来源应用条目 */
-    readonly event: unknown;                     /** 原始事件载荷 */
-  }): Promise<void> {
-    if (this.disposed) return;
-    const entry = input.entry;
-    const secrets = this.feishuConfig.apps.map((item) => item.appSecret);
-    let claimed = false;
-    let delivered = false;
-    let reactionId = '';
-    let msgId = '';
-
-    try {
-      // 1. 按最新配置识别外部绑定机器人并执行入站解析与白名单门禁
-      const liveAppCfg = this.bus.ReadVal({
-        from: 'ch_feishu', plugin: 'resources', key: 'config', reason: '读取最新机器人配置以按 feishu_open_ids 精准分流入站飞书消息',
-      });
-      const rawEventObj = recordUtils.toPlainObject(input.event);
-      const rawMsgObj = recordUtils.toPlainObject(rawEventObj.message);
-      const rawSenderObj = recordUtils.toPlainObject(rawEventObj.sender);
-      const rawChatId = recordUtils.readNonEmptyText({ value: rawMsgObj.chat_id });
-      const rawSenderIdObj = recordUtils.toPlainObject(rawSenderObj.sender_id);
-      const rawSenderOpenId = recordUtils.readNonEmptyText({ value: rawSenderIdObj.open_id });
-      const boundBot = channelPathUtils.resolveBoundFeishuBot({
-        bots: liveAppCfg.bots, senderOpenId: rawSenderOpenId, chatId: rawChatId,
-      });
-      const botInfo = this.bus.CallFn({
-        from: 'ch_feishu', plugin: 'resources', fn: 'pickBot', args: [entry.app.botId],
-        reason: '读取目标机器人展示名称用于群聊 @ 过滤',
-      });
-      const botName = botInfo !== undefined ? botInfo.name : '';
-
-      const parsed = rt.parseInboundEvent({
-        event: input.event, appConfig: entry.app, ownerOpenIds: this.feishuConfig.ownerOpenIds,
-        botOpenId: entry.botOpenId, botName, isBoundTarget: boundBot !== undefined,
-      });
-      msgId = parsed.messageId;
-      if (!parsed.accepted) {
-        const noListConfigured = this.feishuConfig.ownerOpenIds.length === 0
-          && entry.app.allowedOpenIds.length === 0 && entry.app.allowAllUsers !== true;
-        if (parsed.reason === 'not_allowed' && noListConfigured) {
-          console.warn(
-            `[ch_feishu] 拒绝入站消息：owner_open_ids 与 allowed_open_ids 均为空且未开启 allow_all_users `
-            + `app=${entry.appIdPrefix} chat=${parsed.chatId}`,
-          );
-        } else if (parsed.reason === 'not_allowed') {
-          console.warn(`[ch_feishu] 拒绝非白名单用户 app=${entry.appIdPrefix} chat=${parsed.chatId}`);
-        }
-        return;
-      }
-
-
-      // 2. 原子抢占 SQLite 去重键、挂起 Typing 敲键盘表情并下载入站附件/引用父消息
-      claimed = this.dedupe.tryClaim({ messageId: parsed.messageId, appId: entry.app.appId, chatId: parsed.chatId });
-      if (!claimed) return;
-      entry.processedCount += 1;
-      reactionId = await this.runtime.addTypingReaction({ entry, messageId: parsed.messageId });
-
-      const targetBotId = boundBot !== undefined ? boundBot.id : entry.app.botId;
-      const resolved = await rt.resolveInboundContent({
-        client: entry.client, bus: this.bus, botId: targetBotId, parsed,
-        botOpenId: entry.botOpenId, botName, secrets,
-      });
-      if (resolved.text.length === 0) return;
-
-
-      // 3. 经 bots.receiveMessage 走 1 秒连发合帧通道，并标记已投递
-      const senderTag = parsed.senderOpenId.length > 0 ? parsed.senderOpenId : parsed.chatId;
-      const metadata = {
-        appId: entry.app.appId, appIdPrefix: entry.appIdPrefix, chatId: parsed.chatId, chatType: parsed.chatType,
-        messageId: parsed.messageId, parentId: parsed.parentId, senderOpenId: parsed.senderOpenId,
-        isOwner: parsed.isOwner, attachments: resolved.attachments,
-      };
-      const sourceLocation = tracer.ResolveEntryLocation('FEISHU im.message.receive_v1');
-      const outcome = await this.bus.CallFn({
-        from: 'ch_feishu', plugin: 'bots', fn: 'receiveMessage',
-        args: [{
-          channel: 'feishu', botId: targetBotId, sender: senderTag, text: resolved.text,
-          scopeKey: parsed.scopeKey, mergeKey: parsed.mergeKey, metadata,
-          entryTrace: {
-            channel: 'feishu', endpoint: 'FEISHU im.message.receive_v1', handler: 'ChFeishu.handleInboundEvent',
-            sourceLocation, callChain: ['ch_feishu.handleInboundEvent', 'bots.receiveMessage'],
-          },
-        }],
-        reason: '飞书入站消息经 bots.receiveMessage 1 秒合并后开跑会话',
-      });
-      delivered = true;
-
-
-      // 4. 仅由合帧窗口中的最后一条消息等待模型完成并分片回复飞书
-      if (outcome.index < outcome.count - 1) return;
-      const finalRow = await outcome.turn.runResult;
-      if (entry.client === undefined) return;
-      let replyText = '';
-      if (finalRow.state === 'done' && finalRow.reply.trim().length > 0) replyText = finalRow.reply.trim();
-      else if (finalRow.state === 'failed' && parsed.chatType === 'p2p') {
-        replyText = '处理消息时遇到服务内部异常，请稍后重试。';
-      }
-      if (replyText.length === 0) {
-        if (finalRow.state === 'done' && reactionId.length > 0 && msgId.length > 0) {
-          this.pendingReactions.set(msgId, { entry, chatId: parsed.chatId, reactionId });
-          reactionId = '';
-        }
-        return;
-      }
-      await rt.sendReply({
-        client: entry.client, chatId: parsed.chatId, text: replyText, replyToMessageId: parsed.messageId,
-      });
-    } catch (err) {
-      // 5. 异常脱敏记录；若投递前即失败则释放去重键允许后续重试
-      const safeMsg = rt.sanitizeSecretText({ text: recordUtils.getErrorMessage(err), secrets });
-      console.error(`[ch_feishu] 处理入站消息失败 app=${entry.appIdPrefix} msg=${msgId}: ${safeMsg}`);
-      if (claimed && !delivered && msgId.length > 0) {
-        try { this.dedupe.releaseClaim({ appId: entry.app.appId, messageId: msgId }); }
-        catch (releaseErr) {
-          const safeRel = rt.sanitizeSecretText({ text: recordUtils.getErrorMessage(releaseErr), secrets });
-          console.warn(`[ch_feishu] 释放去重键失败 app=${entry.appIdPrefix} msg=${msgId}: ${safeRel}`);
-        }
-      }
-    } finally {
-      if (reactionId.length > 0 && msgId.length > 0) {
-        try { await this.runtime.deleteTypingReaction({ entry, messageId: msgId, reactionId }); }
-        catch { /* 忽略撤回表情偶发异常 */ }
-      }
-    }
   }
 }

@@ -10,9 +10,8 @@ import * as logger from '../core/Logger.ts';
 import type * as types from '../types/Types.ts';
 import * as commonUtils from '../utils/CommonUtils.ts';
 
-//==========================================================
-// 状态契约与在途请求去重集合
-//==========================================================
+
+// ======================================= 状态契约与在途请求去重集合 =======================================
 
 /** 独立执行轨迹抽屉 Zustand 5 状态与动作契约。 */
 export interface SessionLogStoreState {
@@ -53,9 +52,8 @@ const inFlightLogIds = new Set<string>();
 /** 正在核实服务端运行态的会话 ID 集合（防止重复状态请求）。 */
 const inFlightStatusIds = new Set<string>();
 
-//==========================================================
-// 执行轨迹抽屉 Zustand 5 Store 实例
-//==========================================================
+
+// ======================================= 执行轨迹抽屉 Zustand 5 Store 实例 =======================================
 
 /** 独立共享执行轨迹抽屉 Zustand 5 Store 实例。 */
 export const useSessionLogStore = zustand.create<SessionLogStoreState>((set, get) => {

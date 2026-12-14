@@ -21,9 +21,8 @@ import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as voiceAsrHelper from '../decision/Index.ts';
 import * as httpCore from './HttpCore.ts';
 
-//==========================================================
-//  0. 常量、白名单与公共路由辅助
-//==========================================================
+
+// ======================================= 0. 常量、白名单与公共路由辅助 =======================================
 
 /** 语音流在 hold 等待期间累计未提交转写文本的最大字符上限。 */
 const MAX_PENDING_TRANSCRIPT_CHARS = 800;
@@ -117,9 +116,8 @@ export function registerFeatureRoutes(deps: {
 }): void {
   const { app, bus } = deps;
 
-  //==========================================================
-  //  1. 层次化知识库与 Obsidian Vault 路由（/api/kb/*）
-  //==========================================================
+
+  // ===================================== 1. 层次化知识库与 Obsidian Vault 路由（/api/kb/*） =====================================
   app.get('/api/kb/docs', async (req, reply) => {
     httpCore.assertSessionRequestAuthorized({ bus, req });
     const q = recordUtils.toPlainObject(req.query);
@@ -378,9 +376,8 @@ export function registerFeatureRoutes(deps: {
     }
   });
 
-  //==========================================================
-  //  2. 思考图接口路由（/api/thinking-graph*）
-  //==========================================================
+
+  // ======================================= 2. 思考图接口路由（/api/thinking-graph*） =======================================
   app.get('/api/thinking-graph', async (req, reply) => {
     httpCore.assertSessionRequestAuthorized({ bus, req });
     const botId = recordUtils.readStringField({ record: recordUtils.toPlainObject(req.query), keys: ['botId'] });
@@ -472,9 +469,8 @@ export function registerFeatureRoutes(deps: {
     await reply.code(200).send({ ok: true, check });
   });
 
-  //==========================================================
-  //  3. 后台定时扫描任务路由（/api/scheduler/jobs*）
-  //==========================================================
+
+  // ======================================= 3. 后台定时扫描任务路由（/api/scheduler/jobs*） =======================================
   const schedRoute = (fn: (req: FastifyRequest, reply: FastifyReply) => Promise<void>) => (
     async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
       try {
@@ -580,9 +576,8 @@ export function registerFeatureRoutes(deps: {
     await reply.code(200).send(result);
   }));
 
-  //==========================================================
-  //  4. 实时语音流式识别 WebSocket 与决策判定路由
-  //==========================================================
+
+  // ======================================= 4. 实时语音流式识别 WebSocket 与决策判定路由 =======================================
   app.post('/api/decision/evaluate', async (req, reply) => {
     httpCore.assertSessionRequestAuthorized({ bus, req });
     if (req.body !== undefined && !recordUtils.isPlainObject(req.body)) {
@@ -750,9 +745,8 @@ export function registerFeatureRoutes(deps: {
     Reflect.apply(wsApp.get, wsApp, ['/api/voice/stream', { websocket: true }, onVoiceSocket]);
   });
 
-  //==========================================================
-  //  5. 飞书控制与主动发送路由（/api/feishu/*）
-  //==========================================================
+
+  // ======================================= 5. 飞书控制与主动发送路由（/api/feishu/*） =======================================
   app.get('/api/feishu/status', async (req) => {
     httpCore.assertSessionRequestAuthorized({ bus, req });
     if (!httpCore.isPluginOnline({ bus, pluginName: 'ch_feishu', reason: '判断 ch_feishu 插件当前是否已挂载在线' })) {

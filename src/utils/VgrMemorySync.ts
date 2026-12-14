@@ -1,11 +1,4 @@
-/**
- * 玄圭 AI (`xgai`) × 纯 Rust VGR（`:30188`）原生记忆融合核心工具（归属 `src/utils/`，v0.8.113）：
- * 1. 空间隔离与三层权限映射：`resolveVgrMemoryIdentity`（外部客户零记忆；主人/好友/子群按 `xgai:<scope>` 硬隔离）；
- * 2. L1 中文超短指针目录：`buildL1MemoryDirectory`（≤12 行 / ≤1200 字，确定性 `<stored-memory-index>` 防 Prompt 注入围栏）；
- * 3. 原文抽屉切块与 `<5ms` 无感落盘：`scheduleSessionDrawerFlush`（Fire-and-Forget 推 `:30188/ingest`，未配 VGR 绝不越界）；
- * 上游调用方：`bots/Index.ts`、`builtin-tools/CompanionOps.ts`、`session-store/Index.ts`、`ch_web_api/VgrRoutes.ts`；
- * 下游依赖：`bun:sqlite`、`utils/BoardAndRoomUtils.ts`、`utils/RecordUtils.ts`。
- */
+/** 为会话解析 VGR 访问权限，生成记忆目录，按会话同步与删除原文。 */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as sqlite from 'bun:sqlite';
@@ -14,10 +7,8 @@ import type { ConfigSnapshot, SessionInstance, SessionMessage } from '../types/T
 import * as boardRoomUtils from './BoardAndRoomUtils.ts';
 import * as recordUtils from './RecordUtils.ts';
 
-//==========================================================
-//  1. 常量、类型契约与 VGR 配置/路径解析
-//==========================================================
 
+// ======================================= 1. VGR 配置与隔离权限 =======================================
 /** L1 紧凑中文目录最多注入的抽屉行数。 */
 const L1_MAX_ROWS = 12;
 /** L1 单行中文摘要最大字符数。 */
@@ -33,15 +24,17 @@ const MAX_FLUSH_CURSOR_ENTRIES = 2_000;
 /** 按 `sessionId` 记录已异步推送给 VGR 的消息数组下标游标。 */
 const flushedCursorBySession = new Map<string, number>();
 
+
 /** 解析后的会话 VGR 隔离身份与可访问客户域清单。 */
 export interface VgrMemoryIdentity {
-  readonly memScope: string;                      /** 记忆隔离域（master / bot_<id> / guest_<id>） */
-  readonly botId: string;                         /** 当前会话归属机器人 ID */
-  readonly targetBotId: string;                   /** 目标查询机器人 ID（审计子机器人时为其 ID） */
-  readonly vgrCustomer: string;                   /** VGR 强隔离客户键（xgai:master / xgai:bot_<id>） */
-  readonly allowedCustomers: ReadonlySet<string>; /** 当前会话允许跨抽屉读取的 VGR 客户键白名单 */
-  readonly isMaster: boolean;                     /** 当前是否主人身份 */
+  readonly memScope: string;                         /** 记忆隔离域（master / bot_<id> / guest_<id>） */
+  readonly botId: string;                            /** 当前会话归属机器人 ID */
+  readonly targetBotId: string;                      /** 目标查询机器人 ID（审计子机器人时为其 ID） */
+  readonly vgrCustomer: string;                      /** VGR 强隔离客户键（xgai:master / xgai:bot_<id>） */
+  readonly allowedCustomers: ReadonlySet<string>;    /** 当前会话允许跨抽屉读取的 VGR 客户键白名单 */
+  readonly isMaster: boolean;                        /** 当前是否主人身份 */
 }
+
 
 /** 轻量读取 VGR 上游地址、数据目录（未显式配置 `vgr.upstream_url` 时 `autoSyncEnabled` 为 false）。 */
 export function readVgrSyncConfig(bus: Bus, config?: ConfigSnapshot): {
@@ -59,23 +52,26 @@ export function readVgrSyncConfig(bus: Bus, config?: ConfigSnapshot): {
   const upstreamUrl = rawUp.replace(/\/+$/u, '');
   const autoSyncEnabled = enabled && /^https?:\/\//iu.test(upstreamUrl);
 
-  let dbPath = '';
   const rawDataDir = recordUtils.readStringField({ record: vgrRec, keys: ['data_dir', 'dataDir'] });
-  if (rawDataDir.length > 0) {
-    let baseDir = rawDataDir;
-    if (!path.isAbsolute(rawDataDir)) {
-      const dataRoot = bus.CallFn({
-        from: 'vgr-sync', plugin: 'resources', fn: 'getRuntimeDir', args: ['.'], reason: '解析相对 VGR 数据目录路径',
-      });
-      baseDir = path.resolve(dataRoot, rawDataDir);
-    }
-    for (const cand of [path.join(baseDir, 'data', 'memory', 'memory.db'), path.join(baseDir, 'memory.db')]) {
-      try { if (fs.existsSync(cand) && fs.statSync(cand).isFile()) { dbPath = cand; break; } } catch { continue; }
+  if (!rawDataDir) return { enabled, autoSyncEnabled, upstreamUrl, dbPath: '' };
+
+  let baseDir = rawDataDir;
+  if (!path.isAbsolute(rawDataDir)) {
+    const dataRoot = bus.CallFn({
+      from: 'vgr-sync', plugin: 'resources', fn: 'getRuntimeDir', args: ['.'], reason: '解析相对 VGR 数据目录路径',
+    });
+    baseDir = path.resolve(dataRoot, rawDataDir);
+  }
+  for (const dbPath of [path.join(baseDir, 'data', 'memory', 'memory.db'), path.join(baseDir, 'memory.db')]) {
+    try {
+      if (fs.statSync(dbPath).isFile()) return { enabled, autoSyncEnabled, upstreamUrl, dbPath };
+    } catch {
+      // 路径不存在或不可读时继续检查下一项。
     }
   }
-  return { enabled, autoSyncEnabled, upstreamUrl, dbPath };
-
+  return { enabled, autoSyncEnabled, upstreamUrl, dbPath: '' };
 }
+
 
 /** 解析中文/ISO 时序参数 `asOf` 为 Unix 毫秒时间戳（纯日期按中国时区 +08:00 日末解析，确保覆盖当日事实）。 */
 export function parseAsOfMs(raw: unknown): number | undefined {
@@ -97,6 +93,7 @@ export function parseAsOfMs(raw: unknown): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
+
 /** 解析当前会话对应的 VGR 隔离身份及白名单客户集合（外部客户沙箱返回 undefined；校验可选 childBotId 三层权限）。 */
 export function resolveVgrMemoryIdentity(input: {
   readonly config: ConfigSnapshot;      /** 全局配置快照 */
@@ -105,7 +102,8 @@ export function resolveVgrMemoryIdentity(input: {
   readonly childBotId?: string;         /** 可选审计子机器人 ID */
 }): VgrMemoryIdentity | undefined {
   if (boardRoomUtils.isExternalCustomerSession(input.session)) return undefined;
-  const metaBot = typeof input.session.row.meta.botId === 'string' ? input.session.row.meta.botId.trim() : '';
+  const metaId = input.session.row.meta.botId;
+  const metaBot = typeof metaId === 'string' ? metaId.trim() : '';
   const botId = (input.botId ?? '').trim() || metaBot || input.session.row.currentBotId || 'default';
   const memScope = boardRoomUtils.resolveSessionMemoryScope({ config: input.config, session: input.session, botId });
   if (memScope.length === 0) return undefined;
@@ -134,15 +132,14 @@ export function resolveVgrMemoryIdentity(input: {
   return { memScope, botId, targetBotId, vgrCustomer, allowedCustomers, isMaster };
 }
 
-//==========================================================
-//  2. 模块 A：L1 中文超短指针目录（防 Prompt 注入围栏）
-//==========================================================
 
+// ======================================= 2. L1 记忆目录 =======================================
 /** 格式化毫秒时间戳为中国时区 YYYY-MM-DD。 */
 function formatCnDate(ms: number): string {
   const d = new Date((ms > 0 ? ms : Date.now()) + 8 * 3600_000);
   return d.toISOString().slice(0, 10);
 }
+
 
 /** 只读查询当前隔离域最近 12 条原文抽屉，拼装 ≤1200 字的 L1 中文超短指针目录（无数据时返回空串）。 */
 export function buildL1MemoryDirectory(input: {
@@ -204,10 +201,8 @@ export function buildL1MemoryDirectory(input: {
   }
 }
 
-//==========================================================
-//  3. 模块 C：一字不改原文切块、<5ms 异步落盘
-//==========================================================
 
+// ======================================= 3. 会话原文切块与同步 =======================================
 /** 在窗口后半段优先按换行、中文句号或空白无损切分超长原文（拼接后字节级等价于原文）。 */
 function splitVerbatimBounded(text: string, maxChars: number): string[] {
   if (text.length <= maxChars) return [text];
@@ -227,14 +222,15 @@ function splitVerbatimBounded(text: string, maxChars: number): string[] {
   return chunks;
 }
 
+
 /** 将会话指定区间的 user/assistant 对话组织为一字不改 Q+A 原文抽屉列表（跳过 toolResult 噪声）。 */
 export function buildVerbatimExchangeDrawers(input: {
-  readonly sessionId: string;                /** 会话编号 */
-  readonly botId: string;                    /** 归属机器人 ID */
-  readonly vgrCustomer: string;              /** VGR 强隔离客户键 */
-  readonly messages: readonly SessionMessage[]; /** 全量会话消息数组 */
-  readonly fromIndex: number;                /** 起始数组下标（含） */
-  readonly toIndex: number;                  /** 结束数组下标（不含） */
+  readonly sessionId: string;                      /** 会话编号 */
+  readonly botId: string;                          /** 归属机器人 ID */
+  readonly vgrCustomer: string;                    /** VGR 强隔离客户键 */
+  readonly messages: readonly SessionMessage[];    /** 全量会话消息数组 */
+  readonly fromIndex: number;                      /** 起始数组下标（含） */
+  readonly toIndex: number;                        /** 结束数组下标（不含） */
 }): Array<Record<string, unknown>> {
   // 1. 按用户提问切分为一轮轮 Q+A 交换对，保留精确 1-indexed 序号区间
   const turns: Array<{ startSeq: number; endSeq: number; at: number; parts: string[]; firstLine: string }> = [];
@@ -280,6 +276,7 @@ export function buildVerbatimExchangeDrawers(input: {
   return docs;
 }
 
+
 /** 回合停顿 `<5ms` Fire-and-Forget 异步将增量原文抽屉刷往常驻 VGR `:30188/ingest`。 */
 export function scheduleSessionDrawerFlush(input: {
   readonly bus: Bus;                    /** 总线门面 */
@@ -323,10 +320,11 @@ export function scheduleSessionDrawerFlush(input: {
   }
 }
 
+
 /** 从 VGR 记忆宫殿（`:30188/remove`）级联清除指定会话写入的全部原文抽屉及其派生关系，返回成功移除的 source 批次数。 */
 export async function purgeSessionFromVgr(input: {
-  readonly bus: Bus;           /** 总线门面 */
-  readonly sessionId: string;  /** 目标会话编号 */
+  readonly bus: Bus;             /** 总线门面 */
+  readonly sessionId: string;    /** 目标会话编号 */
 }): Promise<number> {
   const cleanId = input.sessionId.trim();
   if (!recordUtils.SAFE_SESSION_ID_RE.test(cleanId)) return 0;

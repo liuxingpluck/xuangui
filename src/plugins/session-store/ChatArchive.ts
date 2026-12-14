@@ -14,9 +14,8 @@ import type { SessionMessage } from '../../types/Types.ts';
 import * as channelPathUtils from '../../utils/BoardAndRoomUtils.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 
-//==========================================================
-// 一、归档常量与路径/段落格式化辅助
-//==========================================================
+
+// ======================================= 一、归档常量与路径/段落格式化辅助 =======================================
 
 /** 按天聊天归档单条工具输出正文最大保留字符数。 */
 const MAX_TOOL_TEXT_CHARS = 2000;
@@ -98,9 +97,8 @@ export function formatArchiveBlock(input: {
   return lines.join('\n');
 }
 
-//==========================================================
-// 二、全渠道按天聊天归档器（BotChatArchive）
-//==========================================================
+
+// ======================================= 二、全渠道按天聊天归档器（BotChatArchive） =======================================
 
 /** 全渠道按天聊天归档器：按目标文件维护 Promise 串行链，统一落盘至 `<dataDir>/channels/`。 */
 export class BotChatArchive {

@@ -16,9 +16,8 @@ export const { getSavedAuthToken, saveAuthToken, onUnauthorized } = httpBase;
 /** 透传已上传附件元信息类型。 */
 export type UploadedAttachment = types.UploadedAttachment;
 
-//==========================================================
-// 1. 健康探活、鉴权偏好、机器人目录、会话读写与伴生程序
-//==========================================================
+
+// ======================================= 1. 健康探活、鉴权偏好、机器人目录、会话读写与伴生程序 =======================================
 
 /** 拉取服务端健康探针与能力清单（GET ./api/health）。 */
 export function fetchHealth(input?: { readonly silent?: boolean }): Promise<types.HealthInfo> {
@@ -295,9 +294,8 @@ export async function saveSharedDirsSettings(input: SharedDirsSettings): Promise
   return { lanNoToken: res.lanNoToken === true, items: Array.isArray(res.items) ? res.items : [] };
 }
 
-//==========================================================
-// 2. 多工作区（Workspaces）接口
-//==========================================================
+
+// ======================================= 2. 多工作区（Workspaces）接口 =======================================
 
 /** 拉取全部工作区摘要列表与统计计数（GET ./api/workspaces）。 */
 export async function fetchWorkspaces(
@@ -375,9 +373,8 @@ export function startOrForkWorkspaceSession(
   });
 }
 
-//==========================================================
-// 3. 机器人管理、提示词文件、定时任务与飞书状态
-//==========================================================
+
+// ======================================= 3. 机器人管理、提示词文件、定时任务与飞书状态 =======================================
 
 /** 新建机器人 / 接入外部 Agent 入参契约。 */
 export interface CreateBotProfileInput {
@@ -497,9 +494,8 @@ export async function fetchFeishuStatus(input?: { readonly silent?: boolean }): 
   };
 }
 
-//==========================================================
-// 4. 会话轨迹、审计 Markdown、载荷快照与 VSCode 跳转
-//==========================================================
+
+// ======================================= 4. 会话轨迹、审计 Markdown、载荷快照与 VSCode 跳转 =======================================
 
 /** 读取单会话服务端执行轨迹日志（GET ./api/sessions/:id/log）。 */
 export async function fetchSessionLog(input: {
@@ -583,9 +579,8 @@ export function openInVscode(
   });
 }
 
-//==========================================================
-// 5. CLI 命令审核卡片与任务栏闪烁
-//==========================================================
+
+// ======================================= 5. CLI 命令审核卡片与任务栏闪烁 =======================================
 
 /** 对话 CLI 执行模式枚举（逐条审核 / 自动放行）。 */
 export type ExecutionMode = 'approve' | 'auto';
@@ -643,9 +638,8 @@ export async function triggerShellAttention(): Promise<boolean> {
   }
 }
 
-//==========================================================
-// 6. 全站统一附件上传与鉴权 URL 解析
-//==========================================================
+
+// ======================================= 6. 全站统一附件上传与鉴权 URL 解析 =======================================
 
 /** 常见图片文件扩展名匹配正则。 */
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|bmp|svg|ico|avif)$/iu;
@@ -757,9 +751,8 @@ export function formatAttachmentMarkdown(input: { readonly attachment: types.Upl
   return `[📎 ${name} (${commonUtils.formatFileSize({ bytes: att.size })})](${att.url})`;
 }
 
-//==========================================================
-// 7. 工作清单（Checklist）接口
-//==========================================================
+
+// ======================================= 7. 工作清单（Checklist）接口 =======================================
 
 /** 规范化单条工作清单进展记录块对象。 */
 function normBlock(raw: unknown): domainTypes.ChecklistBlock {
@@ -890,9 +883,8 @@ export async function deleteChecklistBlock(
   };
 }
 
-//==========================================================
-// 8. 思考图与 Obsidian 双链知识库接口
-//==========================================================
+
+// ======================================= 8. 思考图与 Obsidian 双链知识库接口 =======================================
 
 /** 合法思考/知识节点类别集合。 */
 const VALID_NODE_TYPES = new Set<domainTypes.ThinkingNodeType>([
@@ -1074,9 +1066,8 @@ export async function deleteKbDoc(input: {
   return { ok: res.ok === true, deletedIds };
 }
 
-//==========================================================
-// 9. 多 AI 群聊（Group Rooms）接口
-//==========================================================
+
+// ======================================= 9. 多 AI 群聊（Group Rooms）接口 =======================================
 
 /** 群聊成员接入模式枚举（内置机器人 / 中继 Worker / 外部 Webhook）。 */
 export type GroupMemberMode = 'bot' | 'relay' | 'webhook';
@@ -1255,9 +1246,8 @@ export async function sendGroupMessage(
   };
 }
 
-//==========================================================
-// 10. 系统设置双向热同步、SSE 订阅与快照解析
-//==========================================================
+
+// ======================================= 10. 系统设置双向热同步、SSE 订阅与快照解析 =======================================
 
 /** 配置热同步 SSE 连接状态枚举。 */
 export type SettingsSyncStatus = 'connecting' | 'synced' | 'reconnecting';

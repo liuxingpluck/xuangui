@@ -3,7 +3,7 @@
  * 1. 显式声明依赖 `tools` / `resources` / `sessions`，在构造期向 `tools` 骨架集中登记全部内建工具；
  * 2. 涵盖工作区文件读写删搜、受控 CLI 命令执行、`create_work_session` 工作子会话派生、记忆陪伴、飞书发送与聚焦画布；
  * 3. 核心导出：`构造内建工具清单`、`BuiltinTools`（向 Web 路由暴露工具清单与 CLI 审核卡片查询/裁决接口）。
- * 上游调用方：`src/Flow_A1_Main.ts`（插件装配）、`src/plugins/ch_web_api/`（工具审核路由）；
+ * 上游调用方：`src/flow/A1_Main.ts`（插件装配）、`src/plugins/ch_web_api/`（工具审核路由）；
  * 下游依赖：`CompanionOps.ts`、`FileAndCmdOps.ts`、`utils/RecordUtils.ts`。
  */
 import * as cordis from 'cordis';
@@ -18,13 +18,12 @@ import type {
   ToolSpec,
 } from '../../types/Types.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
-import * as workFlow from '../../Flow_C1_WorkSession.ts';
+import * as workFlow from '../../flow/C1_WorkSession.ts';
 import * as companionOps from './CompanionOps.ts';
 import * as fileAndCmdOps from './FileAndCmdOps.ts';
 
-//==========================================================
-//  1. 常量与工作子会话派生（create_work_session）
-//==========================================================
+
+// ======================================= 1. 常量与工作子会话派生（create_work_session） =======================================
 
 /** 前台与后台工作会话均可调用的共享会话类型列表。 */
 const SHARED_SESSION_KINDS: readonly ('front' | 'work')[] = ['front', 'work'];
@@ -32,9 +31,9 @@ const SHARED_SESSION_KINDS: readonly ('front' | 'work')[] = ['front', 'work'];
 const WORK_ONLY_KINDS: readonly ('work')[] = ['work'];
 /** 仅允许前台对话会话（`front`）调用的派生工具会话范围。 */
 const FRONT_ONLY_KINDS: readonly ('front')[] = ['front'];
-//==========================================================
-//  2. 内建工具清单装配与 Cordis 插件服务
-//==========================================================
+
+
+// ======================================= 2. 内建工具清单装配与 Cordis 插件服务 =======================================
 
 /**
  * 构造全部内建工具定义清单（文件 6 项 + 子会话派生 + CLI 命令 + 记忆陪伴 5 项 + 飞书发送 + 聚焦画布）。
@@ -162,7 +161,7 @@ export class BuiltinTools extends cordis.Service {
 
   /**
    * 构造内建工具插件，绑定停机清理钩子并经 Bus 向 `tools` 骨架逐一登记全部内建工具。
-   * 调用方：Cordis 插件容器（由 `src/Flow_A1_Main.ts` 注册启动）。
+   * 调用方：Cordis 插件容器（由 `src/flow/A1_Main.ts` 注册启动）。
    */
   constructor(ctx: cordis.Context, config: { readonly bus: Bus }) {
     // 1. 初始化总线引用与 CLI 命令审核状态机，并注册停机清理钩子

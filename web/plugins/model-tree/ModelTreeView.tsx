@@ -14,9 +14,8 @@ import * as markdownBody from '../../shared/MarkdownBody.tsx';
 import * as utils from '../../utils/CommonUtils.ts';
 import * as canvasMod from './ModelTreeCanvas.tsx';
 
-//==========================================================
-//  1. 类型契约与静态元数据选项
-//==========================================================
+
+// ======================================= 1. 类型契约与静态元数据选项 =======================================
 
 /** ModelTreeView 主视图组件属性契约。 */
 export interface ModelTreeViewProps {
@@ -56,9 +55,8 @@ const TRUTH_STATE_OPTIONS: ReadonlyArray<{
 /** 「做存量」标准案例行模板（追加至当前模型节点正文末尾）。 */
 const STOCK_CASE_TEMPLATE = '\n- `[序号 | 场景关键词 | 出处/实测 | 证明类型 | 六经注我思考]`';
 
-//==========================================================
-//  2. 三栏同屏模型树主工作台组件
-//==========================================================
+
+// ======================================= 2. 三栏同屏模型树主工作台组件 =======================================
 
 /** 渲染独立可插拔「模型树」三栏工作台。 */
 export function ModelTreeView(props: ModelTreeViewProps): react.JSX.Element {

@@ -22,7 +22,7 @@ import {
 } from '../../shared/knowledge-graph/KnowledgeMasteryWidgets.tsx';
 import { usePaneResize } from '../../shared/PaneResizeHook.ts';
 import * as botStoreMod from '../../stores/BotStore.ts';
-import * as chatStoreMod from '../../Flow_B1_Chat.ts';
+import * as chatStoreMod from '../../flow.ts';
 import * as mapStoreMod from '../../stores/MapStore.ts';
 import * as uiStoreMod from '../../stores/UiStore.ts';
 import type * as mapTypes from '../../types/DomainTypes.ts';
@@ -30,9 +30,8 @@ import * as utils from '../../utils/CommonUtils.ts';
 import { KnowledgeEditorPane, saveKbNode } from './KnowledgeEditorPane.tsx';
 import * as sidebarMod from './KnowledgeSidebar.tsx';
 
-//==========================================================
-// 1. 类型契约与模块常量
-//==========================================================
+
+// ======================================= 1. 类型契约与模块常量 =======================================
 
 /** 知识库主区展示形态：卡片墙列表或关系画布。 */
 type KnowledgeViewMode = 'board' | 'canvas';
@@ -99,9 +98,7 @@ const INLINE_META_RES: readonly RegExp[] = [
 ];
 
 
-//==========================================================
-// 2. 摘要净化与深度直达解析工具
-//==========================================================
+// ======================================= 2. 摘要净化与深度直达解析工具 =======================================
 
 /** 归一化中英文标题与文本键（去除标点与空白），用于摘要去重比对。 */
 const normalizeKey = (raw: string): string => (
@@ -172,9 +169,7 @@ function readInitialDeepLink(): {
 }
 
 
-//==========================================================
-// 3. 知识库主视图容器组件
-//==========================================================
+// ======================================= 3. 知识库主视图容器组件 =======================================
 
 /**
  * 渲染左侧知识库主导航工作台（Obsidian 折叠拖拽目录树 + 列表卡片墙 + 多形态知识画布 + 宽屏编辑区）。

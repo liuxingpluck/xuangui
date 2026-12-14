@@ -13,7 +13,7 @@ import type * as apiClient from '../../core/ApiClient.ts';
 import * as i18nStore from '../../i18n/I18nStore.ts';
 import * as chatComposerAttachments from '../../shared/ChatComposerAttachments.tsx';
 import * as botStoreMod from '../../stores/BotStore.ts';
-import * as chatStoreMod from '../../Flow_B1_Chat.ts';
+import * as chatStoreMod from '../../flow.ts';
 import * as mapStoreMod from '../../stores/MapStore.ts';
 import * as workspaceJumpHelper from '../../stores/WorkspaceStore.ts';
 import type * as mapTypes from '../../types/DomainTypes.ts';
@@ -25,9 +25,8 @@ import * as focusHelpers from './FocusStageHelpers.ts';
 import * as focusStagePane from './FocusStagePane.tsx';
 import * as quoteHelper from './ReplyQuoteHelper.tsx';
 
-//==========================================================
-// 1. 常量、映射表与组件属性契约
-//==========================================================
+
+// ======================================= 1. 常量、映射表与组件属性契约 =======================================
 
 /** 滚跳定位到目标消息后闪烁高亮的持续时长（毫秒）。 */
 const JUMP_HIGHLIGHT_DURATION_MS = 1_800;
@@ -61,9 +60,7 @@ export interface ChatPaneProps {
 }
 
 
-//==========================================================
-// 2. 上下文顶栏与已注册工具清单浮层子组件
-//==========================================================
+// ======================================= 2. 上下文顶栏与已注册工具清单浮层子组件 =======================================
 
 /** 渲染已注册工具统计按钮与展开清单卡片。 */
 function ToolsCatalogPopover(props: { readonly tools: readonly types.ToolCatalogEntry[] }): react.JSX.Element {
@@ -158,9 +155,8 @@ function ChatContextBar(props: {
       </div></header>);
 }
 
-//==========================================================
-// 3. 主对话舞台组件（虚拟连续流 + 聚焦画布联动）
-//==========================================================
+
+// ======================================= 3. 主对话舞台组件（虚拟连续流 + 聚焦画布联动） =======================================
 
 /** 渲染主对话舞台、上下文顶栏、Virtuoso 连续流、引用横幅与非阻塞底部输入框。 */
 export function ChatPane(props: ChatPaneProps): react.JSX.Element {

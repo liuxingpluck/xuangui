@@ -8,9 +8,9 @@
 import * as I from '@ant-design/icons';
 import { Alert, App as AntdApp, Button, Input, Select, Tag } from 'antd';
 import { useEffect, useMemo, useRef, useState, type JSX } from 'react';
-import { appendSessionMessage, stopSession } from '../../../core/ApiClient.ts';
-import { logLine } from '../../../core/Logger.ts';
-import { useWorkspaceSessionDetail } from '../../../plugins/workspaces/useWorkspaceSessionDetail.ts';
+import {
+  sendWorkspaceMessage, useWorkspaceSender, stopWorkspaceSession, useWorkspaceSessionDetail,
+} from '../../../flow.ts';
 import { isNodeArchived } from '../../../plugins/workspaces/WorkspaceTreeHelper.ts';
 import {
   AssistantTurnCard, RunningStatusTurnCard, ToolResultTurnCard, UserTurnCard,
@@ -20,7 +20,7 @@ import { useBotStore } from '../../../stores/BotStore.ts';
 import { useSessionLogStore } from '../../../stores/SessionLogStore.ts';
 import { useWorkspaceStore } from '../../../stores/WorkspaceStore.ts';
 import type { SessionState } from '../../../types/Types.ts';
-import { extractErrorMessage, formatClockTime, formatCompactModelName } from '../../../utils/CommonUtils.ts';
+import { formatClockTime, formatCompactModelName } from '../../../utils/CommonUtils.ts';
 import { buildBotSelectOptions, buildModelSelectOptions, resolveBotAttribution } from '../../../utils/DomainUtils.ts';
 import {
   composeMessageWithAttachments, copyWithToast, mkAction, MobileActionSheet, MobileBottomSheet, MobileCenterSpin,
@@ -28,9 +28,8 @@ import {
   onEv, onStr, runWithToast, useComposerAttachments, type MobileActionSheetItem,
 } from '../../shared/MobileSharedParts.tsx';
 
-//==========================================================
-// 状态徽章查表与「从此节点分叉」抽屉组件
-//==========================================================
+
+// ======================================= 状态徽章查表与「从此节点分叉」抽屉组件 =======================================
 
 /** 节点运行状态到展示文案与 Tag 色彩的查表映射。 */
 const STATE_BADGE_MAP: Readonly<Record<SessionState, { readonly label: string; readonly color: string }>> = {
@@ -48,7 +47,7 @@ export function MobileWorkspaceForkSheet(p: {
   const { message: antdMsg } = AntdApp.useApp();
   const [draft, setDraft] = useState(''); const [botId, setBotId] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const bots = useBotStore((s) => s.bots); const startOrForkSession = useWorkspaceStore((s) => s.startOrForkSession);
+  const bots = useBotStore((s) => s.bots);
 
   useEffect(() => {
     if (!p.open) return;
@@ -58,8 +57,8 @@ export function MobileWorkspaceForkSheet(p: {
   const botOpts = useMemo(() => buildBotSelectOptions({ bots }), [bots]);
   const handleSubmit = async (): Promise<void> => {
     const cleanText = draft.trim(); if (!cleanText || !p.workspaceId || submitting) return;
-    const res = await runWithToast(antdMsg, () => startOrForkSession({
-      workspaceId: p.workspaceId, text: cleanText, kind: 'front', botId, forkFromSessionId: p.sourceSessionId,
+    const res = await runWithToast(antdMsg, () => sendWorkspaceMessage({
+      workspaceId: p.workspaceId, text: cleanText, botId, forkFromSessionId: p.sourceSessionId,
     }), { ok: (s) => `已分叉新分支 #${s.sessionId.slice(-4)}`, errPrefix: '分叉失败：', setBusy: setSubmitting });
     if (res !== undefined) p.onClose();
   };
@@ -80,9 +79,8 @@ export function MobileWorkspaceForkSheet(p: {
   );
 }
 
-//==========================================================
-// 工作区多轮输入与模型选择底栏（MobileWorkspaceSessionComposer）
-//==========================================================
+
+// ================================== 工作区多轮输入与模型选择底栏（MobileWorkspaceSessionComposer） ==================================
 
 /** 渲染工作区二级会话页面底部机器人/模型选择器与吸底安全区输入发送栏。 */
 function MobileWorkspaceSessionComposer(p: {
@@ -93,17 +91,12 @@ function MobileWorkspaceSessionComposer(p: {
     readonly sessionId: string; readonly text: string; readonly baselineLen: number; readonly responseModel: string;
   }) => void;
 }): JSX.Element {
-  const { message: antdMsg } = AntdApp.useApp();
   const { bots, models } = useBotStore();
-  const { startOrForkSession, loadWorkspaceMap, loadWorkspaces } = useWorkspaceStore();
+
 
   const [text, setText] = useState(''); const [pickedBot, setPickedBot] = useState<string | null>(null);
   const [pickedModel, setPickedModel] = useState<string | null>(null);
-  const [sending, setSending] = useState(false); const [sendError, setSendError] = useState('');
-  const sendLockRef = useRef(false); const mountedRef = useRef(true);
-  const ctxRef = useRef({ ws: p.workspaceId, sid: p.selectedSessionId });
-  ctxRef.current = { ws: p.workspaceId, sid: p.selectedSessionId };
-  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  const { sending, sendError, setSendError, send } = useWorkspaceSender(p);
 
   const isNew = p.selectedSessionId.length === 0;
   const disabled = !p.workspaceId || sending || (!isNew && p.isArchived);
@@ -131,42 +124,13 @@ function MobileWorkspaceSessionComposer(p: {
     // 1. 校验附件上传完成、文本非空与非归档冻结状态
     if (att.uploadingCount > 0) return;
     const cleanText = composeMessageWithAttachments(text, att.pendingAttachments);
-    const reqWs = p.workspaceId; const reqSid = p.selectedSessionId;
-    if (!cleanText || !reqWs || sendLockRef.current || sending) return;
-    if (reqSid && p.isArchived) { void antdMsg.warning('已归档会话处于冻结状态，请先恢复或开启新对话'); return; }
-
-
-    // 2. 分流执行「开启新根会话」或「已有会话多轮续发」，并按当前会话上下文安全清空草稿
-    sendLockRef.current = true; setSending(true); setSendError('');
-    const chosenModel = effModel.trim();
-    const isSame = (): boolean => mountedRef.current && ctxRef.current.ws === reqWs && ctxRef.current.sid === reqSid;
-    const clearIfSameWs = (targetSid: string): void => {
-      const still = !ctxRef.current.sid || ctxRef.current.sid === targetSid;
-      if (mountedRef.current && ctxRef.current.ws === reqWs && still) { setText(''); clearAtt(); }
-    };
-    try {
-      if (!reqSid) {
-        const started = await startOrForkSession({
-          workspaceId: reqWs, text: cleanText, kind: 'front', botId: effBotId, model: chosenModel,
-        });
-        clearIfSameWs(started.sessionId);
-        return;
-      }
-      const baselineLen = p.baselineLen;
-      const res = await appendSessionMessage({ sessionId: reqSid, text: cleanText, model: chosenModel || undefined });
-      if (isSame()) {
-        setText(''); clearAtt();
-        p.onAppendAccepted({ sessionId: reqSid, text: cleanText, baselineLen, responseModel: res.model });
-      }
-      logLine({
-        tag: 'ACTION', from: 'MobileWorkspaceSessionComposer', target: 'appendSessionMessage',
-        reason: '用户在手机端工作区多轮聊天区续发消息', detail: `ws=${reqWs} session=${reqSid} model=${res.model}`,
-      });
-      void loadWorkspaceMap({ workspaceId: reqWs, silent: true }); void loadWorkspaces({ silent: true });
-    } catch (err: unknown) {
-      const msg = extractErrorMessage({ err, fallback: '发送消息失败，请稍后重试' });
-      if (isSame()) setSendError(msg); void antdMsg.error(msg);
-    } finally { sendLockRef.current = false; if (mountedRef.current) setSending(false); }
+    const result = await send({ text: cleanText, botId: effBotId, model: effModel.trim() });
+    if (!result) return;
+    setText('');
+    clearAtt();
+    if (p.selectedSessionId) p.onAppendAccepted({
+      sessionId: p.selectedSessionId, text: cleanText, baselineLen: p.baselineLen, responseModel: result.model,
+    });
   };
 
   const hasText = text.trim().length > 0 || att.pendingAttachments.length > 0;
@@ -191,9 +155,8 @@ function MobileWorkspaceSessionComposer(p: {
   );
 }
 
-//==========================================================
-// 手机端工作区二级全屏对话主视图（MobileWorkspaceSessionView）
-//==========================================================
+
+// ==================================== 手机端工作区二级全屏对话主视图（MobileWorkspaceSessionView） ====================================
 
 /** 渲染手机端工作区二级全屏对话页面。 */
 export function MobileWorkspaceSessionView(): JSX.Element {
@@ -201,7 +164,7 @@ export function MobileWorkspaceSessionView(): JSX.Element {
   const { message: antdMsg } = AntdApp.useApp();
   const {
     workspaces, selectedWorkspaceId, mapSnapshot, selectedNodeId,
-    exitSessionView, patchSession, loadWorkspaceMap, loadWorkspaces,
+    exitSessionView, patchSession,
   } = useWorkspaceStore();
   const openSessionLog = useSessionLogStore((s) => s.openSessionLog); const bots = useBotStore((s) => s.bots);
 
@@ -234,9 +197,8 @@ export function MobileWorkspaceSessionView(): JSX.Element {
   const stopRunning = async (): Promise<void> => {
     if (!detail.selectedId || stopping) return; setSheet('none');
     await runWithToast(antdMsg, async () => {
-      await stopSession({ sessionId: detail.selectedId });
-      void loadWorkspaceMap({ workspaceId: selectedWorkspaceId, silent: true });
-      void loadWorkspaces({ silent: true }); detail.retryLoadDetail();
+      await stopWorkspaceSession({ workspaceId: selectedWorkspaceId, sessionId: detail.selectedId });
+      detail.retryLoadDetail();
     }, { ok: '已请求停止会话执行', fallback: '停止会话失败', setBusy: setStopping });
   };
   const toggleArchive = async (archived: boolean): Promise<void> => {

@@ -18,9 +18,8 @@ import * as jimuFlow from '../flow/JimuFlowCanvas.tsx';
 import * as kbLayout from './KnowledgeHierarchyLayout.ts';
 import * as masteryWidgets from './KnowledgeMasteryWidgets.tsx';
 
-//==========================================================
-// 常量配置、组件属性与 React Flow 节点类型契约
-//==========================================================
+
+// ======================================= 常量配置、组件属性与 React Flow 节点类型契约 =======================================
 
 /** 星网手工拖拽坐标持久化存储键名（按 botId 分组）。 */
 const KB_DOT_POS_KEY = 'jimubots.kb.dotPositions.v1';
@@ -101,9 +100,8 @@ type KbFlowNode =
   | xyflow.Node<StarDotFlowData, 'starDot'>
   | xyflow.Node<HierarchyCardFlowData, 'hierarchyCard'>;
 
-//==========================================================
-// 自定义 React Flow 节点视图与新建知识弹窗
-//==========================================================
+
+// ======================================= 自定义 React Flow 节点视图与新建知识弹窗 =======================================
 
 /**
  * 渲染星网双链模式下的单个知识/工具圆点节点。
@@ -290,9 +288,8 @@ function KnowledgeDotCreateModal(props: {
   );
 }
 
-//==========================================================
-// 多形态知识图谱主画布组件（KnowledgeDotCanvas）
-//==========================================================
+
+// ======================================= 多形态知识图谱主画布组件（KnowledgeDotCanvas） =======================================
 
 /**
  * 渲染统一基于 @xyflow/react 的多形态知识画布（左→右思维树 / 金字塔 / 星网双链）与顶部控制 HUD。

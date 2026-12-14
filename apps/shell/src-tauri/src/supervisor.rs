@@ -24,7 +24,7 @@ use crate::job::{apply_no_window_flag, JobChild};
 use crate::native_window::{fnv1a_32, sanitize_label_slug};
 
 /// 未提供有效 `version.json` 时的默认壳子展示版本号。
-pub const DEFAULT_SHELL_VERSION: &str = "1.003";
+pub const DEFAULT_SHELL_VERSION: &str = "1.004";
 /// 当前 JimuBots 壳子对外展示版本号（编译期由 `build.rs` 从仓根 `version.json` 读取 `shellVersion` 注入）。
 pub const SHELL_VERSION: &str = env!("JIMUBOTS_SHELL_VERSION");
 /// JimuBots 桌面壳子本机回环控制 API 默认端口（独立端口段 30185~30189）。

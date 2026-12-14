@@ -1,6 +1,6 @@
 /**
  * 玄圭 AI 的 Cordis 调用入口。调用处用 reason 解释目的，日志附带源码位置和耗时。
- * 插件由 Flow_A1_Main.ts 组合。下一步做什么由会话流程决定，这里只检查声明、转交调用并记录结果。
+ * 插件由 flow/A1_Main.ts 组合。下一步做什么由会话流程决定，这里只检查声明、转交调用并记录结果。
  */
 import type * as cordis from 'cordis';
 import * as tracer from './trace/Tracer.ts';

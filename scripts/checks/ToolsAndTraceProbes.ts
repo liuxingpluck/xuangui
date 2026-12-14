@@ -12,7 +12,7 @@ import * as zlib from 'node:zlib';
 import type * as larkSdk from '@larksuiteoapi/node-sdk';
 import type * as fastify from 'fastify';
 import type { JimuApp } from '../../src/Bus.ts';
-import * as mainEntry from '../../src/Flow_A1_Main.ts';
+import * as mainEntry from '../../src/flow.ts';
 import * as harnessPrompt from '../../src/plugins/bots/HarnessPrompt.ts';
 import * as sessionPathGuard from '../../src/plugins/builtin-tools/FileAndCmdOps.ts';
 import type { FeishuSdkFactory } from '../../src/plugins/ch_feishu/ClientRuntime.ts';
@@ -23,9 +23,8 @@ import * as boardRoomUtils from '../../src/utils/BoardAndRoomUtils.ts';
 import * as d3RuntimeManager from '../../src/utils/D3RuntimeManager.ts';
 import * as h from './ProbeHarness.ts';
 
-//==========================================================
-//  1. 飞书事件夹具与内建工具 / 开发路由探针
-//==========================================================
+
+// ======================================= 1. 飞书事件夹具与内建工具 / 开发路由探针 =======================================
 
 /** 构造用于离线飞书事件探针的标准 im.message.receive_v1 载荷。 */
 export function makeFeishuEvent(p: {
@@ -322,9 +321,8 @@ export async function 检查内建工具与开发路由(input: {
   });
 }
 
-//==========================================================
-//  2. 消息队列与统一收件生命周期探针
-//==========================================================
+
+// ======================================= 2. 消息队列与统一收件生命周期探针 =======================================
 
 /** 串联执行 appendMessages 全生命周期、append_to_session 与 bots.receiveMessage 探针。 */
 export async function 检查队列与统一收件(input: { readonly errors: string[] /** 错误数组 */ }): Promise<void> {
@@ -482,9 +480,8 @@ export async function 检查队列与统一收件(input: { readonly errors: stri
   });
 }
 
-//==========================================================
-//  3. 独立提示词热重载与 N 层树形轨迹探针
-//==========================================================
+
+// ======================================= 3. 独立提示词热重载与 N 层树形轨迹探针 =======================================
 
 /** 串联执行独立提示词目录、Bot 配置无损写回热重载与 N 层树形轨迹模板全量回归探针。 */
 export async function 检查提示词配置与树形轨迹(input: {
@@ -716,9 +713,8 @@ async function assertEntryFirstLine(p: {
   h.assertNoHostPathLeak(errors, `GET /api/sessions/${sessionId}/log`, httpLog.raw);
 }
 
-//==========================================================
-//  4. 多渠道入站 [ENTRY] 入口轨迹探针
-//==========================================================
+
+// ======================================= 4. 多渠道入站 [ENTRY] 入口轨迹探针 =======================================
 
 /** 实测 HTTP 对话、工作区会话与飞书入站产生的切片日志首行 [ENTRY] 真实入口轨迹。 */
 export async function 检查入站入口轨迹(input: {
@@ -737,7 +733,7 @@ export async function 检查入站入口轨迹(input: {
         });
       const r1 = await h.req(f!, 'POST', '/api/message/async', { text: '异步1', botId: 'demo-bot' });
       await assertEntryFirstLine({ app, fastify: f!, sessionId: h.field(r1.body, 'sessionId'),
-        endpoint: 'POST /api/message/async', locPrefix: 'plugins/ch_web_api/SessionRoutes.ts:',
+        endpoint: 'POST /api/message/async', locPrefix: 'flow/D1_Http.ts:',
         chain: ['SessionRoutes.postMessageAsync', 'bots.receiveMessage'], errors });
       const r2 = await h.req(f!, 'POST', '/api/workspaces/default/sessions', { text: '工作区入口', kind: 'front',
         botId: 'demo-bot' });
@@ -788,14 +784,13 @@ export async function 检查入站入口轨迹(input: {
         return;
       }
       await assertEntryFirstLine({ app, fastify: f!, sessionId: list[0].id, endpoint: 'FEISHU im.message.receive_v1',
-        locPrefix: 'plugins/ch_feishu/Index.ts:', chain: ['ch_feishu.handleInboundEvent', 'bots.receiveMessage'],
+        locPrefix: 'flow/D2_Feishu.ts:', chain: ['ch_feishu.handleInboundEvent', 'bots.receiveMessage'],
         errors });
     });
 }
 
-//==========================================================
-//  5. v0.8.111 父子单层层级、Master 审计隔离、d3runtime、口语清洗与视口联动探针
-//==========================================================
+
+// =============================== 5. v0.8.111 父子单层层级、Master 审计隔离、d3runtime、口语清洗与视口联动探针 ===============================
 
 /** 实测 v0.8.111 父子单层 Bot 约束、Master 单向审计隔离、d3runtime 脱敏状态、口语热词清洗与画布视口指令。 */
 export async function 检查111父子层级与离线运行时探针(input: {

@@ -18,9 +18,8 @@ import {
   copyWithToast, getAvatarChar, MobileField, MobileFullDrawer, MobileIconBtn, MobileSelect, onEv, runWithToast,
 } from '../../shared/MobileSharedParts.tsx';
 
-//==========================================================
-// 草稿数据结构、默认常量与选项构造辅助
-//==========================================================
+
+// ======================================= 草稿数据结构、默认常量与选项构造辅助 =======================================
 
 /** 机器人基础配置可编辑草稿结构与默认值。 */
 interface BotAdminDraft {
@@ -66,9 +65,8 @@ function buildWorkspaceOptions(
   return opts;
 }
 
-//==========================================================
-// 机器人全屏配置与渠道管理抽屉主组件
-//==========================================================
+
+// ======================================= 机器人全屏配置与渠道管理抽屉主组件 =======================================
 
 /** 渲染手机端全屏机器人配置、定时任务与渠道管理抽屉。 */
 export function MobileBotAdminDrawer(p: { readonly open: boolean; readonly onClose: () => void }): JSX.Element {

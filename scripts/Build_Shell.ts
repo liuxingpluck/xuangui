@@ -11,9 +11,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-//==========================================================
-//  1. 构建常量与路径重映射标志构造
-//==========================================================
+
+// ======================================= 1. 构建常量与路径重映射标志构造 =======================================
 
 /** 仓库根目录绝对路径。 */
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
@@ -55,9 +54,8 @@ export function buildRemapRustflags(input: BuildRemapRustflagsInput): {
   return { flags: combined, encoded: combined.join('\x1f') };
 }
 
-//==========================================================
-//  2. Windows MSVC 环境探测与发布编译主入口
-//==========================================================
+
+// ======================================= 2. Windows MSVC 环境探测与发布编译主入口 =======================================
 
 /** 探测 Windows 本机 Visual Studio `vcvars64.bat` 路径（按常见盘符与版本优先级扁平查找）。 */
 function findWindowsVcvars64(): string | undefined {

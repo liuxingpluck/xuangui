@@ -15,7 +15,7 @@ import {
 } from '../../../plugins/bots-chat/ReplyQuoteHelper.tsx';
 import { AssistantTurnCard, RunningStatusTurnCard, UserTurnCard } from '../../../shared/ChatTurnCards.tsx';
 import { useBotStore } from '../../../stores/BotStore.ts';
-import { switchActiveBot, useChatStore } from '../../../Flow_B1_Chat.ts';
+import { switchActiveBot, useChatStore } from '../../../flow.ts';
 import type { ChatStreamEntry, QuotedMessageRef } from '../../../types/Types.ts';
 import { formatClockTime, formatCompactModelName } from '../../../utils/CommonUtils.ts';
 import { buildModelSelectOptions } from '../../../utils/DomainUtils.ts';
@@ -26,9 +26,8 @@ import {
 } from '../../shared/MobileSharedParts.tsx';
 import { MobileBotAdminDrawer } from './MobileBotAdminDrawer.tsx';
 
-//==========================================================
-// 常量配置、选择器行与单条流气泡子组件
-//==========================================================
+
+// ======================================= 常量配置、选择器行与单条流气泡子组件 =======================================
 
 /** 原消息/回复跳转定位闪烁高亮时长、欢迎区示例指令与虚拟列表头尾占位。 */
 const JUMP_HIGHLIGHT_MS = 1_800;
@@ -139,9 +138,8 @@ function MobileMessageBubble(p: {
       {e.steps !== undefined && e.steps > 0 && <span>{String(e.steps)} 步</span>}</>} />;
 }
 
-//==========================================================
-// 手机端「机器人」全屏对话主视图（MobileBotsView）
-//==========================================================
+
+// ======================================= 手机端「机器人」全屏对话主视图（MobileBotsView） =======================================
 
 /** 渲染手机端「机器人」全屏对话页面。 */
 export function MobileBotsView(): JSX.Element {
