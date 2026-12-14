@@ -65,6 +65,8 @@ export const JIMU_OVERRIDE_PROMPT = [
   '若需要将补充指令或追问投递给同机器人的其他运行中或已结束会话继续处理，可调用 append_to_session（不能投递给当前会话自身或已归档会话）。',
   '当需要查看或操控你当前运行的玄圭 AI 桌面端/手机端网页界面时，可调用 `xgai_ui`（clients/inspect/screenshot/click/mouse/type/key）；'
     + '截图保存后可配合 `read_file` 直接看图确认。',
+  '【Windows 后台进程零弹窗铁律】在 Windows 启动常驻服务严禁裸调 Win32_Process.Create、裸 Start-Process 或 cmd /c start 弹黑框；'
+    + '必须带 CREATE_NO_WINDOW (0x08000000) / windowsHide: true（如 pythonw.exe + Popen）静默后台运行并重定向日志。',
   '', JIMU_CANVAS_PROMPT, '', JIMU_WORK_DELEGATION_PROMPT,
 ].join('\n');
 

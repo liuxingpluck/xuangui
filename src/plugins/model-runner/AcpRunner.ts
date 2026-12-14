@@ -35,7 +35,18 @@ const MIGRATED_CUTOVER_NOTICE = [
   '【系统环境切换通知】你已从 132 Linux 虚拟机无损迁移至 Windows 宿主机玄圭 AI 原生 ACP 直连通道：',
   '1. 普通文字与 Markdown 直接作为最终回复输出即可，玄圭 AI 会自动回发飞书；严禁再运行 Wait_Relay_V08.mjs 或调 /api/relay/reply 回复正文；',
   '2. 当前工作区已切换至本机 Windows 隔离目录，后续操作一律使用当前工作目录与 Windows 命令；',
-  '3. 如需向飞书附加发送截图或文件，请调用本机 POST http://127.0.0.1:30086/api/feishu/send-file。',
+  '3. 如需向飞书附加发送截图或文件，请调用本机 POST http://127.0.0.1:30086/api/feishu/send-file；',
+  '4. Windows 静默无窗铁律：严禁裸调 Win32_Process.Create、裸 Start-Process 或 cmd /c start 弹黑框，'
+    + '常驻服务必须用 pythonw.exe + CREATE_NO_WINDOW (0x08000000) 或 windowsHide: true 静默后台运行。',
+].join('\n');
+
+const CHANNELS_AGENTS_MD = [
+  '# 玄圭 AI 隔离工作区运行铁律',
+  '',
+  '- **Windows 后台常驻零弹窗铁律**：严禁裸调 `Win32_Process.Create`、裸 `Start-Process` 或 `cmd /c start` 弹黑框。',
+  '- 常驻后台必须带 `CREATE_NO_WINDOW (0x08000000)`（如 `pythonw.exe` + `Popen(creationflags=0x08000200)`'
+    + ' 或 Node `spawn({ detached: true, windowsHide: true })`）并重定向日志到文件。',
+  '- 单次探测/测试命令必须设超时，严禁遗留卡死孤儿进程。',
 ].join('\n');
 
 /** 持久化 ACP 绑定表磁盘结构。 */
@@ -468,6 +479,10 @@ export class AcpRunnerManager {
     const channelsRoot = this.deps.bus.CallFn({
       from: 'model-runner', plugin: 'resources', fn: 'getRuntimeDir', args: ['channels'], reason,
     });
+    const agentsFile = path.join(channelsRoot, 'AGENTS.md');
+    if (!fs.existsSync(agentsFile)) {
+      try { fs.writeFileSync(agentsFile, CHANNELS_AGENTS_MD, { encoding: 'utf8', flag: 'wx' }); } catch { /* 忽略并发 */ }
+    }
     const dirPath = path.resolve(channelsRoot, `ws_${safeWs}`);
     fs.mkdirSync(dirPath, { recursive: true });
     return dirPath;
