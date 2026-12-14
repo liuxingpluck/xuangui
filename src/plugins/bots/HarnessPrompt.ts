@@ -63,6 +63,8 @@ export const JIMU_OVERRIDE_PROMPT = [
   '若下文出现「同机器人运行中会话」段，请据此判断用户这句新消息是否在补充、纠正或取消前序任务；',
   '需要时可调用 listRunningSessions 查看最新状态，调用 stopSession 停止已过时的前序会话，但不能停止当前会话自身。',
   '若需要将补充指令或追问投递给同机器人的其他运行中或已结束会话继续处理，可调用 append_to_session（不能投递给当前会话自身或已归档会话）。',
+  '当需要查看或操控你当前运行的玄圭 AI 桌面端/手机端网页界面时，可调用 `xgai_ui`（clients/inspect/screenshot/click/mouse/type/key）；'
+    + '截图保存后可配合 `read_file` 直接看图确认。',
   '', JIMU_CANVAS_PROMPT, '', JIMU_WORK_DELEGATION_PROMPT,
 ].join('\n');
 

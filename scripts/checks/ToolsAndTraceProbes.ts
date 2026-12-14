@@ -53,8 +53,9 @@ export async function 检查内建工具与开发路由(input: {
     const fastifyInst = f!;
     // 1. 工具总数、归属与 front/work 权限隔离
     const allTools = h.busCall(app, 'tools', 'listAll', []);
-    ok(allTools.length === 38, `[工具总数异常] 预期 38，实际=${String(allTools.length)}`);
+    ok(allTools.length === 39, `[工具总数异常] 预期 39，实际=${String(allTools.length)}`);
     ok(allTools.some((t) => t.name === 'submit_reply' && t.owner === 'ch_web_api'), '[submit_reply 归属异常]');
+    ok(allTools.some((t) => t.name === 'xgai_ui' && t.owner === 'ch_web_api'), '[xgai_ui 归属异常]');
     const bNames = h.busCall(app, 'builtinTools', 'listRegisteredToolNames', []);
     const coreOk = [
       'run_command', 'memory_read', 'memory_search', 'memory_drawer_read', 'memory_supersede',
@@ -306,7 +307,24 @@ export async function 检查内建工具与开发路由(input: {
     ok(mLoc.status === 200 && !mLoc.raw.includes('apiKey') && !mLoc.raw.includes('proxy') &&
         mLoc.raw.includes('demo/m1'), '[GET /api/models 异常]');
     const tLoc = await h.req(fastifyInst, 'GET', '/api/tools');
-    ok(tLoc.status === 200 && Array.isArray(tLoc.body.tools) && tLoc.body.tools.length === 38, '[GET /api/tools 异常]');
+    ok(tLoc.status === 200 && Array.isArray(tLoc.body.tools) && tLoc.body.tools.length === 39
+      && tLoc.raw.includes('"xgai_ui"'), '[GET /api/tools 异常]');
+    const uiClients = await h.injectJson(fastifyInst, { method: 'POST', url: '/api/ui/action', payload: { action: 'clients' } });
+    ok(uiClients.status === 200 && uiClients.body.ok === true && Array.isArray(uiClients.body.clients), '[xgai_ui clients 异常]');
+    const uiSync = await h.injectJson(fastifyInst, { method: 'POST', url: '/api/ui/sync', payload: { clientId: 'missing' } });
+    const uiReply = await h.injectJson(fastifyInst, { method: 'POST', url: '/api/ui/reply', payload: { requestId: 'none', ok: true } });
+    ok(uiSync.status === 200 && uiReply.status === 200 && httpTrace.是否静默轮询请求({ method: 'GET', pathname: '/api/ui/events' })
+      && httpTrace.是否静默轮询请求({ method: 'POST', pathname: '/api/ui/sync' }), '[xgai_ui 桥接路由或静默配置异常]');
+    const extUiSess = h.createProbeSession(app, 'demo-bot', 'web');
+    extUiSess.写入扩展数据({ key: 'sessionAudience', value: 'external' });
+    extUiSess.row.state = 'running';
+    frontSess.row.state = 'running';
+    const extUiRes = await execTool(extUiSess, 'xgai_ui', { action: 'clients' });
+    const ownerUiRes = await execTool(frontSess, 'xgai_ui', { action: 'clients' });
+    extUiSess.row.state = 'done';
+    frontSess.row.state = 'done';
+    ok(extUiRes.isError && !ownerUiRes.isError && ownerUiRes.text.includes('"clients"'),
+      `[xgai_ui 权限与执行校验失败] ext=${String(extUiRes.isError)} owner=${String(ownerUiRes.isError)} ${ownerUiRes.text}`);
     const aLoc = await h.req(fastifyInst, 'GET', '/api/approvals');
     ok(aLoc.status === 200 && aLoc.body.ok === true && Array.isArray(aLoc.body.items), '[GET /api/approvals 异常]');
     ok(httpTrace.是否静默轮询请求({ method: 'GET', pathname: '/api/models' }) &&

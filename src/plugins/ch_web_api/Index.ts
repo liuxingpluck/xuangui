@@ -21,6 +21,7 @@ import * as relayRoutes from './RelayRoutes.ts';
 import * as sessionRoutes from './SessionRoutes.ts';
 import * as shareRoutes from './ShareRoutes.ts';
 import * as staticServe from './StaticServe.ts';
+import * as uiBridgeRoutes from './UiBridgeRoutes.ts';
 import * as vgrRoutes from './VgrRoutes.ts';
 import * as workspaceAgentReply from './WorkspaceAgentReply.ts';
 import * as workspaceRoutes from './WorkspaceRoutes.ts';
@@ -122,6 +123,7 @@ export class WebApiChannel extends cordis.Service {
     vgrRoutes.registerVgrRoutes(routeDeps);
     shareRoutes.registerShareRoutes(routeDeps);
     modelTreeRoutes.registerModelTreeRoutes(routeDeps);
+    uiBridgeRoutes.registerUiBridgeRoutes(routeDeps);
     this.ctx.effect(() => async () => { await this.app.close(); });
   }
 

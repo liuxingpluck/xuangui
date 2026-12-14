@@ -33,7 +33,7 @@ const COMPANION_PROBE_TIMEOUT_MS = 800;
 const SILENT_EXACT_GET_PATHS = new Set([
   '/api/health', '/api/programs', '/api/d3runtime/status', '/api/providers/agy-quota', '/api/model-tree/snapshot',
   '/api/auth/me', '/api/bots', '/api/models', '/api/tools', '/api/sessions', '/api/sessions/map',
-  '/api/workspaces', '/api/checklist/meta', '/api/relay/inbox', '/api/approvals', '/favicon.ico',
+  '/api/workspaces', '/api/checklist/meta', '/api/relay/inbox', '/api/approvals', '/api/ui/events', '/favicon.ico',
 ]);
 
 /** 常见业务路由中文理由映射表（[METHOD, 前缀, 中文理由]）。 */
@@ -64,6 +64,7 @@ const ROUTE_REASON_TABLE: readonly (readonly [string, string, string])[] = [
   ['POST', '/vgr/api/remove', '按来源删除 VGR 记忆库文档片段'], ['POST', '/vgr/api/embed', '调用 VGR 本地模型计算文本嵌入向量'],
   ['GET', '/vgr/api/passages/', '读取 VGR 记忆片段原文与关联三元组'], ['POST', '/vgr/api/graph/retry', '重抽 VGR 记忆库失败的关系图谱任务'],
   ['GET', '/vgr/api/docs', '列出 VGR 记忆库最近入库文档片段摘要'], ['GET', '/vgr/api/graph', '读取 VGR 记忆库知识图谱实体与关系'],
+  ['POST', '/api/ui/action', '调试或脚本触发前端实时界面感知与操控'],
 ];
 
 /** 固定纳管的本机伴生微服务探测清单。 */
@@ -377,6 +378,7 @@ export function 是否静默轮询请求(input: {
 }): boolean {
   const { method, pathname } = input;
   if (method === 'POST' && pathname === '/api/client-logs') return true;
+  if (method === 'POST' && (pathname === '/api/ui/sync' || pathname === '/api/ui/reply')) return true;
   if (method !== 'GET') return false;
   if (SILENT_EXACT_GET_PATHS.has(pathname)) return true;
   if (pathname.startsWith('/assets/') || pathname.startsWith('/m/assets/')) return true;

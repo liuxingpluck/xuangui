@@ -1,6 +1,7 @@
 /** Web A1 · 桌面和手机都在这里校验登录、加载首屏、启动探活并在退出后停掉轮询。 */
 import { useEffect } from 'react';
 import { onUnauthorized } from '../core/ApiClient.ts';
+import { startUiBridge } from '../core/UiBridgeClient.ts';
 import { useBotStore } from '../stores/BotStore.ts';
 import { useChatStore } from './B1_Chat.ts';
 import { useChecklistStore } from '../stores/ChecklistStore.ts';
@@ -26,10 +27,12 @@ export function useAppStartup({ mobile }: { mobile: boolean }): void {
 
   useEffect(() => {
     if (!authorized) return;
+    const stopBridge = startUiBridge({ platform: mobile ? 'mobile' : 'pc' });
     const timer = window.setInterval(() => {
       if (!mobile || !document.hidden) void useBotStore.getState().loadHealth({ silent: true });
     }, 15_000);
     return () => {
+      stopBridge();
       window.clearInterval(timer);
       useChatStore.getState().disposePolls();
     };

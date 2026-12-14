@@ -402,7 +402,9 @@ function runAgyCliUsageJson(account: DiscoveredAgyAccount): Promise<CliUsageResu
       const errLow = `${stderr} ${stdout}`.toLowerCase();
       const isAuthErr = /unauth|login|credential|token|401|403|sign in/u.test(errLow);
       let msg = isAuthErr ? '登录态失效，请重新登录 agy CLI' : `查询原生额度失败（退出码 ${String(code ?? -1)}）`;
-      if (/timeout|dial|proxy/u.test(errLow)) msg = '代理连接超时，未能拉取原生额度';
+      if (/eligibility check failed|not currently available in your location/u.test(errLow)) {
+        msg = '账号地区受限：Google 判定该账号当前不可用（Eligibility check failed）';
+      } else if (/timeout|dial|proxy/u.test(errLow)) msg = '代理连接超时，未能拉取原生额度';
       failCli(msg, isAuthErr);
     });
   });
