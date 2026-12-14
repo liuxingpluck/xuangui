@@ -32,6 +32,16 @@ const MAX_ANCESTOR_HOPS = 12;
 
 // ======================================= 2. 层级防环校验与父子关系纯函数 =======================================
 
+/** 稳定目录与子内容排序器（按 sortOrder 升序、创建时间升序、标题自然序与 ID 兜底，避免点击/编辑后跳位）。 */
+export function compareStableKnowOrder(a: mapTypes.ThinkingNodeItem, b: mapTypes.ThinkingNodeItem): number {
+  if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+  const aCrt = Number.isFinite(a.createdAt) && a.createdAt > 0 ? a.createdAt : 0;
+  const bCrt = Number.isFinite(b.createdAt) && b.createdAt > 0 ? b.createdAt : 0;
+  if (aCrt !== bCrt) return aCrt - bCrt;
+  const titleCmp = a.title.localeCompare(b.title, 'zh-CN', { numeric: true });
+  return titleCmp !== 0 ? titleCmp : a.id.localeCompare(b.id);
+}
+
 /** 提取知识条目最新更新时间戳（用于目录与卡片墙倒序排列）。 */
 export function getKnowUpdateTime(node: mapTypes.ThinkingNodeItem): number {
   const upd = Number.isFinite(node.updatedAt) && node.updatedAt > 0 ? node.updatedAt : 0;
@@ -243,13 +253,8 @@ function buildKnowledgeTreeRows(input: {
       bucket.push(n); childrenMap.set(pid, bucket);
     } else roots.push(n);
   }
-  const cmp = (a: mapTypes.ThinkingNodeItem, b: mapTypes.ThinkingNodeItem): number => {
-    if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
-    const diff = getKnowUpdateTime(b) - getKnowUpdateTime(a);
-    return diff !== 0 ? diff : b.id.localeCompare(a.id);
-  };
-  roots.sort(cmp);
-  for (const kids of childrenMap.values()) kids.sort(cmp);
+  roots.sort(compareStableKnowOrder);
+  for (const kids of childrenMap.values()) kids.sort(compareStableKnowOrder);
 
   const rows: KnowledgeTreeRow[] = [];
   const visited = new Set<string>();
@@ -388,21 +393,16 @@ export function KnowledgeSidebar(props: KnowledgeSidebarProps): JSX.Element {
           const visualDepth = Math.min(row.depth, MAX_VISUAL_INDENT);
           const canDropHere = draggingNodeId.length > 0 && !blockedDropIds.has(item.id);
           return (
-            <div key={item.id} role="treeitem" tabIndex={0} draggable aria-selected={isSelected}
+            <div key={item.id} role="treeitem" tabIndex={0} aria-selected={isSelected}
               className="jb-know-tree-row" data-active={isSelected} data-context-only={!row.isDirectMatch}
               data-dragging={draggingNodeId === item.id} data-drop-target={canDropHere && dropTargetId === item.id}
-              title={`${item.title}（支持拖拽调整所属上级）`}
+              title={item.title}
               onClick={() => props.onSelectNode({ nodeId: item.id })}
               onKeyDown={(ev) => {
                 if (ev.key === 'Enter' || ev.key === ' ') {
                   ev.preventDefault(); props.onSelectNode({ nodeId: item.id });
                 }
               }}
-              onDragStart={(ev) => {
-                ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', item.id);
-                setDraggingNodeId(item.id); setDropTargetId(null);
-              }}
-              onDragEnd={resetDrag}
               onDragOver={(ev) => handleOver(ev, item.id, canDropHere)}
               onDragLeave={(ev) => handleLeave(ev, item.id)}
               onDrop={(ev) => {
@@ -430,6 +430,14 @@ export function KnowledgeSidebar(props: KnowledgeSidebarProps): JSX.Element {
               <span className={`jb-know-dot jb-know-dot--${item.nodeType}`} aria-hidden="true" />
               <span className="jb-know-tree-row__title">{item.title}</span>
               {row.childCount > 0 && <span className="jb-know-tree-row__count">{String(row.childCount)}</span>}
+              <span className="jb-know-tree-row__drag" draggable title="按住拖拽调整所属上级"
+                onClick={(ev) => ev.stopPropagation()}
+                onDragStart={(ev) => {
+                  ev.stopPropagation(); ev.dataTransfer.effectAllowed = 'move';
+                  ev.dataTransfer.setData('text/plain', item.id);
+                  setDraggingNodeId(item.id); setDropTargetId(null);
+                }}
+                onDragEnd={resetDrag}><I.HolderOutlined /></span>
               <button type="button" className="jb-know-tree-row__add" aria-label={`在 ${item.title} 下添加子内容`}
                 title="添加子内容" onClick={(ev) => { ev.stopPropagation(); props.onQuickAddChild({ parentNode: item }); }}>
                 <I.PlusOutlined /></button></div>

@@ -106,10 +106,7 @@ function SubitemsSection(props: {
 
   const directChildren = react.useMemo(() => props.allNodes
     .filter((item) => item.parentId === props.node.id)
-    .sort((a, b) => {
-      if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
-      return sidebarMod.getKnowUpdateTime(b) - sidebarMod.getKnowUpdateTime(a);
-    }), [props.allNodes, props.node.id]);
+    .sort(sidebarMod.compareStableKnowOrder), [props.allNodes, props.node.id]);
   const childCountsMap = react.useMemo(() => sidebarMod.buildKnowChildCounts(props.allNodes), [props.allNodes]);
 
   const handleAddSubitem = async (): Promise<void> => {

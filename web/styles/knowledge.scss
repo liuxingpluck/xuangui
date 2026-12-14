@@ -63,6 +63,10 @@
 .jb-know-tree-row__leaf-spacer { width: 16px; flex: 0 0 16px; }
 .jb-know-tree-row__title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jb-know-tree-row__count { padding: 0 5px; border-radius: 999px; background: var(--jb-bg-elevated); border: 1px solid var(--jb-border); color: var(--jb-text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; flex: 0 0 auto; }
+.jb-know-tree-row__drag { display: inline-grid; place-items: center; width: 18px; height: 20px; border-radius: 5px; color: var(--jb-text-muted); font-size: 11px; cursor: grab; opacity: 0.35; flex: 0 0 18px; transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease; }
+.jb-know-tree-row__drag:hover { background: var(--jb-bg-elevated); color: var(--jb-text-primary); }
+.jb-know-tree-row__drag:active { cursor: grabbing; }
+.jb-know-tree-row:hover .jb-know-tree-row__drag, .jb-know-tree-row:focus-within .jb-know-tree-row__drag { opacity: 1; }
 .jb-know-tree-row__add { display: inline-grid; place-items: center; width: 20px; height: 20px; padding: 0; border: none; border-radius: 5px; background: transparent; color: var(--jb-text-muted); font-size: 11px; cursor: pointer; opacity: 0; flex: 0 0 20px; transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease; }
 .jb-know-tree-row__add:hover { background: var(--jb-cyan-soft); color: var(--jb-cyan); }
 .jb-know-tree-row:hover .jb-know-tree-row__add, .jb-know-tree-row:focus-within .jb-know-tree-row__add { opacity: 1; }

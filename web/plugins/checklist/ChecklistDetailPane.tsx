@@ -129,7 +129,7 @@ export function ChecklistDetailPane(props: ChecklistDetailPaneProps): JSX.Elemen
                 onClick={() => void doc.commitBody(true)}>保存</Button>
             </div>
             <div className="jb-chk-detail__editor-wrap">
-              <RichTextEditor value={doc.renderedBody} minHeightPx={320} ariaLabel="任务正文富文本编辑器"
+              <RichTextEditor key={item.id} value={doc.renderedBody} minHeightPx={320} ariaLabel="任务正文富文本编辑器"
                 placeholder="直接书写任务背景、步骤或验收要点（支持标题、列表、代码块、粘贴图片与拖入附件，停手自动保存）…"
                 onChange={doc.handleBodyChange} onBlur={doc.handleBodyBlur}
                 onSubmitShortcut={() => void doc.commitBody(true)} />

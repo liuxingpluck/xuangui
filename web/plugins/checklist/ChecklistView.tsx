@@ -459,6 +459,6 @@ export function ChecklistView(props: ChecklistViewProps): JSX.Element {
         styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', height: '100%' } }}>
         <ChecklistSidebar onAfterSelectFilter={props.onCloseMobileSidebar} /></Drawer>
       {selectedItem === undefined && <ChecklistBoard />}
-      {selectedItem !== undefined && <ChecklistDetailPane item={selectedItem} />}</div>
+      {selectedItem !== undefined && <ChecklistDetailPane key={selectedItem.id} item={selectedItem} />}</div>
   );
 }

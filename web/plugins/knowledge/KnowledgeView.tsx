@@ -345,7 +345,7 @@ export function KnowledgeView(props: KnowledgeViewProps): JSX.Element {
 
   const renderEditor = (node: mapTypes.ThinkingNodeItem, isDrawer: boolean): JSX.Element => (
     <KnowledgeEditorPane
-      node={node} allNodes={kbNodes} allChecks={thinkingChecks} sessionNodes={sessionNodes}
+      key={node.id} node={node} allNodes={kbNodes} allChecks={thinkingChecks} sessionNodes={sessionNodes}
       botName={activeNodeBotName} isDrawer={isDrawer} backLabel={isDrawer ? '收起详情' : undefined}
       onBackToBoard={() => setSelectedNodeId('')} onSelectNode={({ nodeId }) => setSelectedNodeId(nodeId)}
       onJumpSession={handleJumpSession} onDeleted={handleNodesDeleted} onGraphMutated={() => void loadKbDocs(true)} />

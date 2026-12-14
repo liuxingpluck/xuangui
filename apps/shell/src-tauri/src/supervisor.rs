@@ -22,7 +22,7 @@ use crate::control_api::is_allowed_loopback_host;
 use crate::job::{apply_no_window_flag, JobChild};
 use crate::native_window::{fnv1a_32, format_prefixed_label};
 
-pub const DEFAULT_SHELL_VERSION: &str = "1.010";
+pub const DEFAULT_SHELL_VERSION: &str = "1.011";
 pub const SHELL_VERSION: &str = env!("JIMUBOTS_SHELL_VERSION");
 pub const DEFAULT_SHELL_CONTROL_PORT: u16 = 30185;
 pub const DEFAULT_SERVER_PORT: u16 = 30186;

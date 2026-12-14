@@ -87,7 +87,7 @@ export function RichTextEditor(props: RichTextEditorProps): react.JSX.Element {
 
   const st = react.useRef({
     value: props.value, onChange: props.onChange, onBlur: props.onBlur, onSubmit: props.onSubmitShortcut,
-    mode, lastEmitted: props.value, dragDepth: 0, mounted: true,
+    mode, lastEmitted: props.value, baselineMd: null as string | null, dragDepth: 0, mounted: true,
     editor: null as tiptapReact.Editor | null,
     upload: async (): Promise<void> => undefined,
   });
@@ -138,8 +138,15 @@ export function RichTextEditor(props: RichTextEditorProps): react.JSX.Element {
   const editor = tiptapReact.useEditor({
     extensions, content: props.value, contentType: 'markdown',
     editable: props.disabled !== true, immediatelyRender: true,
+    onCreate: ({ editor: createdEd }) => { st.current.baselineMd = createdEd.getMarkdown(); },
     onUpdate: ({ editor: activeEd }) => {
+      if (!st.current.mounted || activeEd.isDestroyed) return;
       const nextMd = activeEd.getMarkdown();
+      if (st.current.baselineMd !== null && nextMd === st.current.baselineMd) {
+        st.current.lastEmitted = nextMd;
+        return;
+      }
+      st.current.baselineMd = nextMd;
       st.current.lastEmitted = nextMd;
       st.current.onChange(nextMd);
     },
@@ -167,6 +174,9 @@ export function RichTextEditor(props: RichTextEditorProps): react.JSX.Element {
     if (editor === null || mode !== 'wysiwyg' || props.value === st.current.lastEmitted) return;
     if (props.value !== editor.getMarkdown()) {
       editor.commands.setContent(props.value, { contentType: 'markdown', emitUpdate: false });
+      st.current.baselineMd = editor.getMarkdown();
+    } else {
+      st.current.baselineMd = props.value;
     }
     st.current.lastEmitted = props.value;
   }, [editor, props.value, mode]);
@@ -183,6 +193,7 @@ export function RichTextEditor(props: RichTextEditorProps): react.JSX.Element {
     }
     if (editor !== null) {
       editor.commands.setContent(props.value, { contentType: 'markdown', emitUpdate: false });
+      st.current.baselineMd = editor.getMarkdown();
       st.current.lastEmitted = props.value;
     }
     setMode('wysiwyg');

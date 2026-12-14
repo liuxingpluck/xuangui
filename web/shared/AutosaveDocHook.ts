@@ -69,9 +69,12 @@ export function useDocAutosave<TMeta>(opts: DocAutosaveOptions<TMeta>): DocAutos
     r.current.meta = opts.meta;
     r.current.prevEnabled = opts.enabled;
   }
-  r.current.titleDraft = draft.title;
-  r.current.bodyDraft = draft.body;
+  if (draft.ownerId === opts.docId && r.current.prevId === opts.docId) {
+    r.current.titleDraft = draft.title;
+    r.current.bodyDraft = draft.body;
+  }
   r.current.opts = opts;
+  const activeDocId = opts.docId;
 
   const clearTimer = useCallback((): void => {
     if (r.current.timer !== undefined) { window.clearTimeout(r.current.timer); r.current.timer = undefined; }
@@ -154,19 +157,27 @@ export function useDocAutosave<TMeta>(opts: DocAutosaveOptions<TMeta>): DocAutos
     }
   }, [antdMsg, clearTimer]);
 
+  const patchDraft = (patch: Partial<typeof draft>): void => {
+    setDraft((prev) => {
+      if (prev.ownerId !== activeDocId) return prev;
+      return { ...prev, ...patch };
+    });
+  };
+
   const handleBodyChange = (nextMd: string): void => {
-    setDraft((prev) => ({ ...prev, body: nextMd }));
+    if (!r.current.mounted || r.current.prevId !== activeDocId) return;
+    patchDraft({ body: nextMd });
     r.current.bodyDraft = nextMd;
     clearTimer();
     if (!opts.enabled || norm(nextMd) === norm(r.current.savedBody)) return;
-    const scheduledId = opts.docId;
     r.current.timer = window.setTimeout(() => {
       r.current.timer = undefined;
-      if (r.current.prevId === scheduledId) void commitBody(false);
+      if (r.current.prevId === activeDocId) void commitBody(false);
     }, AUTOSAVE_MS);
   };
 
   const handleBodyBlur = (): void => {
+    if (!r.current.mounted || r.current.prevId !== activeDocId) return;
     if (norm(r.current.bodyDraft) !== norm(r.current.savedBody)) void commitBody(false);
   };
 
@@ -204,8 +215,8 @@ export function useDocAutosave<TMeta>(opts: DocAutosaveOptions<TMeta>): DocAutos
   return {
     renderedTitle, renderedBody, tagDraft: draft.tag, savingBody, hasUnsavedBody,
     mountedRef: { get current() { return r.current.mounted; } },
-    setTitleDraft: (title) => setDraft((prev) => ({ ...prev, title })),
-    setTagDraft: (tag) => setDraft((prev) => ({ ...prev, tag })),
+    setTitleDraft: (title) => patchDraft({ title }),
+    setTagDraft: (tag) => patchDraft({ tag }),
     handleBodyChange, handleBodyBlur, commitBody, commitTitle, addTags,
     markDeleted: (id) => { clearTimer(); r.current.deletedId = id; },
     clearDeleted: (id) => { if (r.current.deletedId === id) r.current.deletedId = ''; },
