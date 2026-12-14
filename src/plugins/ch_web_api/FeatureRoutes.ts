@@ -597,6 +597,7 @@ export function registerFeatureRoutes(deps: {
     const isDictateOnly = mode === 'dictate';
     let pendingTranscript = '';
     let lastPartialText = '';
+    let utteranceEpoch = 0;
     let lastSpeaking = false;
     let hotwords: string[] = [];
     let evaluating = false;
@@ -684,13 +685,16 @@ export function registerFeatureRoutes(deps: {
         socket.emit('partial', { text: isDictateOnly ? recognized : mergePending(recognized) });
       }
       const vadSegs = asr.popSpeechSegments(false);
-      if (vadSegs.length > 0) { lastPartialText = ''; enqueueVadSegments(vadSegs, false); return; }
+      if (vadSegs.length > 0) {
+        utteranceEpoch += 1; lastPartialText = ''; enqueueVadSegments(vadSegs, false); return;
+      }
       if (speaking && typeof asr.previewSegmentAsync === 'function'
-        && !previewBusy && Date.now() - lastPreviewAt >= 260) {
+        && !previewBusy && Date.now() - lastPreviewAt >= 110) {
         previewBusy = true;
         lastPreviewAt = Date.now();
+        const reqEpoch = utteranceEpoch;
         void asr.previewSegmentAsync().then((rawPrev) => {
-          if (!asr.isSpeaking()) return;
+          if (reqEpoch !== utteranceEpoch) return;
           const cleaned = cleanSpeechText(rawPrev);
           if (cleaned.length > 0 && cleaned !== lastPartialText) {
             lastPartialText = cleaned;
@@ -701,6 +705,7 @@ export function registerFeatureRoutes(deps: {
       if (!asr.isEndpoint()) return;
       const finalText = asr.getText().trim();
       asr.reset();
+      utteranceEpoch += 1;
       lastPartialText = '';
       dispatchCleanedUtterance(finalText, false);
     });
@@ -723,16 +728,16 @@ export function registerFeatureRoutes(deps: {
     socket.on('flush', (ack?: unknown) => {
       const finish = (): void => { if (typeof ack === 'function') (ack as () => void)(); };
       if (!asr.available) { finish(); return; }
+      utteranceEpoch += 1;
+      lastPartialText = '';
       const flushedSegs = asr.popSpeechSegments(true);
       if (flushedSegs.length > 0) {
-        lastPartialText = '';
         enqueueVadSegments(flushedSegs, true);
         decodeChain = decodeChain.then(finish);
         return;
       }
       const currentPartial = asr.getText();
       asr.reset();
-      lastPartialText = '';
       dispatchCleanedUtterance(currentPartial, true);
       decodeChain = decodeChain.then(finish);
     });

@@ -369,6 +369,42 @@ function createSpeakerRegistry() {
   };
 }
 
+function boostQuietSamples(samples: Float32Array): Float32Array {
+  let peak = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const abs = Math.abs(samples[i] ?? 0);
+    if (abs > peak) peak = abs;
+  }
+  if (peak <= 0.006 || peak >= 0.30) return samples;
+  const gain = Math.min(3.8, 0.42 / peak);
+  const out = new Float32Array(samples.length);
+  for (let i = 0; i < samples.length; i += 1) {
+    out[i] = Math.max(-1, Math.min(1, (samples[i] ?? 0) * gain));
+  }
+  return out;
+}
+
+async function postStreamChunk(
+  url: string, samples: Float32Array,
+): Promise<{ readonly status: number; readonly text: string }> {
+  try {
+    let body: Uint8Array<ArrayBuffer>;
+    if (samples.buffer instanceof ArrayBuffer) {
+      body = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
+    } else {
+      body = new Uint8Array(new Float32Array(samples).buffer);
+    }
+    const resp = await fetch(url, {
+      method: 'POST', headers: { 'content-type': 'application/octet-stream' },
+      body, signal: AbortSignal.timeout(1_500),
+    });
+    if (!resp.ok) return { status: resp.status, text: '' };
+    const rawBody: unknown = await resp.json().catch(() => ({}));
+    const text = recordUtils.readStringField({ record: recordUtils.toPlainObject(rawBody), keys: ['text'] });
+    return { status: resp.status, text };
+  } catch { return { status: 0, text: '' }; }
+}
+
 async function postAudioPreview(previewUrl: string, wav: ArrayBuffer): Promise<string> {
   try {
     const form = new FormData();
@@ -405,7 +441,7 @@ async function transcribeViaLocalService(
 ): Promise<ServiceAsrResult> {
   const inflight = warmupInflightByUrl.get(serviceUrl);
   if (inflight) await inflight;
-  const wav = encodePcm16Wav(samples, SAMPLE_RATE_HZ);
+  const wav = encodePcm16Wav(boostQuietSamples(samples), SAMPLE_RATE_HZ);
   try {
     const first = await postAudioTranscription(serviceUrl, model, wav, prompt);
     if (first.status >= 200 && first.status < 300) return first;
@@ -452,13 +488,19 @@ function computeRms(samples: Float32Array): number {
 
 function buildLocalServiceHandle(serviceUrl: string, serviceModel: string): VoiceAsrStreamHandle {
   const MIN_SEG = 2560;
+  const streamId = `vs_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
   let previewUrl = serviceUrl.replace(/\/transcriptions(?=\?|$)/u, '/preview');
   if (previewUrl === serviceUrl) previewUrl = `${serviceUrl.replace(/\/+$/u, '')}/preview`;
+  let streamChunkUrl = serviceUrl.replace(/\/transcriptions(?=\?|$)/u, '/stream_chunk');
+  if (streamChunkUrl === serviceUrl) streamChunkUrl = `${serviceUrl.replace(/\/+$/u, '')}/stream_chunk`;
   triggerLocalServiceWarmup(serviceUrl, serviceModel);
   let preRoll: Float32Array[] = [];
   let preRollLen = 0;
   let speechChunks: Float32Array[] = [];
   let speechLen = 0;
+  let pendingPreviewChunks: Float32Array[] = [];
+  let pendingPreviewLen = 0;
+  let needsStreamReset = true;
   let onsetLen = 0;
   let silenceLen = 0;
   let speaking = false;
@@ -469,6 +511,7 @@ function buildLocalServiceHandle(serviceUrl: string, serviceModel: string): Voic
   const commitSpeech = (): void => {
     if (speechLen >= MIN_SEG) readySegments.push(concatFloatChunks(speechChunks));
     speechChunks = []; speechLen = 0; onsetLen = 0; silenceLen = 0; speaking = false;
+    pendingPreviewChunks = []; pendingPreviewLen = 0; needsStreamReset = true;
   };
   return {
     available: true, engine: 'local-service', reason: '',
@@ -479,18 +522,20 @@ function buildLocalServiceHandle(serviceUrl: string, serviceModel: string): Voic
       if (!speaking) {
         preRoll.push(copy); preRollLen += copy.length;
         while (preRollLen > 3200 && preRoll.length > 1) preRollLen -= preRoll.shift()?.length ?? 0;
-        if (rms >= 0.012) {
+        if (rms >= 0.0065) {
           onsetLen += copy.length;
-          if (onsetLen >= 960) {
+          if (onsetLen >= 640) {
             speaking = true; speechChunks = [...preRoll]; speechLen = preRollLen;
+            pendingPreviewChunks = [...speechChunks]; pendingPreviewLen = speechLen; needsStreamReset = true;
             preRoll = []; preRollLen = 0; silenceLen = 0;
           }
         } else onsetLen = 0;
         return '';
       }
       speechChunks.push(copy); speechLen += copy.length;
-      if (rms < 0.008) silenceLen += copy.length; else silenceLen = 0;
-      if (silenceLen >= 6_720 || speechLen >= 288_000) commitSpeech();
+      pendingPreviewChunks.push(copy); pendingPreviewLen += copy.length;
+      if (rms < 0.0055) silenceLen += copy.length; else silenceLen = 0;
+      if (silenceLen >= 5_120 || speechLen >= 288_000) commitSpeech();
       return '';
     },
     isSpeaking: () => !freed && speaking,
@@ -507,10 +552,20 @@ function buildLocalServiceHandle(serviceUrl: string, serviceModel: string): Voic
       return out;
     },
     previewSegmentAsync: async () => {
-      if (freed || !speaking || speechLen < 3_200) return '';
-      const all = concatFloatChunks(speechChunks);
-      const tail = all.length > 96_000 ? all.subarray(all.length - 96_000) : all;
-      return postAudioPreview(previewUrl, encodePcm16Wav(tail, SAMPLE_RATE_HZ));
+      if (freed || pendingPreviewLen < 1_600) return '';
+      const delta = concatFloatChunks(pendingPreviewChunks);
+      pendingPreviewChunks = []; pendingPreviewLen = 0;
+      const resetFlag = needsStreamReset ? '1' : '0';
+      needsStreamReset = false;
+      const chunkUrl = `${streamChunkUrl}?sid=${encodeURIComponent(streamId)}&reset=${resetFlag}`;
+      const res = await postStreamChunk(chunkUrl, delta);
+      if (res.status === 404) {
+        const all = concatFloatChunks(speechChunks);
+        if (all.length === 0) return '';
+        const tail = all.length > 96_000 ? all.subarray(all.length - 96_000) : all;
+        return postAudioPreview(previewUrl, encodePcm16Wav(tail, SAMPLE_RATE_HZ));
+      }
+      return res.text;
     },
     decodeSegmentAsync: async (samples) => {
       if (freed || samples.length < MIN_SEG) return '';
@@ -531,9 +586,16 @@ function buildLocalServiceHandle(serviceUrl: string, serviceModel: string): Voic
     },
     reset: () => {
       preRoll = []; preRollLen = 0; speechChunks = []; speechLen = 0;
+      pendingPreviewChunks = []; pendingPreviewLen = 0; needsStreamReset = true;
       onsetLen = 0; silenceLen = 0; speaking = false; readySegments = [];
     },
-    free: () => { freed = true; preRoll = []; speechChunks = []; readySegments = []; speakerRegistry.reset(); },
+    free: () => {
+      if (freed) return;
+      freed = true; preRoll = []; preRollLen = 0; speechChunks = []; speechLen = 0;
+      pendingPreviewChunks = []; pendingPreviewLen = 0; readySegments = []; speakerRegistry.reset();
+      const closeUrl = `${streamChunkUrl}?sid=${encodeURIComponent(streamId)}&close=1`;
+      void fetch(closeUrl, { method: 'POST' }).catch(() => undefined);
+    },
   };
 }
 

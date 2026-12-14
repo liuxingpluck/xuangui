@@ -65,10 +65,12 @@ const DECISION_SYSTEM_PROMPT = [
   '',
   '允许的 action 仅限以下 7 种：',
   '1. "hold"：用户在自言自语思考、话没说完、或说了“让我先想一想/等一下/先别动/嗯…”等停顿信号，此时绝不执行任何动作！',
-  '2. "new_session"：明确要开一个全新的独立主干问题或新话题。prompt 填整理后的清晰提问；可选填简短 title(<=20字)、note、aiPosition({x,y})。',
+  '2. "new_session"：明确要开一个全新的独立主干问题或新话题。prompt 必须严格原样保留用户原话，严禁改写或扩写；'
+  + '可选填简短 title(<=20字)、note、aiPosition({x,y})。',
   '3. "fork_session"：要求从某个已有节点（或当前选中节点）分叉/延伸/开枝散叶探索子问题。targetSessionId 填父节点 20 位 ID，'
-  + 'prompt 填分支问题，可选 title/aiPosition。',
-  '4. "append_session"：继续在某个指定会话或当前会话里补充追问/修正要求。targetSessionId 填目标会话 ID，prompt 填补充消息。',
+  + 'prompt 必须严格原样保留用户原话，严禁改写或扩写，可选 title/aiPosition。',
+  '4. "append_session"：继续在某个指定会话或当前会话里补充追问/修正要求。targetSessionId 填目标会话 ID，'
+  + 'prompt 必须严格原样保留用户原话，严禁改写或扩写。',
   '5. "update_node"：只修改已有节点的标题、备注或调整节点在地图上的位置，不触发模型聊天。targetSessionId 必填，可选 title/note/aiPosition。',
   '6. "strike_node"：用户说某个旧节点/旧方案作废、不要了、划掉它。targetSessionId 必填，struckReason 填简短原因（节点会保留在地图上并加上删除线）。',
   '7. "stop_session"：明确喊停正在运行中的某个旧任务/旧会话。targetSessionId 必填。',
@@ -147,8 +149,8 @@ function parseDecisionOutput(rawText: string, fallbackTranscript: string): Parse
   let action = str(['action']).toLowerCase();
   if (!(REGISTERED_ACTIONS as readonly string[]).includes(action)) action = 'hold';
   let prompt = str(['prompt', 'text']);
-  if (prompt.length === 0 && (action === 'new_session' || action === 'fork_session' || action === 'append_session')) {
-    prompt = fallback;
+  if (action === 'new_session' || action === 'fork_session' || action === 'append_session') {
+    prompt = fallback || prompt;
   }
   let aiPosition: MapNodePosition | undefined;
   const rawPos = recordUtils.isPlainObject(obj.aiPosition) ? obj.aiPosition : undefined;
@@ -387,7 +389,10 @@ export class Decision extends cordis.Service {
       reason: '调用快速大模型分析语音转写文本应触发何种地图与会话动作',
     });
     const parsed = parseDecisionOutput(rawDecision, transcript);
-    return 执行语音动作({ bus: this.bus, botId, parsed, activeSessionId: input.activeSessionId, nodes: mapResult.nodes });
+    return 执行语音动作({
+      bus: this.bus, botId, parsed, activeSessionId: input.activeSessionId,
+      nodes: mapResult.nodes, rawTranscript: transcript,
+    });
   }
 
   /** 结合完整聊天上下文执行硬规则预检与决策模型质检（区分内容驳回与上游基础设施故障并支持 1 次短退避重试）。 */

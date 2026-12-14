@@ -1,6 +1,6 @@
 {
   "name": "xgai",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "description": "玄圭 AI · XGAI 多渠道会话与工具服务",
   "type": "module",
   "private": true,

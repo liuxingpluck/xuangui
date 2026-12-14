@@ -11,7 +11,6 @@ import zhTW from 'antd/locale/zh_TW';
 import * as react from 'react';
 import * as reactDom from 'react-dom';
 import * as apiClient from './core/ApiClient.ts';
-import * as httpBase from './core/HttpBase.ts';
 import * as logger from './core/Logger.ts';
 import * as flow from './flow.ts';
 import * as i18nStoreMod from './i18n/I18nStore.ts';
@@ -117,7 +116,7 @@ function RailItemBtn(props: {
 // ======================================= 全局语音指令 =======================================
 
 interface VoiceSeg { readonly id: number; readonly text: string }
-interface VoiceDecisionResp { readonly ok?: boolean; readonly action?: string; readonly mutated?: boolean; }
+const AUTO_SEND_PAUSE_MS = 700;
 const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(lo, hi), Math.max(lo, v));
 
 function GlobalRailVoiceControl(): react.JSX.Element {
@@ -131,10 +130,19 @@ function GlobalRailVoiceControl(): react.JSX.Element {
     x: 68, y: Math.max(24, (typeof window === 'undefined' ? 800 : window.innerHeight) - 360),
   }));
   const segmentsRef = react.useRef<VoiceSeg[]>([]);
-  const metaRef = react.useRef({ seq: 0, busy: false, rerun: false, force: false });
+  const metaRef = react.useRef({ seq: 0, busy: false, rerun: false });
+  const autoSendTimerRef = react.useRef<number | null>(null);
   const bodyRef = react.useRef<HTMLDivElement | null>(null);
   const dragRef = react.useRef<{ readonly dx: number; readonly dy: number } | null>(null);
 
+  const clearAutoSendTimer = (): void => {
+    if (autoSendTimerRef.current !== null) {
+      window.clearTimeout(autoSendTimerRef.current);
+      autoSendTimerRef.current = null;
+    }
+  };
+
+  react.useEffect(() => clearAutoSendTimer, []);
   react.useEffect(() => {
     if (bots[0] && !selectedBotId) botStoreMod.useBotStore.getState().selectBot({ botId: bots[0].id });
   }, [bots, selectedBotId]);
@@ -154,41 +162,37 @@ function GlobalRailVoiceControl(): react.JSX.Element {
   const botRef = react.useRef(targetBot);
   botRef.current = targetBot;
 
-  const pumpDecision = async (forceSend: boolean): Promise<void> => {
+  const dispatchVerbatim = async (): Promise<void> => {
     const m = metaRef.current;
-    if (m.busy) { m.rerun = true; if (forceSend) m.force = true; return; }
+    if (m.busy) { m.rerun = true; return; }
     const bot = botRef.current;
     const batch = [...segmentsRef.current];
     const batchText = batch.map((s) => s.text).join(' ').trim();
     if (!bot || !batchText) return;
-    const subtractBatch = (): void => {
-      const ids = new Set(batch.map((s) => s.id));
-      segmentsRef.current = segmentsRef.current.filter((s) => !ids.has(s.id));
-      setSegments([...segmentsRef.current]);
-    };
-    const sendDirect = async (hint: string): Promise<void> => {
+    m.busy = true; m.rerun = false; setStatusHint('正在原话发出…');
+    try {
       await flow.useChatStore.getState().sendMessage({
         botId: bot.id, botName: bot.name, model: bot.model, executionMode: 'auto', text: batchText,
       });
-      subtractBatch(); setStatusHint(hint);
+      const ids = new Set(batch.map((s) => s.id));
+      segmentsRef.current = segmentsRef.current.filter((s) => !ids.has(s.id));
+      setSegments([...segmentsRef.current]);
+      setStatusHint('已原话送入聊天区');
       if (botStoreMod.useBotStore.getState().selectedBotId !== bot.id) flow.switchActiveBot({ botId: bot.id });
-    };
-    m.busy = true; m.rerun = false; setStatusHint(forceSend ? '正在发送…' : 'AI 判定中…');
-    try {
-      if (forceSend) { await sendDirect('已发送到聊天区'); return; }
-      const res = await httpBase.requestJson<VoiceDecisionResp>({
-        path: './api/decision/evaluate', method: 'POST', body: { botId: bot.id, transcript: batchText },
-        reason: '全局语控由 AI 判定意图并自动投递到聊天区', silent: true,
-      });
-      if (res.action === 'hold') { setStatusHint('AI 判断话未说完，继续说…'); return; }
-      subtractBatch(); setStatusHint('已自动送入聊天区');
-      if (botStoreMod.useBotStore.getState().selectedBotId !== bot.id) flow.switchActiveBot({ botId: bot.id });
-      else void flow.useChatStore.getState().loadBotMessages({ botId: bot.id, silent: true });
-    } catch { await sendDirect('已直发到聊天区'); }
-    finally {
-      m.busy = false; const nextForce = m.force; m.force = false;
-      if ((m.rerun || nextForce) && segmentsRef.current.length > 0) { m.rerun = false; void pumpDecision(nextForce); }
+    } catch {
+      setStatusHint('发送失败，可点立即发送重试');
+    } finally {
+      m.busy = false;
+      if (m.rerun && segmentsRef.current.length > 0) { m.rerun = false; void dispatchVerbatim(); }
     }
+  };
+
+  const scheduleAutoSend = (): void => {
+    clearAutoSendTimer();
+    autoSendTimerRef.current = window.setTimeout(() => {
+      autoSendTimerRef.current = null;
+      void dispatchVerbatim();
+    }, AUTO_SEND_PAUSE_MS);
   };
 
   const pushSeg = (raw: string): void => {
@@ -197,19 +201,39 @@ function GlobalRailVoiceControl(): react.JSX.Element {
     segmentsRef.current = [...segmentsRef.current, { id: ++metaRef.current.seq, text: clean }];
     setSegments([...segmentsRef.current]);
   };
-  const { listening, connecting, start, stop } = flow.useVoiceInput({
+  const { listening, connecting, speaking, start, stop } = flow.useVoiceInput({
     botId: targetBot?.id ?? '',
     onText: ({ text, final }) => {
-      if (!final) { setLivePartial(text); return; }
-      setLivePartial(''); pushSeg(text); void pumpDecision(false);
+      if (!final) {
+        clearAutoSendTimer();
+        setLivePartial(text);
+        setStatusHint('实时出字中…');
+        return;
+      }
+      setLivePartial('');
+      pushSeg(text);
+      setStatusHint('停顿片刻自动原话发出…');
+      scheduleAutoSend();
     },
   });
 
-  const handleClear = (): void => { segmentsRef.current = []; setSegments([]); setLivePartial(''); setStatusHint(''); };
-  const handleToggle = (): void => { if (listening || connecting) { stop(); return; } handleClear(); void start(); };
+  react.useEffect(() => {
+    if (speaking) clearAutoSendTimer();
+  }, [speaking]);
+
+  const handleClear = (): void => {
+    clearAutoSendTimer();
+    segmentsRef.current = []; setSegments([]); setLivePartial(''); setStatusHint('');
+  };
+  const handleStop = (): void => { clearAutoSendTimer(); stop(); };
+  const handleToggle = (): void => {
+    if (listening || connecting) { handleStop(); return; }
+    handleClear(); void start();
+  };
   const handleForceSend = (): void => {
+    clearAutoSendTimer();
     if (livePartial.trim()) { pushSeg(livePartial); setLivePartial(''); }
-    void pumpDecision(true);
+    void dispatchVerbatim();
   };
   const onHeadDown = (ev: react.PointerEvent<HTMLDivElement>): void => {
     if (ev.target instanceof HTMLElement && ev.target.closest('button')) return;
@@ -241,10 +265,10 @@ function GlobalRailVoiceControl(): react.JSX.Element {
           <span className="jb-voice-float-box__dot" aria-hidden="true" />
           <img className="jb-voice-float-box__avatar" src={focusHelpers.resolveBotAvatarUrl(targetBot)} alt="" />
           <span className="jb-voice-float-box__title" title={`语控 → ${botLabel}`}>语控 → {botLabel}</span>
-          <button type="button" className="jb-voice-float-box__stop" onClick={stop}>结束</button></div>
+          <button type="button" className="jb-voice-float-box__stop" onClick={handleStop}>结束</button></div>
         <div ref={bodyRef} className="jb-voice-float-box__body">
           {!hasText && <span className="jb-voice-float-box__placeholder">
-            请直接说话，文字将实时出现在这里，由 AI 自动判断发往聊天区…</span>}
+            请直接说话，文字将实时冒出，停顿片刻自动原话发往聊天区…</span>}
           {hasText && (<>{committedText && <span className="jb-voice-float-box__committed">{committedText}</span>}
             {liveText && <span className="jb-voice-float-box__live">{liveText}</span>}
             <span className="jb-voice-float-box__caret" aria-hidden="true" /></>)}</div>

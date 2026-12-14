@@ -104,7 +104,7 @@ export function useVoiceInput(options: VoiceOptions) {
       recording.stream = stream;
       const audio = new AudioContext();
       recording.audio = audio;
-      const processor = audio.createScriptProcessor(4096, 1, 1);
+      const processor = audio.createScriptProcessor(2048, 1, 1);
       recording.processor = processor;
       processor.onaudioprocess = ({ inputBuffer }) => {
         if (!socket.connected || recording.closing) return;

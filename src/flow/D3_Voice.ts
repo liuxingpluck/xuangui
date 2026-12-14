@@ -7,15 +7,17 @@ import type { ParsedDecision } from '../plugins/decision/Index.ts';
 
 // ======================================= 语音决策按动作分派 =======================================
 /** 匹配选中的会话后执行语音动作。建议英文 applyVoiceAction */
-export async function 执行语音动作({ bus, botId, parsed, activeSessionId, nodes }: {
+export async function 执行语音动作({ bus, botId, parsed, activeSessionId, nodes, rawTranscript }: {
   bus: Bus;                                     /** 跨插件调用 */
   botId: string;                                /** 机器人编号 */
   parsed: ParsedDecision;                       /** 决策模型返回的动作 */
   activeSessionId?: string;                     /** 界面选中的节点 */
   nodes: readonly Record<string, unknown>[];    /** 最近会话节点 */
+  rawTranscript?: string;                       /** 用户原始语音转写（严禁改写） */
 }): Promise<DecisionEvaluateResult> {
   const id = matchTargetSessionId(parsed.targetSessionId, activeSessionId, nodes);
   const { action, reason, prompt, title, note, aiPosition } = parsed;
+  const verbatimText = (rawTranscript?.trim() ?? '') || prompt.trim();
   const idle = { ok: true, action, reason, mutated: false };
   const result = { ...idle, targetSessionId: id || undefined };
   const updated = { ...result, updatedSessionId: id, mutated: true };
@@ -24,20 +26,20 @@ export async function 执行语音动作({ bus, botId, parsed, activeSessionId, 
 
   // ======================================= 运行中直接追加，否则新建或从目标分叉 =======================================
   if (action === 'new_session' || action === 'fork_session' || action === 'append_session') {
-    if (!prompt.trim()) return result;
+    if (!verbatimText) return result;
     if (action === 'append_session' && valid) {
       const session = bus.CallFn({
         from: 'decision', plugin: 'sessions', fn: 'peek', args: [id], reason: '检查语音续聊目标是否正在运行',
       });
       if (session?.row.state === 'running' && !session.row.archived) {
-        session.send(prompt);
+        session.send(verbatimText);
         return updated;
       }
     }
     const forkFromSessionId = action !== 'new_session' && valid ? id : undefined;
     const out = await bus.CallFn({
       from: 'decision', plugin: 'bots', fn: 'receiveMessage',
-      args: [{ channel: 'web', botId, text: prompt, forkFromSessionId }], reason: '语音触发新对话或分叉',
+      args: [{ channel: 'web', botId, text: verbatimText, forkFromSessionId }], reason: '语音触发新对话或分叉',
     });
     const createdSessionId = out.turn.session.row.id;
     await syncNodeMeta(bus, createdSessionId, title, note, aiPosition);
