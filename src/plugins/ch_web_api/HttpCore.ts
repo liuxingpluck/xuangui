@@ -33,7 +33,8 @@ const COMPANION_PROBE_TIMEOUT_MS = 800;
 const SILENT_EXACT_GET_PATHS = new Set([
   '/api/health', '/api/programs', '/api/d3runtime/status', '/api/providers/agy-quota', '/api/model-tree/snapshot',
   '/api/auth/me', '/api/bots', '/api/models', '/api/tools', '/api/sessions', '/api/sessions/map',
-  '/api/workspaces', '/api/checklist/meta', '/api/relay/inbox', '/api/approvals', '/api/ui/events', '/favicon.ico',
+  '/api/workspaces', '/api/checklist/meta', '/api/relay/inbox', '/api/approvals', '/api/ui/events',
+  '/api/chat/events', '/api/focus/events', '/api/settings/events', '/favicon.ico',
 ]);
 
 /** 常见业务路由中文理由映射表（[METHOD, 前缀, 中文理由]）。 */
@@ -177,6 +178,25 @@ export function assertSessionRequestAuthorized(input: {
   if (!checkHttpAuth({ req: input.req, config }).verified) {
     throw createRouteError({ statusCode: 401, message: '未授权的远端请求' });
   }
+}
+
+/** 核验 GET SSE / WebSocket 流式订阅鉴权：优先 Bearer 头，其次仅在 GET 时允许 query `?token=`。 */
+export function assertStreamRequestAuthorized(input: {
+  readonly bus: Bus;               /** 强类型总线门面 */
+  readonly req: FastifyRequest;    /** Fastify 请求对象 */
+}): void {
+  const config = readConfig(input.bus, '读取配置快照校验流式订阅鉴权边界');
+  if (checkHttpAuth({ req: input.req, config }).verified) return;
+  if (input.req.method === 'GET') {
+    const expectedToken = recordUtils.readStringField({
+      record: recordUtils.toPlainObject(config.raw.server), keys: ['token'],
+    });
+    const queryToken = recordUtils.readStringField({
+      record: recordUtils.toPlainObject(input.req.query), keys: ['token'],
+    });
+    if (expectedToken.length > 0 && queryToken === expectedToken) return;
+  }
+  throw createRouteError({ statusCode: 401, message: '未授权的远端请求' });
 }
 
 
@@ -558,7 +578,7 @@ export function 注册事件流({ app, bus, path, initial }: {
 }) {
   const clients = new Set<ServerResponse>();
   app.get(path, (req, reply) => {
-    assertSessionRequestAuthorized({ bus, req });
+    assertStreamRequestAuthorized({ bus, req });
     const events = initial();
     const res = reply.raw;
     reply.hijack();

@@ -43,7 +43,8 @@ export interface UiControlCommandPayload {
   readonly nav?: types.ActiveNavTab; readonly botId?: string; readonly workspaceView?: 'chat' | 'focus';
   readonly sidebarCollapsed?: boolean; readonly dockCollapsed?: boolean; readonly openCardId?: string;
   readonly openKnowledgeId?: string; readonly canvasZoom?: number | 'in' | 'out' | 'fit' | 'reset';
-  readonly centerCardId?: string; readonly centerTitle?: string; readonly settingsCategory?: string;
+  readonly centerCardId?: string; readonly centerTitle?: string; readonly focusDiagramTitle?: string;
+  readonly settingsCategory?: string;
   readonly checklistStatus?: 'all' | 'todo' | 'done'; readonly checklistSearch?: string;
   readonly knowledgeQuery?: string; readonly theme?: types.ThemeMode; readonly at?: number;
 }
@@ -103,7 +104,9 @@ export function resolveBotAvatarUrl(bot?: {
 const unreadSubscribers = new Set<() => void>();
 let sharedUnreadMap: Record<string, number> = readSavedUnreadMap();
 let sharedEventSource: EventSource | null = null;
+let sharedEventSourceUrl = '';
 let sharedListenersBound = false;
+let sharedTokenUnsub: (() => void) | null = null;
 let latestLoadBotsFn: ((opts?: { readonly silent?: boolean }) => Promise<string>) | null = null;
 
 function readSavedUnreadMap(): Record<string, number> {
@@ -218,6 +221,25 @@ function handleWindowFocusOrVisible(): void {
   syncDocumentTitle();
 }
 
+function closeSharedEventSource(): void {
+  if (!sharedEventSource) return;
+  SSE_HANDLERS.forEach(([ev, fn]) => sharedEventSource?.removeEventListener(ev, fn));
+  sharedEventSource.close();
+  sharedEventSource = null;
+  sharedEventSourceUrl = '';
+}
+
+function syncSharedEventSource(): void {
+  if (typeof window === 'undefined' || typeof window.EventSource !== 'function') return;
+  if (!httpBase.canOpenAuthenticatedStream()) { closeSharedEventSource(); return; }
+  const nextUrl = httpBase.buildAuthenticatedStreamUrl('./api/chat/events');
+  if (sharedEventSource && sharedEventSourceUrl === nextUrl) return;
+  closeSharedEventSource();
+  sharedEventSourceUrl = nextUrl;
+  sharedEventSource = new window.EventSource(nextUrl);
+  SSE_HANDLERS.forEach(([ev, fn]) => sharedEventSource?.addEventListener(ev, fn));
+}
+
 function subscribeSharedUnread(listener: () => void): () => void {
   unreadSubscribers.add(listener);
   if (typeof window !== 'undefined' && typeof document !== 'undefined') {
@@ -225,20 +247,16 @@ function subscribeSharedUnread(listener: () => void): () => void {
       sharedListenersBound = true;
       window.addEventListener('focus', handleWindowFocusOrVisible);
       document.addEventListener('visibilitychange', handleWindowFocusOrVisible);
+      sharedTokenUnsub = httpBase.onAuthTokenChanged(() => syncSharedEventSource());
     }
-    if (!sharedEventSource && typeof window.EventSource === 'function') {
-      sharedEventSource = new window.EventSource('./api/chat/events');
-      SSE_HANDLERS.forEach(([ev, fn]) => sharedEventSource?.addEventListener(ev, fn));
-    }
+    syncSharedEventSource();
   }
   return () => {
     unreadSubscribers.delete(listener);
     if (unreadSubscribers.size > 0) return;
-    if (sharedEventSource) {
-      SSE_HANDLERS.forEach(([ev, fn]) => sharedEventSource?.removeEventListener(ev, fn));
-      sharedEventSource.close();
-      sharedEventSource = null;
-    }
+    closeSharedEventSource();
+    sharedTokenUnsub?.();
+    sharedTokenUnsub = null;
     if (sharedListenersBound && typeof window !== 'undefined' && typeof document !== 'undefined') {
       window.removeEventListener('focus', handleWindowFocusOrVisible);
       document.removeEventListener('visibilitychange', handleWindowFocusOrVisible);
@@ -375,6 +393,8 @@ export function useFocusBoardState(input: {
   const [loadError, setLoadError] = react.useState<string>('');
   const [busyKeys, setBusyKeys] = react.useState<ReadonlySet<string>>(() => new Set());
   const [drawerSel, setDrawerSel] = react.useState({ cardId: '', knowledgeId: '' });
+  const [authRev, setAuthRev] = react.useState(0);
+  react.useEffect(() => httpBase.onAuthTokenChanged(() => setAuthRev((v) => v + 1)), []);
   const loadSeqRef = react.useRef<number>(0);
   const activeBotIdRef = react.useRef<string>(input.botId);
   activeBotIdRef.current = input.botId;
@@ -411,8 +431,8 @@ export function useFocusBoardState(input: {
 
   react.useEffect(() => {
     const cleanId = input.botId.trim();
-    if (!cleanId || typeof EventSource === 'undefined') return undefined;
-    const es = new EventSource('./api/focus/events');
+    if (!cleanId || typeof EventSource === 'undefined' || !httpBase.canOpenAuthenticatedStream()) return undefined;
+    const es = new EventSource(httpBase.buildAuthenticatedStreamUrl('./api/focus/events'));
     const onChanged = (ev: MessageEvent): void => {
       if (typeof ev.data !== 'string') return;
       try {
@@ -445,7 +465,7 @@ export function useFocusBoardState(input: {
       es.removeEventListener('focus_viewport', onViewport);
       es.close();
     };
-  }, [input.botId, loadStageData]);
+  }, [input.botId, loadStageData, authRev]);
 
   const knowledgeById = react.useMemo(() => new Map(knowledgeNodes.map((n) => [n.id, n])), [knowledgeNodes]);
   const checklistById = react.useMemo(() => new Map(checklistItems.map((c) => [c.id, c])), [checklistItems]);

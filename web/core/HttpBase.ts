@@ -15,6 +15,8 @@ const MOBILE_TOKEN_STORAGE_KEY = 'jimubots.mobile.authToken';
 const SESSION_TOKEN_KEY = 'jimubots.web.sessionToken';
 const REQUEST_TIMEOUT_MS = 30_000;
 const unauthorizedListeners = new Set<() => void>();
+const authTokenListeners = new Set<() => void>();
+const notifyAuthTokenChanged = (): void => { authTokenListeners.forEach((fn) => fn()); };
 
 
 // ======================================= 路由识别、接口异常类与 Bearer 令牌存取 =======================================
@@ -49,6 +51,7 @@ export function getSavedAuthToken(): string {
     if (queryToken) {
       commonUtils.writeStorageString({ key: TOKEN_KEY, value: queryToken });
       stripQueryTokenFromUrl();
+      notifyAuthTokenChanged();
       return queryToken;
     }
     const primary = isMobileRoute() ? MOBILE_TOKEN_STORAGE_KEY : TOKEN_KEY;
@@ -73,15 +76,41 @@ export function saveAuthToken(input: { readonly token: string; readonly remember
     commonUtils.removeStorageKey({ key: TOKEN_KEY });
     commonUtils.removeStorageKey({ key: MOBILE_TOKEN_STORAGE_KEY });
     setSession(null);
+    notifyAuthTokenChanged();
     return;
   }
   if (input.remember === false) {
     commonUtils.removeStorageKey({ key: targetKey });
     setSession(clean);
+    notifyAuthTokenChanged();
     return;
   }
   setSession(null);
   commonUtils.writeStorageString({ key: targetKey, value: clean });
+  notifyAuthTokenChanged();
+}
+
+/** 订阅鉴权令牌变更事件（供 SSE/WS 流在登录后自动建连或切换令牌后重连）。 */
+export function onAuthTokenChanged(listener: () => void): () => void {
+  authTokenListeners.add(listener);
+  return () => { authTokenListeners.delete(listener); };
+}
+
+/** 判断当前上下文是否已具备建立远端 SSE/WS 流的条件（本机回环或已有令牌，防未登录 401 红错）。 */
+export function canOpenAuthenticatedStream(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname;
+  if (host === '127.0.0.1' || host === 'localhost' || host === '::1') return true;
+  return getSavedAuthToken().length > 0;
+}
+
+/** 构造携带当前子路径与令牌的 SSE/流式请求地址（仅用于 GET SSE / WS 流订阅）。 */
+export function buildAuthenticatedStreamUrl(relPath: string): string {
+  const resolved = logger.resolveApiRequestPath(relPath);
+  const token = getSavedAuthToken();
+  if (!token) return resolved;
+  const sep = resolved.includes('?') ? '&' : '?';
+  return `${resolved}${sep}token=${encodeURIComponent(token)}`;
 }
 
 /** 订阅 HTTP 401 未授权事件（供顶层登录门禁弹出或切换鉴权状态使用）。 */

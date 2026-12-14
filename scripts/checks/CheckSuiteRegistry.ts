@@ -18,6 +18,7 @@ import * as modelTreePlugin from '../../src/plugins/model-tree/Index.ts';
 import * as schedulerPlugin from '../../src/plugins/scheduler/Index.ts';
 import * as sessionStorePlugin from '../../src/plugins/session-store/Index.ts';
 import * as storePlugin from '../../src/plugins/store/Index.ts';
+import * as voiceAsrPlugin from '../../src/plugins/voice-asr/Index.ts';
 import * as workspacesPlugin from '../../src/plugins/workspaces/Index.ts';
 import * as resourcesPlugin from '../../src/Resources.ts';
 import * as sessionsPlugin from '../../src/Sessions.ts';
@@ -36,12 +37,12 @@ import * as wsFeatureProbes from './WorkspaceFeatureProbes.ts';
 
 export const BARE_SERVICE_NAMES: readonly string[] = [
   'resources', 'tools', 'sessions', 'builtinTools', 'model', 'store', 'sessionStore',
-  'webApi', 'bots', 'feishu', 'workspaces', 'checklist', 'scheduler', 'decision', 'modelTree',
+  'webApi', 'bots', 'feishu', 'workspaces', 'checklist', 'scheduler', 'decision', 'voiceAsr', 'modelTree',
 ];
 
 export const EXPECTED_CORE_MANIFEST_NAMES: readonly string[] = [
   'resources', 'tools', 'sessions', 'builtin-tools', 'store', 'session-store',
-  'model-runner', 'bots', 'workspaces', 'checklist', 'scheduler', 'decision', 'model-tree', 'ch_web_api', 'app',
+  'model-runner', 'bots', 'workspaces', 'checklist', 'scheduler', 'voice-asr', 'decision', 'model-tree', 'ch_web_api', 'app',
 ];
 
 
@@ -65,6 +66,7 @@ export function buildStaticCheckCatalog(): {
     ['plugins/bots/Index.ts', botsPlugin.Bots.manifest],
     ['plugins/workspaces/Index.ts', workspacesPlugin.Workspaces.manifest],
     ['plugins/checklist/Index.ts', checklistPlugin.Checklist.manifest],
+    ['plugins/voice-asr/Index.ts', voiceAsrPlugin.VoiceAsr.manifest],
     ['plugins/decision/Index.ts', decisionPlugin.Decision.manifest],
     ['plugins/model-tree/Index.ts', modelTreePlugin.ModelTree.manifest],
     ['plugins/ch_web_api/Index.ts', webApiPlugin.WebApiChannel.manifest],

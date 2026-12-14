@@ -1,0 +1,570 @@
+/** 独立可插拔本地语音识别插件（Cordis Service: `voiceAsr`，插件名 `voice-asr`，零模型下载）。 */
+import * as fs from 'node:fs';
+import * as moduleMod from 'node:module';
+import * as path from 'node:path';
+import * as cordis from 'cordis';
+import type { Bus } from '../../Bus.ts';
+import type {
+  ModuleManifest, VoiceAsrApi, VoiceAsrStatusSnapshot, VoiceAsrStreamHandle,
+} from '../../types/Types.ts';
+import * as recordUtils from '../../utils/RecordUtils.ts';
+
+
+// ======================================= 一、常量、配置解析与原生句柄契约 =======================================
+
+const SAMPLE_RATE_HZ = 16_000;
+const STREAMING_MODEL_FILES = [
+  'encoder-epoch-99-avg-1.int8.onnx', 'decoder-epoch-99-avg-1.onnx',
+  'joiner-epoch-99-avg-1.int8.onnx', 'tokens.txt',
+] as const;
+const LEADING_ORAL_FILLER_RE = /^(?:[嗯呃啊哦诶唉]+[\s，,。.]*|那个[\s，,]+|就是说?[\s，,]+|然后那个[\s，,]+)+/u;
+const DUP_ORAL_WORD_RE = /(那个|就是|然后|嗯+|呃+)[，,\s]*\1+/gu;
+const WARMUP_COOLDOWN_MS = 60_000;
+const SERVICE_TIMEOUT_MS = 15_000;
+
+interface VoiceAsrConfig {
+  readonly enabled: boolean;                                    /** 是否启用语音识别插件 */
+  readonly engine: 'auto' | 'sherpa-node' | 'local-service';    /** 本地语音后端引擎类型 */
+  readonly modelDir: string;                                    /** 显式本地离线模型目录 */
+  readonly streamingModelDir: string;                           /** 可选流式识别模型目录 */
+  readonly vadModel: string;                                    /** 显式 VAD 模型路径 */
+  readonly sherpaDir: string;                                   /** 显式 sherpa-onnx-node 目录 */
+  readonly serviceUrl: string;                                  /** 本机语音推理服务地址 */
+  readonly serviceModel: string;                                /** 本机语音推理服务模型名 */
+}
+interface SherpaOnlineStream {
+  readonly acceptWaveform: (input: { readonly sampleRate: number; readonly samples: Float32Array }) => void;  /** 送帧 */
+  readonly free?: () => void;                                                                                 /** 释放 */
+}
+interface SherpaOnlineRecognizer {
+  readonly createStream: () => SherpaOnlineStream;                                   /** 建流 */
+  readonly isReady: (stream: SherpaOnlineStream) => boolean;                         /** 就绪 */
+  readonly decode: (stream: SherpaOnlineStream) => void;                             /** 解码 */
+  readonly getResult: (stream: SherpaOnlineStream) => { readonly text?: string };    /** 读文 */
+  readonly isEndpoint: (stream: SherpaOnlineStream) => boolean;                      /** 断点 */
+  readonly reset: (stream: SherpaOnlineStream) => void;                              /** 重置 */
+}
+interface SherpaOfflineStream {
+  readonly acceptWaveform: (input: { readonly sampleRate: number; readonly samples: Float32Array }) => void;  /** 送段 */
+}
+interface SherpaOfflineRecognizer {
+  readonly createStream: () => SherpaOfflineStream;                                              /** 建流 */
+  readonly decodeAsync: (stream: SherpaOfflineStream) => Promise<{ readonly text?: string }>;    /** 解码 */
+}
+interface SherpaVadInstance {
+  readonly acceptWaveform: (samples: Float32Array) => void;                                  /** 送窗 */
+  readonly isEmpty: () => boolean;                                                           /** 队空 */
+  readonly isDetected: () => boolean;                                                        /** 人声 */
+  readonly front: (enableExternalBuffer?: boolean) => { readonly samples: Float32Array };    /** 队首 */
+  readonly pop: () => void;                                                                  /** 出队 */
+  readonly flush: () => void;                                                                /** 冲刷 */
+  readonly reset: () => void;                                                                /** 重置 */
+}
+
+let cachedSherpaMod: Record<string, unknown> | undefined;
+let cachedSherpaEntry = '';
+let cachedOfflineRecognizer: SherpaOfflineRecognizer | undefined;
+let cachedOfflineKey = '';
+let cachedRecognizer: SherpaOnlineRecognizer | undefined;
+let cachedOnlineKey = '';
+let cachedInitError = '';
+const warmupAtByUrl = new Map<string, number>();
+
+function readVoiceAsrConfig(rawRoot?: Record<string, unknown>): VoiceAsrConfig {
+  const rec = recordUtils.toPlainObject(rawRoot?.voice_asr);
+  const s = (keys: readonly string[]): string => recordUtils.readStringField({ record: rec, keys });
+  const rawEngine = s(['engine']).toLowerCase();
+  let engine: VoiceAsrConfig['engine'] = 'auto';
+  if (rawEngine === 'sherpa-node' || rawEngine === 'local-service') engine = rawEngine;
+  return {
+    enabled: rec.enabled !== false, engine,
+    modelDir: s(['model_dir', 'modelDir']), streamingModelDir: s(['streaming_model_dir', 'streamingModelDir']),
+    vadModel: s(['vad_model', 'vadModel']), sherpaDir: s(['sherpa_dir', 'sherpaDir']),
+    serviceUrl: s(['service_url', 'serviceUrl']),
+    serviceModel: s(['service_model', 'serviceModel']) || 'qwen3-asr-0.6b',
+  };
+}
+
+function makeUnavailableVoiceHandle(reason: string): VoiceAsrStreamHandle {
+  return {
+    available: false, engine: 'none', reason,
+    feedPcmFloat32: () => '', isSpeaking: () => false, popSpeechSegments: () => [],
+    decodeSegmentAsync: async () => '', getText: () => '', isEndpoint: () => false,
+    reset: () => {}, free: () => {},
+  };
+}
+
+
+// ======================================= 二、本地 sherpa-onnx 资产解析与原生识别流 =======================================
+
+function resolveVoiceAssetPaths(resourcesRoot: string, cfg?: VoiceAsrConfig) {
+  const d3Voice = path.join(resourcesRoot, 'd3runtime', 'voice-asr');
+  const envSherpa = process.env.JIMUBOTS_SHERPA_DIR?.trim() ?? '';
+  const sherpaCandidates = [
+    ...(cfg?.sherpaDir ? [path.join(cfg.sherpaDir, 'sherpa-onnx.js'), cfg.sherpaDir] : []),
+    ...(envSherpa ? [path.join(envSherpa, 'sherpa-onnx.js')] : []),
+    path.join(d3Voice, 'sherpa-onnx', 'sherpa-onnx-node', 'sherpa-onnx.js'),
+    path.join(d3Voice, 'sherpa-onnx', 'node_modules', 'sherpa-onnx-node', 'sherpa-onnx.js'),
+    path.resolve(resourcesRoot, '..', 'jmbotsData', 'program', 'sherpa-onnx', 'sherpa-onnx-node', 'sherpa-onnx.js'),
+  ];
+  const vadCandidates = [
+    ...(cfg?.vadModel ? [cfg.vadModel] : []), path.join(d3Voice, 'vad', 'silero_vad.onnx'),
+    path.resolve(resourcesRoot, '..', 'jmbotsData', 'program', 'voice-models', 'vad', 'silero_vad.onnx'),
+    path.resolve(resourcesRoot, '..', '..', 'models', 'jmbots-voice', 'vad', 'silero_vad.onnx'),
+  ];
+  const senseDirs = [...(cfg?.modelDir ? [cfg.modelDir] : []), path.join(d3Voice, 'sense-voice')];
+  const senseDir = senseDirs.find((d) => fs.existsSync(path.join(d, 'model.int8.onnx'))) ?? senseDirs[0] ?? '';
+  const envModel = process.env.JIMUBOTS_ASR_MODEL_DIR?.trim() ?? '';
+  const streamingCandidates = [
+    ...(cfg?.streamingModelDir ? [cfg.streamingModelDir] : []), ...(envModel ? [envModel] : []),
+    path.join(d3Voice, 'streaming-zipformer'),
+    path.resolve(resourcesRoot, '..', '..', 'models', 'jmbots-voice', 'asr', 'streaming-zipformer-bilingual-zh-en'),
+  ];
+  return {
+    sherpaModulePath: sherpaCandidates.find((p) => fs.existsSync(p) && p.endsWith('.js')) ?? sherpaCandidates[0] ?? '',
+    vadModelPath: vadCandidates.find((p) => fs.existsSync(p)) ?? vadCandidates[0] ?? '',
+    senseVoiceModelPath: path.join(senseDir, 'model.int8.onnx'),
+    senseVoiceTokensPath: path.join(senseDir, 'tokens.txt'),
+    streamingModelDir: streamingCandidates.find((p) => fs.existsSync(path.join(p, 'tokens.txt')))
+      ?? streamingCandidates[0] ?? '',
+  };
+}
+
+function checkSherpaAssets(paths: ReturnType<typeof resolveVoiceAssetPaths>): VoiceAsrStatusSnapshot {
+  if (!paths.sherpaModulePath || !fs.existsSync(paths.sherpaModulePath)) {
+    return { available: false, engine: 'none', reason: '本地语音引擎未就绪，请检查 config.yaml 的 voice_asr 目录配置' };
+  }
+  const hasSense = fs.existsSync(paths.vadModelPath)
+    && fs.existsSync(paths.senseVoiceModelPath) && fs.existsSync(paths.senseVoiceTokensPath);
+  if (hasSense) return { available: true, engine: 'sense-voice-vad', reason: '' };
+  if (STREAMING_MODEL_FILES.every((name) => fs.existsSync(path.join(paths.streamingModelDir, name)))) {
+    return { available: true, engine: 'streaming-zipformer', reason: '' };
+  }
+  return { available: false, engine: 'none', reason: '本地语音模型目录未就绪，请检查 config.yaml 的 voice_asr 配置' };
+}
+
+function checkLocalServiceConfig(cfg: VoiceAsrConfig): VoiceAsrStatusSnapshot {
+  if (!cfg.serviceUrl) return { available: false, engine: 'none', reason: 'voice_asr 未配置本机语音服务 service_url' };
+  if (cfg.modelDir && !fs.existsSync(cfg.modelDir)) {
+    return { available: false, engine: 'none', reason: 'voice_asr 指定的本地语音模型目录不存在' };
+  }
+  return { available: true, engine: 'local-service', reason: '' };
+}
+
+function loadSherpaModule(sherpaModulePath: string): Record<string, unknown> | undefined {
+  if (cachedSherpaMod !== undefined && cachedSherpaEntry === sherpaModulePath) return cachedSherpaMod;
+  try {
+    const hostRequire = moduleMod.createRequire(sherpaModulePath);
+    cachedSherpaMod = recordUtils.toPlainObject(hostRequire('./sherpa-onnx.js'));
+    cachedSherpaEntry = sherpaModulePath;
+    return cachedSherpaMod;
+  } catch (err) {
+    cachedInitError = `本地语音引擎加载失败：${recordUtils.getErrorMessage(err)}`;
+    return undefined;
+  }
+}
+
+function getOfflineSenseVoiceRecognizer(
+  paths: ReturnType<typeof resolveVoiceAssetPaths>, sherpa: Record<string, unknown>,
+): SherpaOfflineRecognizer | undefined {
+  const key = `${paths.senseVoiceModelPath}|${paths.senseVoiceTokensPath}`;
+  if (cachedOfflineRecognizer !== undefined && cachedOfflineKey === key) return cachedOfflineRecognizer;
+  if (typeof sherpa.OfflineRecognizer !== 'function') {
+    cachedInitError = 'sherpa-onnx 缺少 OfflineRecognizer 导出';
+    return undefined;
+  }
+  try {
+    const OfflineCtor = sherpa.OfflineRecognizer as new (cfg: Record<string, unknown>) => SherpaOfflineRecognizer;
+    cachedOfflineRecognizer = new OfflineCtor({
+      featConfig: { sampleRate: SAMPLE_RATE_HZ, featureDim: 80 },
+      modelConfig: {
+        senseVoice: { model: paths.senseVoiceModelPath, language: 'auto', useInverseTextNormalization: 1 },
+        tokens: paths.senseVoiceTokensPath, numThreads: 2, provider: 'cpu', debug: 0,
+      },
+    });
+    cachedOfflineKey = key; cachedInitError = '';
+    return cachedOfflineRecognizer;
+  } catch (err) {
+    cachedInitError = `SenseVoiceSmall 初始化失败：${recordUtils.getErrorMessage(err)}`;
+    return undefined;
+  }
+}
+
+function getOnlineRecognizer(
+  paths: ReturnType<typeof resolveVoiceAssetPaths>, sherpa: Record<string, unknown>,
+): SherpaOnlineRecognizer | undefined {
+  if (cachedRecognizer !== undefined && cachedOnlineKey === paths.streamingModelDir) return cachedRecognizer;
+  if (!STREAMING_MODEL_FILES.every((name) => fs.existsSync(path.join(paths.streamingModelDir, name)))) return undefined;
+  if (typeof sherpa.OnlineRecognizer !== 'function') return undefined;
+  try {
+    const RecognizerCtor = sherpa.OnlineRecognizer as new (cfg: Record<string, unknown>) => SherpaOnlineRecognizer;
+    cachedRecognizer = new RecognizerCtor({
+      featConfig: { sampleRate: SAMPLE_RATE_HZ, featureDim: 80 },
+      modelConfig: {
+        transducer: {
+          encoder: path.join(paths.streamingModelDir, STREAMING_MODEL_FILES[0]),
+          decoder: path.join(paths.streamingModelDir, STREAMING_MODEL_FILES[1]),
+          joiner: path.join(paths.streamingModelDir, STREAMING_MODEL_FILES[2]),
+        },
+        tokens: path.join(paths.streamingModelDir, STREAMING_MODEL_FILES[3]),
+        numThreads: 2, provider: 'cpu', debug: 0,
+      },
+      decodingMethod: 'greedy_search', enableEndpoint: 1,
+      rule1MinTrailingSilence: 2.0, rule2MinTrailingSilence: 1.2, rule3MinUtteranceLength: 20,
+    });
+    cachedOnlineKey = paths.streamingModelDir; cachedInitError = '';
+    return cachedRecognizer;
+  } catch (err) {
+    cachedInitError = `流式语音识别器初始化失败：${recordUtils.getErrorMessage(err)}`;
+    return undefined;
+  }
+}
+
+function readOnlineStreamText(rec: SherpaOnlineRecognizer | undefined, stream: SherpaOnlineStream | undefined): string {
+  if (rec === undefined || stream === undefined) return '';
+  try { const res = rec.getResult(stream); return typeof res.text === 'string' ? res.text.trim() : ''; }
+  catch { return ''; }
+}
+
+function buildSenseVoiceVadHandle(
+  paths: ReturnType<typeof resolveVoiceAssetPaths>, sherpa: Record<string, unknown>,
+  offlineRec: SherpaOfflineRecognizer,
+): VoiceAsrStreamHandle {
+  const VadCtor = sherpa.Vad as new (cfg: Record<string, unknown>, bufferSec: number) => SherpaVadInstance;
+  const vad = new VadCtor({
+    sileroVad: {
+      model: paths.vadModelPath, threshold: 0.5, minSilenceDuration: 0.65,
+      minSpeechDuration: 0.25, maxSpeechDuration: 20, windowSize: 512,
+    },
+    sampleRate: SAMPLE_RATE_HZ, debug: 0, numThreads: 1,
+  }, 30);
+  const onlineRec = getOnlineRecognizer(paths, sherpa);
+  let onlineStream: SherpaOnlineStream | undefined = onlineRec?.createStream();
+  let vadResidual = new Float32Array(0);
+  let freed = false;
+  const readPreviewText = (): string => (freed ? '' : readOnlineStreamText(onlineRec, onlineStream));
+  const feedVadWindows = (incoming: Float32Array): void => {
+    const merged = new Float32Array(vadResidual.length + incoming.length);
+    merged.set(vadResidual, 0); merged.set(incoming, vadResidual.length);
+    let offset = 0;
+    while (offset + 512 <= merged.length) { vad.acceptWaveform(merged.subarray(offset, offset + 512)); offset += 512; }
+    vadResidual = merged.slice(offset);
+  };
+  return {
+    available: true, engine: 'sense-voice-vad', reason: '',
+    feedPcmFloat32: (input) => {
+      if (freed || input.samples.length === 0) return '';
+      feedVadWindows(input.samples);
+      if (onlineRec !== undefined && onlineStream !== undefined) {
+        onlineStream.acceptWaveform({ sampleRate: SAMPLE_RATE_HZ, samples: input.samples });
+        while (onlineRec.isReady(onlineStream)) onlineRec.decode(onlineStream);
+      }
+      return readPreviewText();
+    },
+    isSpeaking: () => !freed && vad.isDetected() === true,
+    popSpeechSegments: (flush = false) => {
+      if (freed) return [];
+      if (flush) vad.flush();
+      const segs: Float32Array[] = [];
+      while (!vad.isEmpty()) {
+        const item = vad.front(false); vad.pop();
+        if (item !== undefined && item.samples.length > 0) segs.push(new Float32Array(item.samples));
+      }
+      if (segs.length > 0 && onlineRec !== undefined && onlineStream !== undefined) onlineRec.reset(onlineStream);
+      return segs;
+    },
+    decodeSegmentAsync: async (samples) => {
+      if (freed || samples.length === 0) return '';
+      const offStream = offlineRec.createStream();
+      offStream.acceptWaveform({ sampleRate: SAMPLE_RATE_HZ, samples });
+      const res = await offlineRec.decodeAsync(offStream);
+      return typeof res.text === 'string' ? res.text.trim() : '';
+    },
+    getText: readPreviewText, isEndpoint: () => false,
+    reset: () => {
+      if (freed) return;
+      vad.reset(); vadResidual = new Float32Array(0);
+      if (onlineRec !== undefined && onlineStream !== undefined) onlineRec.reset(onlineStream);
+    },
+    free: () => {
+      if (freed) return;
+      freed = true; vadResidual = new Float32Array(0);
+      try { onlineStream?.free?.(); } catch { /* 忽略 */ }
+      onlineStream = undefined;
+    },
+  };
+}
+
+
+// ======================================= 三、本机语音推理服务（WAV 编码、能量断句与按需唤醒） =======================================
+
+function encodePcm16Wav(samples: Float32Array, sampleRate = SAMPLE_RATE_HZ): ArrayBuffer {
+  const dataBytes = samples.length * 2;
+  const buf = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buf);
+  const writeTag = (off: number, tag: string): void => {
+    for (let i = 0; i < tag.length; i += 1) view.setUint8(off + i, tag.charCodeAt(i));
+  };
+  writeTag(0, 'RIFF'); view.setUint32(4, 36 + dataBytes, true); writeTag(8, 'WAVE'); writeTag(12, 'fmt ');
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true); view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true); writeTag(36, 'data'); view.setUint32(40, dataBytes, true);
+  for (let i = 0; i < samples.length; i += 1) {
+    const s = Math.max(-1, Math.min(1, samples[i] ?? 0));
+    view.setInt16(44 + i * 2, s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff), true);
+  }
+  return buf;
+}
+
+async function postAudioTranscription(
+  serviceUrl: string, model: string, wav: ArrayBuffer,
+): Promise<{ status: number; text: string }> {
+  const form = new FormData();
+  form.append('file', new Blob([wav], { type: 'audio/wav' }), 'speech.wav');
+  form.append('model', model);
+  form.append('language', 'zh');
+  const resp = await fetch(serviceUrl, { method: 'POST', body: form, signal: AbortSignal.timeout(SERVICE_TIMEOUT_MS) });
+  if (!resp.ok) return { status: resp.status, text: '' };
+  const rawBody: unknown = await resp.json().catch(() => ({}));
+  const payload = recordUtils.toPlainObject(rawBody);
+  return { status: resp.status, text: recordUtils.readStringField({ record: payload, keys: ['text'] }) };
+}
+
+async function transcribeViaLocalService(serviceUrl: string, model: string, samples: Float32Array): Promise<string> {
+  const wav = encodePcm16Wav(samples, SAMPLE_RATE_HZ);
+  const first = await postAudioTranscription(serviceUrl, model, wav);
+  if (first.status >= 200 && first.status < 300) return first.text;
+  if (first.status >= 500 && model !== 'sherpa-zipformer') {
+    const fallback = await postAudioTranscription(serviceUrl, 'sherpa-zipformer', wav);
+    if (fallback.status >= 200 && fallback.status < 300) return fallback.text;
+  }
+  throw new Error(`本地语音推理服务响应异常（HTTP ${String(first.status)}）`);
+}
+
+function triggerLocalServiceWarmup(serviceUrl: string, model: string): void {
+  const now = Date.now();
+  if (now - (warmupAtByUrl.get(serviceUrl) ?? 0) < WARMUP_COOLDOWN_MS) return;
+  warmupAtByUrl.set(serviceUrl, now);
+  const silentWav = encodePcm16Wav(new Float32Array(3200), SAMPLE_RATE_HZ);
+  void postAudioTranscription(serviceUrl, model, silentWav).catch(() => {});
+}
+
+function concatFloatChunks(chunks: readonly Float32Array[]): Float32Array {
+  let total = 0;
+  for (const c of chunks) total += c.length;
+  const out = new Float32Array(total);
+  let offset = 0;
+  for (const c of chunks) { out.set(c, offset); offset += c.length; }
+  return out;
+}
+
+function computeRms(samples: Float32Array): number {
+  if (samples.length === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < samples.length; i += 1) { const v = samples[i] ?? 0; sum += v * v; }
+  return Math.sqrt(sum / samples.length);
+}
+
+function buildLocalServiceHandle(serviceUrl: string, serviceModel: string): VoiceAsrStreamHandle {
+  const MIN_SEG = 2560;
+  triggerLocalServiceWarmup(serviceUrl, serviceModel);
+  let preRoll: Float32Array[] = [];
+  let preRollLen = 0;
+  let speechChunks: Float32Array[] = [];
+  let speechLen = 0;
+  let onsetLen = 0;
+  let silenceLen = 0;
+  let speaking = false;
+  let readySegments: Float32Array[] = [];
+  let freed = false;
+  const commitSpeech = (): void => {
+    if (speechLen >= MIN_SEG) readySegments.push(concatFloatChunks(speechChunks));
+    speechChunks = []; speechLen = 0; onsetLen = 0; silenceLen = 0; speaking = false;
+  };
+  return {
+    available: true, engine: 'local-service', reason: '',
+    feedPcmFloat32: (input) => {
+      if (freed || input.samples.length === 0) return '';
+      const copy = new Float32Array(input.samples);
+      const rms = computeRms(copy);
+      if (!speaking) {
+        preRoll.push(copy); preRollLen += copy.length;
+        while (preRollLen > 3200 && preRoll.length > 1) preRollLen -= preRoll.shift()?.length ?? 0;
+        if (rms >= 0.012) {
+          onsetLen += copy.length;
+          if (onsetLen >= 1600) {
+            speaking = true; speechChunks = [...preRoll]; speechLen = preRollLen;
+            preRoll = []; preRollLen = 0; silenceLen = 0;
+          }
+        } else onsetLen = 0;
+        return '';
+      }
+      speechChunks.push(copy); speechLen += copy.length;
+      if (rms < 0.008) silenceLen += copy.length; else silenceLen = 0;
+      if (silenceLen >= 10_880 || speechLen >= 288_000) commitSpeech();
+      return '';
+    },
+    isSpeaking: () => !freed && speaking,
+    popSpeechSegments: (flush = false) => {
+      if (freed) return [];
+      if (flush) {
+        if (speechLen >= MIN_SEG) commitSpeech();
+        else if (onsetLen > 0 && preRollLen >= MIN_SEG) {
+          readySegments.push(concatFloatChunks(preRoll));
+          preRoll = []; preRollLen = 0; onsetLen = 0;
+        }
+      }
+      const out = readySegments; readySegments = [];
+      return out;
+    },
+    decodeSegmentAsync: async (samples) => {
+      if (freed || samples.length < MIN_SEG) return '';
+      return transcribeViaLocalService(serviceUrl, serviceModel, samples);
+    },
+    getText: () => '', isEndpoint: () => false,
+    reset: () => {
+      preRoll = []; preRollLen = 0; speechChunks = []; speechLen = 0;
+      onsetLen = 0; silenceLen = 0; speaking = false; readySegments = [];
+    },
+    free: () => { freed = true; preRoll = []; speechChunks = []; readySegments = []; },
+  };
+}
+
+
+// ======================================= 四、0ms 热词口语清洗与独立 Cordis VoiceAsr 插件 =======================================
+
+function countCharDiff(a: string, b: string): number {
+  let diff = 0;
+  for (let k = 0; k < a.length; k += 1) { if (a[k] !== b[k]) diff += 1; }
+  return diff;
+}
+
+/** 0ms 极速口语清洗与当前聚焦画布热词对齐（纯确定性本地算法，零联网零 LLM 开销）。 */
+export function cleanOralAndAlignHotwords(rawText: string, hotwords: readonly string[]): string {
+  let text = rawText.replace(/<\|[^|>]{1,24}\|>/gu, '').replace(/\s+/gu, ' ').trim();
+  if (text.length === 0) return '';
+  text = text.replace(LEADING_ORAL_FILLER_RE, '').replace(DUP_ORAL_WORD_RE, '$1').trim();
+  if (text.length === 0) return '';
+  const uniqueHotwords = [...new Set(hotwords.map((w) => w.trim()).filter((w) => w.length >= 2 && w.length <= 16))]
+    .sort((a, b) => b.length - a.length).slice(0, 32);
+  for (const term of uniqueHotwords) {
+    if (/^[A-Za-z0-9_-]{2,16}$/u.test(term)) {
+      const escaped = term.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+      text = text.replace(new RegExp(`\\b${escaped}\\b`, 'giu'), term);
+      continue;
+    }
+    if (!/^[\p{Script=Han}]{3,10}$/u.test(term) || text.length < term.length || text.includes(term)) continue;
+    for (let i = 0; i <= text.length - term.length; i += 1) {
+      const seg = text.slice(i, i + term.length);
+      if (/^[\p{Script=Han}]+$/u.test(seg) && countCharDiff(seg, term) === 1) {
+        text = `${text.slice(0, i)}${term}${text.slice(i + term.length)}`; break;
+      }
+    }
+  }
+  return text.trim();
+}
+
+/** 查询当前本机本地语音识别就绪状态（绝不泄露宿主机绝对路径）。 */
+export function getVoiceAsrCapabilityStatus(
+  resourcesRoot: string, rawConfig?: Record<string, unknown>,
+): VoiceAsrStatusSnapshot {
+  const cfg = readVoiceAsrConfig(rawConfig);
+  if (!cfg.enabled) return { available: false, engine: 'none', reason: 'voice-asr 插件已在配置中关闭' };
+  if (cfg.engine === 'local-service') return checkLocalServiceConfig(cfg);
+  const sherpaStatus = checkSherpaAssets(resolveVoiceAssetPaths(resourcesRoot, cfg));
+  if (sherpaStatus.available || cfg.engine === 'sherpa-node') return sherpaStatus;
+  if (cfg.serviceUrl) return checkLocalServiceConfig(cfg);
+  return sherpaStatus;
+}
+
+/** 为单条 WebSocket 语音连接创建独立的本机语音解码流（支持 sherpa-node 与本机推理服务，零下载）。 */
+export function createVoiceAsrStream(
+  resourcesRoot: string, rawConfig?: Record<string, unknown>,
+): VoiceAsrStreamHandle {
+  const cfg = readVoiceAsrConfig(rawConfig);
+  const status = getVoiceAsrCapabilityStatus(resourcesRoot, rawConfig);
+  if (!status.available) return makeUnavailableVoiceHandle(status.reason);
+  if (status.engine === 'local-service') return buildLocalServiceHandle(cfg.serviceUrl, cfg.serviceModel);
+  const paths = resolveVoiceAssetPaths(resourcesRoot, cfg);
+  const sherpa = loadSherpaModule(paths.sherpaModulePath);
+  if (sherpa === undefined) return makeUnavailableVoiceHandle(cachedInitError || '本地语音引擎加载失败');
+  if (status.engine === 'sense-voice-vad' && typeof sherpa.Vad === 'function') {
+    const offlineRec = getOfflineSenseVoiceRecognizer(paths, sherpa);
+    if (offlineRec !== undefined) return buildSenseVoiceVadHandle(paths, sherpa, offlineRec);
+  }
+  const recognizer = getOnlineRecognizer(paths, sherpa);
+  if (recognizer === undefined) return makeUnavailableVoiceHandle(cachedInitError || '本地语音识别器初始化失败');
+  let stream: SherpaOnlineStream | undefined = recognizer.createStream();
+  let freed = false;
+  const readCurrentText = (): string => (freed ? '' : readOnlineStreamText(recognizer, stream));
+  return {
+    available: true, engine: 'streaming-zipformer', reason: '',
+    feedPcmFloat32: (input) => {
+      if (freed || stream === undefined || input.samples.length === 0) return '';
+      stream.acceptWaveform({ sampleRate: SAMPLE_RATE_HZ, samples: input.samples });
+      while (recognizer.isReady(stream)) recognizer.decode(stream);
+      return readCurrentText();
+    },
+    isSpeaking: () => readCurrentText().length > 0, popSpeechSegments: () => [],
+    decodeSegmentAsync: async () => '', getText: readCurrentText,
+    isEndpoint: () => !freed && stream !== undefined && recognizer.isEndpoint(stream) === true,
+    reset: () => { if (!freed && stream !== undefined) recognizer.reset(stream); },
+    free: () => {
+      if (freed) return;
+      freed = true;
+      try { stream?.free?.(); } catch { /* 忽略 */ }
+      stream = undefined;
+    },
+  };
+}
+
+/** 独立可插拔本地语音识别 Cordis 服务（按 config.yaml `voice_asr` 指向本机既有模型，零下载）。 */
+export class VoiceAsr extends cordis.Service implements VoiceAsrApi {
+  static inject = ['resources'];
+
+  static manifest: ModuleManifest = {
+    name: 'voice-asr', serviceKey: 'voiceAsr',
+    summary: '提供可插拔的本机离线与本机推理服务语音识别能力（严格使用本地模型目录、零自动下载）',
+    inject: ['resources'], emits: [], listens: [],
+    exports: [
+      { name: 'getStatus', kind: 'method', description: '查询本机语音识别引擎就绪状态（脱敏零路径）' },
+      { name: 'createStream', kind: 'method', description: '创建单条 WebSocket 实时语音识别解码流' },
+      { name: 'cleanText', kind: 'method', description: '执行 0ms 本地口语清洗与画布热词纠偏' },
+    ],
+  };
+
+  private readonly bus: Bus;
+
+  /** 构造本地语音识别插件服务并绑定总线。 */
+  constructor(ctx: cordis.Context, config: { readonly bus: Bus }) {
+    super(ctx, 'voiceAsr');
+    this.bus = config.bus;
+  }
+
+  private readRuntime() {
+    const root = this.bus.ReadVal({
+      from: 'voice-asr', plugin: 'resources', key: 'root', reason: '读取运行根目录定位本地语音资产',
+    });
+    const cfg = this.bus.ReadVal({
+      from: 'voice-asr', plugin: 'resources', key: 'config', reason: '读取 voice_asr 本地模型与引擎配置',
+    });
+    return { root, raw: cfg.raw };
+  }
+
+  /** 查询当前本地语音引擎就绪状态（脱敏零路径）。 */
+  getStatus(): VoiceAsrStatusSnapshot {
+    const { root, raw } = this.readRuntime();
+    return getVoiceAsrCapabilityStatus(root, raw);
+  }
+
+  /** 为单条语音连接创建流式识别解码句柄。 */
+  createStream(): VoiceAsrStreamHandle {
+    const { root, raw } = this.readRuntime();
+    return createVoiceAsrStream(root, raw);
+  }
+
+  /** 执行 0ms 口语清洗与热词纠偏。 */
+  cleanText(rawText: string, hotwords: readonly string[] = []): string {
+    return cleanOralAndAlignHotwords(rawText, hotwords);
+  }
+}

@@ -8,15 +8,29 @@
  * 2. 左侧悬浮折叠「未聚焦/隐藏卡片池」与右侧舞台内平滑滑出详情抽屉（不遮挡底部输入框）；
  * 3. 底部对话框正上方精致低调的「🎯 当前聚焦」锁定胶囊。
  */
-.jb-focus-stage { position: relative; display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
+.jb-focus-stage { position: relative; display: block; flex: 1 1 auto; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; }
 .jb-chat-column { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; overflow: hidden; }
-/* ==================== 0. 聚焦分屏左侧可拖宽「对话 | 未聚焦池」面板 ==================== */
-.jb-focus-dock { position: relative; display: flex; flex-direction: column; flex: 0 0 auto; min-width: 280px; max-width: 720px; height: 100%; border-right: 1px solid var(--jb-divider); background: var(--jb-bg-base); overflow: hidden; }
-.jb-focus-dock__tabs { flex: 0 0 auto; padding: 8px 12px; border-bottom: 1px solid var(--jb-divider); }
+/* ==================== 0. 悬浮可拖拽/可调宽高「对话 | 待聚焦任务」窗口 ==================== */
+.jb-focus-dock { position: absolute; z-index: 15; display: flex; flex-direction: column; min-width: 280px; max-width: 760px; border-radius: 14px; border: 1px solid var(--jb-border-strong); background: var(--jb-glass-bg); backdrop-filter: blur(var(--jb-glass-blur)); -webkit-backdrop-filter: blur(var(--jb-glass-blur)); box-shadow: 0 12px 34px rgba(0, 0, 0, 0.32); overflow: hidden; }
+.jb-focus-dock.is-interacting, .jb-focus-drawer.is-interacting { user-select: none; box-shadow: 0 16px 42px rgba(0, 0, 0, 0.42); border-color: var(--jb-cyan-border); }
+.jb-focus-dock__tabs { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--jb-divider); background: var(--jb-bg-elevated); }
+.jb-focus-dock__tabs .ant-segmented { flex: 1 1 auto; min-width: 0; }
 .jb-focus-dock__body, .jb-focus-pool-inline { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
 .jb-focus-dock .jb-composer-wrap { padding: 4px 10px 10px; }
 .jb-focus-dock .jb-composer-wrap__inner { width: 100%; max-width: none; }
 .jb-focus-dock .jb-turn-vrow__inner { width: 100%; max-width: none; padding: 0 12px; }
+.jb-float-drag-head { cursor: grab; user-select: none; }
+.jb-float-drag-head:active { cursor: grabbing; }
+.jb-float-grip { color: var(--jb-text-muted); font-size: 13px; flex: 0 0 auto; }
+.jb-float-resize { position: absolute; z-index: 6; }
+.jb-float-resize--w { top: 10px; bottom: 14px; left: 0; width: 6px; cursor: ew-resize; }
+.jb-float-resize--e { top: 10px; bottom: 14px; right: 0; width: 6px; cursor: ew-resize; }
+.jb-float-resize--s { left: 14px; right: 14px; bottom: 0; height: 6px; cursor: ns-resize; }
+.jb-float-resize--sw { left: 0; bottom: 0; width: 14px; height: 14px; cursor: nesw-resize; }
+.jb-float-resize--se { right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize; }
+.jb-float-resize--se::after { content: ""; position: absolute; right: 4px; bottom: 4px; width: 7px; height: 7px; border-right: 2px solid var(--jb-border-strong); border-bottom: 2px solid var(--jb-border-strong); border-radius: 0 0 2px 0; opacity: 0.7; }
+.jb-canvas-card--projected { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; height: auto !important; border-radius: 12px; border: 1px solid var(--jb-cyan-border); background: var(--jb-bg-elevated); }
+.jb-canvas-card--projected .jb-canvas-card__tools { justify-content: flex-start; }
 .jb-focus-corner-tools { position: absolute; top: 12px; right: 14px; z-index: 14; display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 10px; border: 1px solid var(--jb-border); background: var(--jb-glass-bg); backdrop-filter: blur(var(--jb-glass-blur)); -webkit-backdrop-filter: blur(var(--jb-glass-blur)); box-shadow: var(--jb-shadow-panel); }
 .jb-focus-overload-banner--corner { position: absolute; top: 56px; right: 14px; z-index: 13; max-width: 360px; }
 /* ==================== 0.5 对话态居中浮于底层 6 卡位翼展画布之上 ==================== */
@@ -73,8 +87,19 @@
 .jb-focus-pool__item-title { font-size: 12.5px; font-weight: 600; line-height: 1.4; color: var(--jb-text-primary); }
 .jb-focus-pool__item-add { flex: 0 0 auto; margin-top: 2px; color: var(--jb-cyan); font-size: 14px; }
 .jb-focus-pool__item-tags { display: flex; flex-wrap: wrap; gap: 5px; font-size: 11px; color: var(--jb-text-muted); }
-/* ==================== 2. React Flow 空间聚焦画布与顶部 HUD ==================== */
-.jb-focus-canvas { position: relative; flex: 1 1 auto; min-width: 0; height: 100%; overflow: hidden; display: flex; flex-direction: column; }
+/* ==================== 2. React Flow 全幅空间聚焦画布与顶部 HUD ==================== */
+.jb-focus-canvas { position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; display: flex; flex-direction: column; }
+.jb-focus-leaf { display: flex; align-items: flex-start; gap: 7px; padding: 8px 11px; border-radius: 11px; border: 1px solid var(--jb-cyan-border); background: var(--jb-bg-card); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16); cursor: pointer; transition: border-color 0.14s ease, transform 0.14s ease; }
+.jb-focus-leaf:hover { border-color: var(--jb-cyan); transform: translateY(-1px); }
+.jb-focus-leaf[data-done=true] { border-color: var(--jb-ok-border); opacity: 0.78; }
+.jb-focus-leaf[data-done=true] .jb-focus-leaf__label { color: var(--jb-text-muted); text-decoration: line-through; }
+.jb-focus-leaf__dot { width: 7px; height: 7px; margin-top: 6px; border-radius: 50%; flex: 0 0 7px; background: var(--jb-cyan); }
+.jb-focus-leaf__label { font-size: 12px; line-height: 1.45; color: var(--jb-text-primary); word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.jb-focus-card__actions { display: inline-flex; align-items: center; gap: 3px; }
+.jb-focus-icon-mini[data-active=true] { color: var(--jb-cyan); background: var(--jb-cyan-soft); border-color: var(--jb-cyan-border); }
+.jb-stage-diag-node { cursor: pointer; transition: border-color 0.14s ease, box-shadow 0.14s ease; }
+.jb-stage-diag-node[data-selected=true] { border-color: var(--jb-cyan); box-shadow: 0 0 0 2px var(--jb-cyan-soft), 0 6px 18px rgba(0, 0, 0, 0.24); }
+.jb-focus-flow .react-flow__node-focusLeaf, .jb-focus-flow .react-flow__node-diagramNode { background: transparent; border: none; padding: 0; box-shadow: none; }
 .jb-focus-toolbar { pointer-events: auto; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 6px 10px 6px 136px; }
 .jb-focus-toolbar__live { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--jb-cyan-border); background: var(--jb-cyan-soft); color: var(--jb-cyan); font-size: 11.5px; }
 .jb-focus-reset-btn { color: var(--jb-text-muted) !important; font-size: 12px !important; }
@@ -133,9 +158,8 @@
 .jb-focus-composer-pill__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--jb-cyan); }
 .jb-focus-composer-pill__clear { flex: 0 0 auto; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-elevated); color: var(--jb-text-secondary); font: inherit; font-size: 11px; cursor: pointer; transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease; }
 .jb-focus-composer-pill__clear:hover { border-color: var(--jb-cyan-border); color: var(--jb-text-primary); background: var(--jb-bg-surface-hover); }
-/* ==================== 5. 右侧舞台内平滑滑出详情抽屉与表单 ==================== */
-.jb-focus-drawer { flex: 0 0 0; width: 0; min-width: 0; height: 100%; opacity: 0; overflow: hidden; border-left: 0 solid transparent; background: var(--jb-bg-panel); transition: width 0.22s ease, flex-basis 0.22s ease, opacity 0.18s ease; }
-.jb-focus-drawer[data-open=true] { flex: 0 0 clamp(360px, 38%, 500px); width: clamp(360px, 38%, 500px); opacity: 1; border-left: 1px solid var(--jb-border-strong); box-shadow: -8px 0 24px rgba(0, 0, 0, 0.16); }
+/* ==================== 5. 悬浮于画布之上的可拖拽/可调宽高详情卡片 ==================== */
+.jb-focus-drawer { position: absolute; z-index: 16; display: flex; flex-direction: column; min-width: 300px; max-width: 780px; border-radius: 14px; border: 1px solid var(--jb-border-strong); background: var(--jb-glass-bg); backdrop-filter: blur(var(--jb-glass-blur)); -webkit-backdrop-filter: blur(var(--jb-glass-blur)); box-shadow: 0 14px 38px rgba(0, 0, 0, 0.36); overflow: hidden; }
 .jb-focus-drawer__inner { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; }
 .jb-focus-drawer__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--jb-border); background: var(--jb-bg-elevated); }
 .jb-focus-drawer__head-left, .jb-focus-drawer__head-actions { display: flex; align-items: center; gap: 8px; }
@@ -294,3 +318,4 @@
 .jb-voice-capsule__dot { width: 8px; height: 8px; border-radius: 50%; background: var(--jb-text-muted); flex: 0 0 8px; transition: background 0.16s ease, box-shadow 0.16s ease; }
 .jb-voice-capsule__dot[data-speaking=true] { background: #2dd4bf; box-shadow: 0 0 0 4px rgba(45, 212, 191, 0.28); }
 .jb-voice-capsule__text { font-size: 12.5px; color: var(--jb-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 340px; }
+.jb-voice-capsule__hint { font-size: 11.5px; color: var(--jb-warn); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

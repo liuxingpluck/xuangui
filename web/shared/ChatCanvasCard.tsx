@@ -10,6 +10,7 @@ import * as xyflow from '@xyflow/react';
 import * as antd from 'antd';
 import * as react from 'react';
 import * as reactDom from 'react-dom';
+import { useMapStore } from '../stores/MapStore.ts';
 import type * as canvasTypes from '../types/DomainTypes.ts';
 import * as commonUtils from '../utils/CommonUtils.ts';
 import * as canvasEngine from './ChatCanvasParser.ts';
@@ -93,6 +94,7 @@ function ChatCanvasInteractiveBody(props: {
 
   const [viewMode, setViewMode] = react.useState<'canvas' | 'source'>('canvas');
   const [isFullscreen, setIsFullscreen] = react.useState(false);
+  const [inFocusDock, setInFocusDock] = react.useState(false);
   const [copiedSource, setCopiedSource] = react.useState(false);
   const [zoom, setZoom] = react.useState(1);
   const [inlineCardWidth, setInlineCardWidth] = react.useState(680);
@@ -105,7 +107,9 @@ function ChatCanvasInteractiveBody(props: {
 
   react.useEffect(() => {
     const el = inlineCardRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    if (!el) return undefined;
+    setInFocusDock(el.closest('.jb-focus-dock') !== null);
+    if (typeof ResizeObserver === 'undefined') return undefined;
     const obs = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect.width;
       if (w !== undefined && w > 120) setInlineCardWidth(Math.round(w));
@@ -113,6 +117,15 @@ function ChatCanvasInteractiveBody(props: {
     obs.observe(el);
     return () => obs.disconnect();
   }, []);
+
+  const openOnMainCanvas = (): void => {
+    useMapStore.getState().setWorkspaceView({ view: 'focus' });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('jb:ui-command', {
+        detail: { workspaceView: 'focus', focusDiagramTitle: layout.title, at: Date.now() },
+      }));
+    }
+  };
 
   react.useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -175,6 +188,26 @@ function ChatCanvasInteractiveBody(props: {
     let cardRef: react.RefObject<HTMLDivElement | null> | undefined = inlineCardRef;
     if (fullscreen) { cardStyle = undefined; cardRef = undefined; }
 
+    if (!fullscreen && inFocusDock && viewMode === 'canvas') {
+      return (
+        <div ref={inlineCardRef} className="jb-canvas-card jb-canvas-card--projected"
+          onClick={(ev) => ev.stopPropagation()}>
+          <div className="jb-canvas-card__meta">
+            <span className={badgeCls}>{isFlow ? '🔀 流程图' : '🧠 思维导图'}</span>
+            <span className="jb-canvas-card__title" title={layout.title}>{layout.title}</span>
+            <span className="jb-canvas-card__stats">{statsText} · 已在主画布展开</span>
+          </div>
+          <div className="jb-canvas-card__tools">
+            <antd.Button size="small" type="primary" ghost icon={<antdIcons.AimOutlined />} onClick={openOnMainCanvas}>
+              定位画布
+            </antd.Button>
+            <antd.Button size="small" type="text" icon={srcIcon} onClick={() => setViewMode('source')}>源码</antd.Button>
+            <antd.Button size="small" type="text" icon={fsIcon} onClick={() => setIsFullscreen(true)}>全屏</antd.Button>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div ref={cardRef} className={cardCls}
         style={cardStyle} onClick={(ev) => ev.stopPropagation()}>
@@ -185,6 +218,13 @@ function ChatCanvasInteractiveBody(props: {
             <span className="jb-canvas-card__stats">{statsText}</span>
           </div>
           <div className="jb-canvas-card__tools">
+            {!fullscreen && (
+              <antd.Tooltip title="切到主画布直接展开并居中查看">
+                <antd.Button size="small" type="text" icon={<antdIcons.NodeIndexOutlined />} onClick={openOnMainCanvas}>
+                  画布展开
+                </antd.Button>
+              </antd.Tooltip>
+            )}
             {viewMode === 'canvas' && (
               <>
                 <div className="jb-canvas-card__zoom-group">

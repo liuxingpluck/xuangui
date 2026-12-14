@@ -11,11 +11,10 @@ import * as fastifyWebsocket from '@fastify/websocket';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Bus } from '../../Bus.ts';
 import type {
-  FeishuReconnectInput, FeishuSendCardInput, KnowledgeBatchImportItem, ThinkingNodeType,
+  FeishuReconnectInput, FeishuSendCardInput, KnowledgeBatchImportItem, ThinkingNodeType, VoiceAsrStreamHandle,
 } from '../../types/Types.ts';
 import * as boardRoomUtils from '../../utils/BoardAndRoomUtils.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
-import * as voiceAsrHelper from '../decision/Index.ts';
 import * as httpCore from './HttpCore.ts';
 
 
@@ -604,12 +603,10 @@ export function registerFeatureRoutes(deps: {
   app.register(async (wsApp) => {
     const onVoiceSocket = (rawSocket: unknown, req: FastifyRequest): void => {
       const socket = rawSocket as VoiceWsSocket;
-      try { httpCore.assertSessionRequestAuthorized({ bus, req }); }
+      try { httpCore.assertStreamRequestAuthorized({ bus, req }); }
       catch { socket.close(1008, 'unauthorized'); return; }
 
-      const resourcesRoot = bus.ReadVal({
-        from: 'ch_web_api', plugin: 'resources', key: 'root', reason: '获取当前运行数据根目录用于动态定位本地语音模型',
-      });
+      const voiceOnline = httpCore.isPluginOnline({ bus, pluginName: 'voice-asr', reason: '检查 voice-asr 插件是否已启用' });
       const reqQuery = recordUtils.toPlainObject(req.query);
       let botId = recordUtils.readStringField({ record: reqQuery, keys: ['botId'] });
       let activeSessionId = recordUtils.readStringField({ record: reqQuery, keys: ['activeSessionId'] });
@@ -622,8 +619,29 @@ export function registerFeatureRoutes(deps: {
       let evaluating = false;
       let decodeChain: Promise<void> = Promise.resolve();
 
-      const asr = voiceAsrHelper.createVoiceAsrStream(resourcesRoot);
-      const cap = voiceAsrHelper.getVoiceAsrCapabilityStatus(resourcesRoot);
+      let asr: VoiceAsrStreamHandle = {
+        available: false, engine: 'none', reason: 'voice-asr 插件已在配置中关闭',
+        feedPcmFloat32: () => '', isSpeaking: () => false, popSpeechSegments: () => [],
+        decodeSegmentAsync: async () => '', getText: () => '', isEndpoint: () => false,
+        reset: () => {}, free: () => {},
+      };
+      let cap: { readonly available: boolean; readonly engine: string; readonly reason: string } = {
+        available: false, engine: 'none', reason: asr.reason,
+      };
+      if (voiceOnline) {
+        asr = bus.CallFn({
+          from: 'ch_web_api', plugin: 'voiceAsr', fn: 'createStream', args: [], reason: '创建单连接语音识别流',
+        });
+        cap = bus.CallFn({
+          from: 'ch_web_api', plugin: 'voiceAsr', fn: 'getStatus', args: [], reason: '查询本地语音识别状态',
+        });
+      }
+      const cleanSpeechText = (raw: string): string => {
+        if (!voiceOnline) return raw.trim();
+        return bus.CallFn({
+          from: 'ch_web_api', plugin: 'voiceAsr', fn: 'cleanText', args: [raw, hotwords], reason: '口语清洗与热词对齐',
+        });
+      };
       sendWsJson(socket, {
         type: 'ready', asrAvailable: asr.available, engine: asr.engine, asrReason: cap.reason,
       });
@@ -634,7 +652,7 @@ export function registerFeatureRoutes(deps: {
       };
 
       const runDecision = async (finalSegment: string, forceFlush: boolean): Promise<void> => {
-        const cleanedSeg = voiceAsrHelper.cleanOralAndAlignHotwords(finalSegment, hotwords);
+        const cleanedSeg = cleanSpeechText(finalSegment);
         const combined = mergePending(cleanedSeg).slice(-MAX_PENDING_TRANSCRIPT_CHARS).trim();
         if (combined.length === 0) return;
         if (evaluating) { pendingTranscript = combined; return; }
@@ -655,7 +673,7 @@ export function registerFeatureRoutes(deps: {
       };
 
       const dispatchCleanedUtterance = (rawSegment: string, forceFlush: boolean): void => {
-        const cleaned = voiceAsrHelper.cleanOralAndAlignHotwords(rawSegment, hotwords);
+        const cleaned = cleanSpeechText(rawSegment);
         if (cleaned.length === 0) return;
         if (isDictateOnly) sendWsJson(socket, { type: 'final', text: cleaned });
         else void runDecision(cleaned, forceFlush);
@@ -732,12 +750,16 @@ export function registerFeatureRoutes(deps: {
             if (flushedSegs.length > 0) {
               lastPartialText = '';
               enqueueVadSegments(flushedSegs, true);
+              decodeChain = decodeChain.then(() => { sendWsJson(socket, { type: 'flushed' }); });
               return;
             }
             const currentPartial = asr.getText();
             asr.reset();
             lastPartialText = '';
             dispatchCleanedUtterance(currentPartial, true);
+            decodeChain = decodeChain.then(() => { sendWsJson(socket, { type: 'flushed' }); });
+          } else {
+            sendWsJson(socket, { type: 'flushed' });
           }
         } catch { /* 忽略格式损坏的控制帧 */ }
       });

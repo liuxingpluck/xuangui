@@ -396,3 +396,42 @@ export function computeInlineCardHeightPx(input: {
   const h = Math.round(input.bounds.height * scale + 32) + INLINE_HEAD_H;
   return Math.max(INLINE_MIN_H, Math.min(maxHalf, h));
 }
+
+/** 从对话时间线提取出的有效思维导图/流程图结构。 */
+export interface ExtractedChatDiagram {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: canvasTypes.ChatCanvasKind;
+  readonly spec: canvasTypes.ChatCanvasSpec;
+  readonly rawCode: string;
+  readonly timestamp: number;
+}
+
+const CANVAS_FENCE_RE = /```(jimu-canvas|mindmap|flowchart)[ \t]*\r?\n([\s\S]*?)```/giu;
+
+/** 扫描当前机器人对话流中的思维导图/流程图围栏代码块，供主画布直接展开渲染。 */
+export function extractCanvasSpecsFromEntries(
+  entries: readonly { readonly id: string; readonly role: string; readonly text: string; readonly timestamp: number }[],
+): readonly ExtractedChatDiagram[] {
+  const found: ExtractedChatDiagram[] = [];
+  for (const entry of entries) {
+    if ((entry.role !== 'assistant' && entry.role !== 'running-turn') || !entry.text.includes('```')) continue;
+    CANVAS_FENCE_RE.lastIndex = 0;
+    let idx = 0;
+    let m: RegExpExecArray | null = CANVAS_FENCE_RE.exec(entry.text);
+    while (m !== null) {
+      const lang = m[1] ?? 'jimu-canvas';
+      const rawCode = (m[2] ?? '').trim();
+      const parsed = parseChatCanvasSpec({ rawCode, lang });
+      if (parsed.ok) {
+        found.push({
+          id: `${entry.id}:diag:${String(idx)}`, title: parsed.spec.title, kind: parsed.spec.type,
+          spec: parsed.spec, rawCode, timestamp: entry.timestamp,
+        });
+      }
+      idx += 1;
+      m = CANVAS_FENCE_RE.exec(entry.text);
+    }
+  }
+  return found.slice(-12);
+}

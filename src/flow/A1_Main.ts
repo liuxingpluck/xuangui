@@ -9,6 +9,7 @@ import { ModelTree } from '../plugins/model-tree/Index.ts';
 import { Scheduler } from '../plugins/scheduler/Index.ts';
 import { SessionStore } from '../plugins/session-store/Index.ts';
 import { Store } from '../plugins/store/Index.ts';
+import { VoiceAsr } from '../plugins/voice-asr/Index.ts';
 import { Workspaces } from '../plugins/workspaces/Index.ts';
 import * as cordis from 'cordis';
 import * as busService from '../Bus.ts';
@@ -98,6 +99,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<busServ
     if (enableStore) {
       await bus.Mount({ plugin: Workspaces, config: { bus }, reason: '管理工作区与会话分支' });
       await bus.Mount({ plugin: Checklist, config: { bus }, reason: '管理工作清单与进展' });
+      if (recordUtils.toPlainObject(config.raw.voice_asr).enabled !== false) {
+        await bus.Mount({ plugin: VoiceAsr, config: { bus }, reason: '加载本地语音识别引擎' });
+      }
       await bus.Mount({ plugin: Decision, config: { bus }, reason: '提供语音与会话地图决策' });
       if (recordUtils.toPlainObject(config.raw.model_tree).enabled !== false) {
         await bus.Mount({ plugin: ModelTree, config: { bus }, reason: '管理因果模型树' });

@@ -588,6 +588,7 @@ export interface BusServiceMap {
   readonly model: ModelRunnerApi;                        /** 模型运行服务 */
   readonly bots: BotsApi;                                /** 机器人提示词与连发合并服务 */
   readonly decision: DecisionApi;                        /** 实时语音与地图神经生长决策服务 */
+  readonly voiceAsr: VoiceAsrApi;                        /** 本机离线与本地服务语音识别插件 */
   readonly workspaces: WorkspacesApi;                    /** 多工作区登记、文件清单与树形会话服务 */
   readonly checklist: ChecklistApi;                      /** 极简工作清单任务与记录块持久化服务 */
   readonly scheduler: SchedulerApi;                      /** 极简后台定时扫描与自动任务触发服务 */
@@ -691,6 +692,7 @@ declare module 'cordis' {
     model: ModelRunnerApi;            /** 模型运行服务实例 */
     bots: BotsApi;                    /** 机器人服务实例 */
     decision: DecisionApi;            /** 智能决策服务实例 */
+    voiceAsr: VoiceAsrApi;            /** 本地语音识别服务实例 */
     workspaces: WorkspacesApi;        /** 多工作区服务实例 */
     checklist: ChecklistApi;          /** 工作清单服务实例 */
     scheduler: SchedulerApi;          /** 后台定时扫描服务实例 */
@@ -1268,6 +1270,38 @@ export interface DecisionApi {
   upsertKnowledgeDoc(input: UpsertKnowledgeDocInput): ThinkingNodeRecord;                       /** 写知识卡 */
   batchImportKnowledge(input: KnowledgeBatchImportInput): KnowledgeBatchImportResult;           /** 批量导入 */
   syncKnowledgeDiskVault(input?: { readonly botId?: string }): KnowledgeSyncVaultResult;        /** 同步磁盘 */
+}
+
+/** 本地离线语音引擎运行模式。 */
+export type VoiceAsrEngineKind = 'sense-voice-vad' | 'streaming-zipformer' | 'local-service' | 'none';
+
+/** 本地语音识别能力状态快照（零宿主机路径泄露）。 */
+export interface VoiceAsrStatusSnapshot {
+  readonly available: boolean;            /** 本地语音识别是否就绪 */
+  readonly engine: VoiceAsrEngineKind;    /** 当前生效的本地语音引擎类型 */
+  readonly reason: string;                /** 不可用时的脱敏原因提示 */
+}
+
+/** 对外暴露的流式语音识别器操控句柄。 */
+export interface VoiceAsrStreamHandle {
+  readonly available: boolean;                                                       /** 本机语音识别是否就绪 */
+  readonly engine: VoiceAsrEngineKind;                                               /** 当前生效的本地离线引擎类型 */
+  readonly reason: string;                                                           /** 不可用时的脱敏原因提示 */
+  readonly feedPcmFloat32: (input: { readonly samples: Float32Array }) => string;    /** 送入 16kHz PCM 返回实时预览 */
+  readonly isSpeaking: () => boolean;                                                /** VAD 是否检测到人声 */
+  readonly popSpeechSegments: (flush?: boolean) => Float32Array[];                   /** 取出切分完成的完整语段 */
+  readonly decodeSegmentAsync: (samples: Float32Array) => Promise<string>;           /** 异步高精度解码语段 */
+  readonly getText: () => string;                                                    /** 读取当前流式预览转写结果 */
+  readonly isEndpoint: () => boolean;                                                /** 流式模式下是否命中停顿端点 */
+  readonly reset: () => void;                                                        /** 重置当前语句流状态 */
+  readonly free: () => void;                                                         /** 释放底层流资源 */
+}
+
+/** VoiceAsr 独立本地语音插件对外服务接口（与 manifest.exports 严格一致）。 */
+export interface VoiceAsrApi {
+  getStatus(): VoiceAsrStatusSnapshot;                                      /** 查询本地语音引擎就绪状态 */
+  createStream(): VoiceAsrStreamHandle;                                     /** 创建单连接实时语音识别流 */
+  cleanText(rawText: string, hotwords?: readonly string[]): string;         /** 0ms 口语清洗与热词纠偏 */
 }
 
 /** 定时扫描插件挂载配置项（供 CreateAppOptions.scheduler 与测试探针按需控制自动扫描）。 */
