@@ -20,7 +20,7 @@ const STREAMING_MODEL_FILES = [
 const LEADING_ORAL_FILLER_RE = /^(?:[嗯呃啊哦诶唉]+[\s，,。.]*|那个[\s，,]+|就是说?[\s，,]+|然后那个[\s，,]+)+/u;
 const DUP_ORAL_WORD_RE = /(那个|就是|然后|嗯+|呃+)[，,\s]*\1+/gu;
 const WARMUP_COOLDOWN_MS = 60_000;
-const SERVICE_TIMEOUT_MS = 15_000;
+const SERVICE_TIMEOUT_MS = 25_000;
 
 interface VoiceAsrConfig {
   readonly enabled: boolean;                                    /** 是否启用语音识别插件 */
@@ -69,6 +69,7 @@ let cachedRecognizer: SherpaOnlineRecognizer | undefined;
 let cachedOnlineKey = '';
 let cachedInitError = '';
 const warmupAtByUrl = new Map<string, number>();
+const warmupInflightByUrl = new Map<string, Promise<void>>();
 
 function readVoiceAsrConfig(rawRoot?: Record<string, unknown>): VoiceAsrConfig {
   const rec = recordUtils.toPlainObject(rawRoot?.voice_asr);
@@ -331,14 +332,24 @@ async function postAudioTranscription(
 }
 
 async function transcribeViaLocalService(serviceUrl: string, model: string, samples: Float32Array): Promise<string> {
+  const inflight = warmupInflightByUrl.get(serviceUrl);
+  if (inflight) await inflight;
   const wav = encodePcm16Wav(samples, SAMPLE_RATE_HZ);
-  const first = await postAudioTranscription(serviceUrl, model, wav);
-  if (first.status >= 200 && first.status < 300) return first.text;
-  if (first.status >= 500 && model !== 'sherpa-zipformer') {
-    const fallback = await postAudioTranscription(serviceUrl, 'sherpa-zipformer', wav);
-    if (fallback.status >= 200 && fallback.status < 300) return fallback.text;
+  try {
+    const first = await postAudioTranscription(serviceUrl, model, wav);
+    if (first.status >= 200 && first.status < 300) return first.text;
+    if (first.status >= 500 && model !== 'sherpa-zipformer') {
+      const fb = await postAudioTranscription(serviceUrl, 'sherpa-zipformer', wav);
+      if (fb.status >= 200 && fb.status < 300) return fb.text;
+    }
+    throw new Error(`本地语音推理服务响应异常（HTTP ${String(first.status)}）`);
+  } catch (err) {
+    if (model !== 'sherpa-zipformer') {
+      const fb = await postAudioTranscription(serviceUrl, 'sherpa-zipformer', wav);
+      if (fb.status >= 200 && fb.status < 300) return fb.text;
+    }
+    throw err;
   }
-  throw new Error(`本地语音推理服务响应异常（HTTP ${String(first.status)}）`);
 }
 
 function triggerLocalServiceWarmup(serviceUrl: string, model: string): void {
@@ -346,7 +357,10 @@ function triggerLocalServiceWarmup(serviceUrl: string, model: string): void {
   if (now - (warmupAtByUrl.get(serviceUrl) ?? 0) < WARMUP_COOLDOWN_MS) return;
   warmupAtByUrl.set(serviceUrl, now);
   const silentWav = encodePcm16Wav(new Float32Array(3200), SAMPLE_RATE_HZ);
-  void postAudioTranscription(serviceUrl, model, silentWav).catch(() => {});
+  const task = postAudioTranscription(serviceUrl, model, silentWav)
+    .then(() => undefined, () => undefined)
+    .finally(() => { if (warmupInflightByUrl.get(serviceUrl) === task) warmupInflightByUrl.delete(serviceUrl); });
+  warmupInflightByUrl.set(serviceUrl, task);
 }
 
 function concatFloatChunks(chunks: readonly Float32Array[]): Float32Array {

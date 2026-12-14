@@ -124,7 +124,7 @@ export function useVoiceInput(options: VoiceOptions) {
     }
     if (flush && socket.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify({ type: 'flush' }));
-      window.setTimeout(() => { if (current.current === recording) stop({ flush: false }); }, 4500);
+      window.setTimeout(() => { if (current.current === recording) stop({ flush: false }); }, 15_000);
     } else {
       current.current = null;
       if (socket.readyState <= WebSocket.OPEN) socket.close();
