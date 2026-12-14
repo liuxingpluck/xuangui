@@ -144,60 +144,37 @@ export function InAppContentModal(props: InAppContentModalProps): react.JSX.Elem
   return (
     <antd.Modal open={st.open} onCancel={st.close} footer={null} destroyOnHidden={false}
       width={st.mode === 'external-link' ? 580 : 860}
-      title={
-        <div className="jb-inapp-modal__head-title">
-          {modalIcon}<span className="jb-inapp-modal__title-text" title={st.title}>{st.title}</span>
-        </div>
-      }>
+      title={<div className="jb-inapp-modal__head-title">
+        {modalIcon}<span className="jb-inapp-modal__title-text" title={st.title}>{st.title}</span></div>}>
       <div className="jb-inapp-modal">
         <div className="jb-inapp-modal__toolbar">
           <div className="jb-inapp-modal__meta">
-            {st.filePath && (
-              <span className="jb-mono-chip jb-inapp-modal__path" title={st.filePath}>{st.filePath}</span>
-            )}
-            {isTextMode && st.charCount > 0 && (
-              <span className="jb-mono-chip">{st.charCount.toLocaleString()} 字符</span>
-            )}
+            {st.filePath && <span className="jb-mono-chip jb-inapp-modal__path"
+              title={st.filePath}>{st.filePath}</span>}
+            {isTextMode && st.charCount > 0 && <span className="jb-mono-chip">{st.charCount.toLocaleString()} 字符</span>}
           </div>
           <div className="jb-inapp-modal__actions">
-            {isTextMode && (
-              <antd.Segmented size="small" value={st.viewMode}
-                options={[{ label: 'Markdown', value: 'markdown' }, { label: '原文', value: 'raw' }]}
-                onChange={(val) => { if (val === 'markdown' || val === 'raw') st.setViewMode({ viewMode: val }); }} />
-            )}
+            {isTextMode && <antd.Segmented size="small" value={st.viewMode}
+              options={[{ label: 'Markdown', value: 'markdown' }, { label: '原文', value: 'raw' }]}
+              onChange={(val) => { if (val === 'markdown' || val === 'raw') st.setViewMode({ viewMode: val }); }} />}
             <antd.Button size="small" type="primary" disabled={copyDisabled} onClick={() => void handleCopy()}
-              icon={copyIcon}>{copyLabel}</antd.Button>
-          </div>
-        </div>
+              icon={copyIcon}>{copyLabel}</antd.Button></div></div>
 
         {st.loading && <div className="jb-pending-card"><antd.Spin size="small" /><span>正在加载完整正文内容…</span></div>}
         {!st.loading && st.error && <antd.Alert type="error" showIcon message="内容加载失败" description={st.error} />}
-        {!st.loading && !st.error && st.mode === 'external-link' && (
-          <div className="jb-inapp-modal__link-box">
-            <div className="jb-inapp-modal__link-hint">
-              <antdIcons.SafetyOutlined className="jb-icon-cyan" />
-              <span>为避免应用内弹出子窗口干扰工作流，外链已安全拦截为本窗查看；请一键复制后在浏览器打开。</span>
-            </div>
-            {st.externalLabel && st.externalLabel !== st.externalUrl && (
-              <div className="jb-inapp-modal__link-row">
-                <span className="jb-inapp-modal__link-key">链接标题</span>
-                <span className="jb-inapp-modal__link-val">{st.externalLabel}</span>
-              </div>
-            )}
-            <div className="jb-inapp-modal__link-row">
-              <span className="jb-inapp-modal__link-key">完整地址</span>
-              <code className="jb-inapp-modal__link-url">{st.externalUrl}</code>
-            </div>
-          </div>
-        )}
-        {!st.loading && !st.error && isTextMode && (
-          <div className="jb-inapp-modal__body">
-            {!st.content && <div className="jb-empty-hint">文件内容为空。</div>}
-            {st.viewMode === 'markdown' && renderedMdNode}
-            {st.viewMode === 'raw' && st.content && <pre className="jb-inapp-modal__pre">{st.content}</pre>}
-          </div>
-        )}
-      </div>
-    </antd.Modal>
+        {!st.loading && !st.error && st.mode === 'external-link' && <div className="jb-inapp-modal__link-box">
+          <div className="jb-inapp-modal__link-hint"><antdIcons.SafetyOutlined className="jb-icon-cyan" />
+            <span>为避免应用内弹出子窗口干扰工作流，外链已安全拦截为本窗查看；请一键复制后在浏览器打开。</span></div>
+          {st.externalLabel && st.externalLabel !== st.externalUrl && <div className="jb-inapp-modal__link-row">
+            <span className="jb-inapp-modal__link-key">链接标题</span>
+            <span className="jb-inapp-modal__link-val">{st.externalLabel}</span></div>}
+          <div className="jb-inapp-modal__link-row">
+            <span className="jb-inapp-modal__link-key">完整地址</span>
+            <code className="jb-inapp-modal__link-url">{st.externalUrl}</code></div></div>}
+        {!st.loading && !st.error && isTextMode && <div className="jb-inapp-modal__body">
+          {!st.content && <div className="jb-empty-hint">文件内容为空。</div>}
+          {st.viewMode === 'markdown' && renderedMdNode}
+          {st.viewMode === 'raw' && st.content && <pre className="jb-inapp-modal__pre">{st.content}</pre>}</div>}
+      </div></antd.Modal>
   );
 }

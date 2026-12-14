@@ -3,9 +3,9 @@
  * 1. 鉴权与脱敏：本机回环判定、HTTP Bearer 鉴权与配置对象递归脱敏；
  * 2. 公共路由守卫与参数校验：带状态码路由错误、插件在线 503 守卫、有界 Body/Query 读取与通用 Bus 快捷读；
  * 3. 两级追踪日志：静默高频只读轮询、输出顶层 `[HTTP]` 竖线入口并开启会话调用树根，及前端日志行格式化；
- * 4. 本机伴生微服务 800ms 并发探活与共享 SSE 事件流。
+ * 4. 本机伴生微服务 800ms 并发探活与共享 Socket.IO 实时网关。
  */
-import type { ServerResponse } from 'node:http';
+import { Server as SocketIOServer, type Socket } from 'socket.io';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Bus } from '../../Bus.ts';
 import * as tracer from '../../trace/Tracer.ts';
@@ -33,8 +33,7 @@ const COMPANION_PROBE_TIMEOUT_MS = 800;
 const SILENT_EXACT_GET_PATHS = new Set([
   '/api/health', '/api/programs', '/api/d3runtime/status', '/api/providers/agy-quota', '/api/model-tree/snapshot',
   '/api/auth/me', '/api/bots', '/api/models', '/api/tools', '/api/sessions', '/api/sessions/map',
-  '/api/workspaces', '/api/checklist/meta', '/api/relay/inbox', '/api/approvals', '/api/ui/events',
-  '/api/chat/events', '/api/focus/events', '/api/settings/events', '/favicon.ico',
+  '/api/workspaces', '/api/checklist/meta', '/api/relay/inbox', '/api/approvals', '/favicon.ico',
 ]);
 
 /** 常见业务路由中文理由映射表（[METHOD, 前缀, 中文理由]）。 */
@@ -178,25 +177,6 @@ export function assertSessionRequestAuthorized(input: {
   if (!checkHttpAuth({ req: input.req, config }).verified) {
     throw createRouteError({ statusCode: 401, message: '未授权的远端请求' });
   }
-}
-
-/** 核验 GET SSE / WebSocket 流式订阅鉴权：优先 Bearer 头，其次仅在 GET 时允许 query `?token=`。 */
-export function assertStreamRequestAuthorized(input: {
-  readonly bus: Bus;               /** 强类型总线门面 */
-  readonly req: FastifyRequest;    /** Fastify 请求对象 */
-}): void {
-  const config = readConfig(input.bus, '读取配置快照校验流式订阅鉴权边界');
-  if (checkHttpAuth({ req: input.req, config }).verified) return;
-  if (input.req.method === 'GET') {
-    const expectedToken = recordUtils.readStringField({
-      record: recordUtils.toPlainObject(config.raw.server), keys: ['token'],
-    });
-    const queryToken = recordUtils.readStringField({
-      record: recordUtils.toPlainObject(input.req.query), keys: ['token'],
-    });
-    if (expectedToken.length > 0 && queryToken === expectedToken) return;
-  }
-  throw createRouteError({ statusCode: 401, message: '未授权的远端请求' });
 }
 
 
@@ -397,8 +377,8 @@ export function 是否静默轮询请求(input: {
   readonly pathname: string;    /** 请求纯路径 */
 }): boolean {
   const { method, pathname } = input;
+  if (pathname.startsWith('/api/socket.io')) return true;
   if (method === 'POST' && pathname === '/api/client-logs') return true;
-  if (method === 'POST' && (pathname === '/api/ui/sync' || pathname === '/api/ui/reply')) return true;
   if (method !== 'GET') return false;
   if (SILENT_EXACT_GET_PATHS.has(pathname)) return true;
   if (pathname.startsWith('/assets/') || pathname.startsWith('/m/assets/')) return true;
@@ -567,45 +547,67 @@ export async function probeCompanionPrograms(input: {
 }
 
 
-// ======================================= 5. 网页事件推送与停机清理 =======================================
+// ======================================= 5. 共享 Socket.IO 实时网关与停机清理 =======================================
 
-/** 三种 SSE 流共享鉴权和连接管理，每个路由独立维护订阅者。 */
-export function 注册事件流({ app, bus, path, initial }: {
-  app: FastifyInstance;                      /** 所属 HTTP 服务 */
-  bus: Bus;                                  /** 读取鉴权配置 */
-  path: string;                              /** 订阅地址 */
-  initial: () => Record<string, unknown>;    /** 建连时下发的事件和数据 */
-}) {
-  const clients = new Set<ServerResponse>();
-  app.get(path, (req, reply) => {
-    assertStreamRequestAuthorized({ bus, req });
-    const events = initial();
-    const res = reply.raw;
-    reply.hijack();
-    if (res.writableEnded || res.destroyed || req.raw.destroyed) return;
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive', 'X-Accel-Buffering': 'no',
+/** 共享 Socket.IO 实时网关句柄（统一承载主题订阅、UI 桥接与语音流）。 */
+export interface RealtimeGateway {
+  readonly io: SocketIOServer;                                                             /** 共享 Socket.IO 实例 */
+  readonly registerTopic: (topic: string, init: () => Record<string, unknown>) => void;    /** 登记主题首帧推送 */
+}
+
+/** 校验 Socket.IO 握手鉴权：仅允许 Authorization 请求头、握手 auth.token 或本机回环（严禁 URL ?token=）。 */
+export function isSocketIoAuthorized(bus: Bus, socket: Socket): boolean {
+  const config = readConfig(bus, '读取配置快照校验 Socket.IO 鉴权边界');
+  const expectedToken = recordUtils.readStringField({
+    record: recordUtils.toPlainObject(config.raw.server), keys: ['token'],
+  });
+  const isLocal = 是否本机回环地址(socket.handshake.address);
+  const authHeader = socket.handshake.headers.authorization;
+  let supplied = '';
+  if (typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
+    supplied = authHeader.slice(7).trim();
+  }
+  if (supplied.length === 0) {
+    supplied = recordUtils.readStringField({
+      record: recordUtils.toPlainObject(socket.handshake.auth), keys: ['token'],
     });
-    clients.add(res);
-    res.once('close', () => clients.delete(res));
-    res.once('error', () => clients.delete(res));
-    for (const [event, payload] of Object.entries(events)) {
-      res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
-    }
+  }
+  if (expectedToken.length === 0) return isLocal;
+  if (isLocal && supplied.length === 0) return true;
+  return supplied === expectedToken;
+}
+
+/** 创建全站唯一共享 Socket.IO 实时网关（`/api/socket.io`），统一鉴权、主题首帧下发与停机快关。 */
+export function 创建实时网关(deps: {
+  readonly app: FastifyInstance;    /** Fastify 实例 */
+  readonly bus: Bus;                /** 强类型总线门面 */
+}): RealtimeGateway {
+  const { app, bus } = deps;
+  const topicInits = new Map<string, () => Record<string, unknown>>();
+  const io = new SocketIOServer(app.server, {
+    path: '/api/socket.io', serveClient: false, maxHttpBufferSize: 4 * 1024 * 1024,
+  });
+  io.use((socket, next) => {
+    if (isSocketIoAuthorized(bus, socket)) { next(); return; }
+    next(new Error('unauthorized'));
+  });
+  io.on('connection', (socket) => {
+    socket.on('sub', (rawTopic: unknown) => {
+      if (typeof rawTopic !== 'string' || !rawTopic.trim()) return;
+      const topic = rawTopic.trim();
+      void socket.join(topic);
+      const init = topicInits.get(topic);
+      if (!init) return;
+      for (const [ev, payload] of Object.entries(init())) socket.emit(ev, payload);
+    });
+    socket.on('unsub', (rawTopic: unknown) => {
+      if (typeof rawTopic === 'string' && rawTopic.trim()) void socket.leave(rawTopic.trim());
+    });
   });
   app.addHook('preClose', async () => {
-    for (const res of clients) {
-      try { res.end(); } catch { res.destroy(); }
-    }
-    clients.clear();
+    io.disconnectSockets(true);
+    io.engine.close();
+    if (typeof app.server.closeAllConnections === 'function') app.server.closeAllConnections();
   });
-  return ({ event, payload }: { event: string; payload: unknown }): void => {
-    if (!clients.size) return;
-    const frame = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
-    for (const res of clients) {
-      if (res.writableEnded || res.destroyed) { clients.delete(res); continue; }
-      try { res.write(frame); } catch { clients.delete(res); res.destroy(); }
-    }
-  };
+  return { io, registerTopic: (topic, init) => { topicInits.set(topic, init); } };
 }

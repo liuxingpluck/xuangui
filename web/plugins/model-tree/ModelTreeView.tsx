@@ -242,28 +242,21 @@ export function ModelTreeView(props: ModelTreeViewProps): react.JSX.Element {
           <div className="jb-mt-stats">
             <div className="jb-mt-stat"><strong>{String(stats.treeCount)}</strong><span>模型树</span></div>
             <div className="jb-mt-stat"><strong>{String(stats.modelCount)}</strong><span>模型</span></div>
-            <div className="jb-mt-stat"><strong>{String(stats.verifiedCount)}</strong><span>已证真</span></div>
-          </div>
+            <div className="jb-mt-stat"><strong>{String(stats.verifiedCount)}</strong><span>已证真</span></div></div>
           <div className="jb-mt-left__head">
             <span className="jb-mt-left__label">我的模型树</span>
             <div className="jb-mt-left__acts">
               <antd.Tooltip title="新建模型树">
                 <button type="button" className="jb-mt-icon-btn" aria-label="新建模型树"
-                  onClick={() => setNewTreeOpen(true)}><antdIcons.PlusCircleOutlined /></button>
-              </antd.Tooltip>
+                  onClick={() => setNewTreeOpen(true)}><antdIcons.PlusCircleOutlined /></button></antd.Tooltip>
               <antd.Tooltip title="从现有知识库只读复制导入预览（零修改原库）">
                 <button type="button" className="jb-mt-icon-btn" aria-label="从知识库导入"
                   disabled={importingKb} onClick={() => void handleImportFromKb()}>
-                  <antdIcons.ImportOutlined spin={importingKb} />
-                </button>
-              </antd.Tooltip>
-            </div>
-          </div>
+                  <antdIcons.ImportOutlined spin={importingKb} /></button></antd.Tooltip></div></div>
           <div className="jb-mt-left__search">
             <antdIcons.SearchOutlined className="jb-mt-left__search-icon" />
             <input type="text" className="jb-mt-left__search-input" value={searchText}
-              placeholder="筛选模型节点..." onChange={(ev) => setSearchText(ev.target.value)} />
-          </div>
+              placeholder="筛选模型节点..." onChange={(ev) => setSearchText(ev.target.value)} /></div>
           <div className="jb-mt-left__list">
             {trees.map((tree) => {
               const isCurTree = tree.id === activeTreeId;
@@ -276,17 +269,12 @@ export function ModelTreeView(props: ModelTreeViewProps): react.JSX.Element {
                       if (first) setSelectedNodeId(first.id);
                     }}>
                     <antdIcons.ApartmentOutlined className="jb-mt-tree-root__icon" />
-                    <span className="jb-mt-tree-row__text">{tree.title}</span>
-                  </button>
-                  {isCurTree && <div className="jb-mt-tree-children">{renderSidebarModels(tree.id, tree.id, 0)}</div>}
-                </div>
+                    <span className="jb-mt-tree-row__text">{tree.title}</span></button>
+                  {isCurTree && <div className="jb-mt-tree-children">
+                    {renderSidebarModels(tree.id, tree.id, 0)}</div>}</div>
               );
-            })}
-          </div>
-          <div className="jb-mt-left__foot">独立插件预览 · 零侵入原知识库</div>
-        </aside>
-      )}
-
+            })}</div>
+          <div className="jb-mt-left__foot">独立插件预览 · 零侵入原知识库</div></aside>)}
       <section className="jb-mt-center" aria-label="因果思维画布主舞台">
         <button type="button" className="jb-mt-edge-toggle jb-mt-edge-toggle--left"
           title={leftOpen ? '收起左侧树目录' : '展开左侧树目录'} onClick={() => setLeftOpen((v) => !v)} />
@@ -298,28 +286,20 @@ export function ModelTreeView(props: ModelTreeViewProps): react.JSX.Element {
               <button type="button" className="jb-mt-mode-btn" data-active={viewMode === 'canvas'}
                 title="因果思维树画布" onClick={() => setViewMode('canvas')}><antdIcons.BranchesOutlined /></button>
               <button type="button" className="jb-mt-mode-btn" data-active={viewMode === 'outline'}
-                title="结构大纲视图" onClick={() => setViewMode('outline')}><antdIcons.FileTextOutlined /></button>
-            </div>
+                title="结构大纲视图" onClick={() => setViewMode('outline')}><antdIcons.FileTextOutlined /></button></div>
             <span className="jb-mt-sync-state" data-saving={saving}>
               <span className="jb-mt-sync-bars" aria-hidden="true"><i /><i /><i /><i /></span>
-              {saving ? '保存中...' : '已自动落盘'}
-            </span>
-          </div>
+              {saving ? '保存中...' : '已自动落盘'}</span></div>
           <div className="jb-mt-topbar__right">
             <span className="jb-mt-kbd-hint">Tab 子因 · Enter 同级 · Space 折叠 · 双击改名</span>
             <antd.Button size="small" type={pruneAuditOn ? 'primary' : 'default'}
               icon={<antdIcons.ScissorOutlined />} onClick={() => setPruneAuditOn((v) => !v)}>
-              修剪巡检{stats.gapCount > 0 ? ` (${String(stats.gapCount)}?)` : ''}
-            </antd.Button>
+              修剪巡检{stats.gapCount > 0 ? ` (${String(stats.gapCount)}?)` : ''}</antd.Button>
             <antd.Button size="small" type={transferBtnType} icon={<antdIcons.InboxOutlined />}
               onClick={() => {
                 setRightOpen(true);
-                setRightTab((prev) => (prev === 'transfer' ? 'note' : 'transfer'));
-              }}>
-              中转台 ({String(treeClips.length)})
-            </antd.Button>
-          </div>
-        </header>
+                setRightTab((p) => (p === 'transfer' ? 'note' : 'transfer'));
+              }}>中转台 ({String(treeClips.length)})</antd.Button></div></header>
         {loading && <div className="jb-mt-loading"><antd.Spin /></div>}
         {!loading && (
           <canvasMod.ModelTreeCanvas
@@ -328,39 +308,25 @@ export function ModelTreeView(props: ModelTreeViewProps): react.JSX.Element {
             onAddChild={(pid) => void handleAddChild(pid)} onAddSibling={(nid) => void handleAddSibling(nid)}
             onToggleCollapse={(nid, collapsed) => void handlePatchNode({ id: nid, collapsed })}
             onRenameNode={(nid, title) => void handlePatchNode({ id: nid, title })}
-            onDeleteNode={(nid) => void handleDeleteNode(nid)} onExpandAll={() => void handleExpandAll()} />
-        )}
-      </section>
-
+            onDeleteNode={(nid) => void handleDeleteNode(nid)} onExpandAll={() => void handleExpandAll()} />)}</section>
       {rightOpen && (
         <aside className="jb-mt-right" aria-label="模型正文与中转台">
           <div className="jb-mt-right__head">
-            <antd.Segmented size="small" value={rightTab}
-              options={[
-                { value: 'note', label: '模型正文' },
-                { value: 'transfer', label: `中转台 (${String(treeClips.length)})` },
-              ]}
-              onChange={(val) => setRightTab(val === 'transfer' ? 'transfer' : 'note')} />
+            <antd.Segmented size="small" value={rightTab} options={[
+              { value: 'note', label: '模型正文' }, { value: 'transfer', label: `中转台 (${String(treeClips.length)})` },
+            ]} onChange={(val) => setRightTab(val === 'transfer' ? 'transfer' : 'note')} />
             {rightTab === 'note' && selectedNode && (
               <div className="jb-mt-right__acts">
                 <antd.Tooltip title={notePreview ? '切回编辑模式' : 'Markdown 渲染预览'}>
                   <button type="button" className="jb-mt-icon-btn" aria-label="预览切换"
                     onClick={() => setNotePreview((v) => !v)}>
                     {notePreview ? <antdIcons.EditOutlined /> : <antdIcons.EyeOutlined />}
-                  </button>
-                </antd.Tooltip>
+                  </button></antd.Tooltip>
                 {selectedNode.parentId !== activeTreeId && (
                   <antd.Popconfirm title="确定修剪删除该模型节点及其子因？" okText="删除" cancelText="取消"
                     onConfirm={() => void handleDeleteNode(selectedNode.id)}>
                     <button type="button" className="jb-mt-icon-btn jb-mt-icon-btn--danger" aria-label="删除节点">
-                      <antdIcons.DeleteOutlined />
-                    </button>
-                  </antd.Popconfirm>
-                )}
-              </div>
-            )}
-          </div>
-
+                      <antdIcons.DeleteOutlined /></button></antd.Popconfirm>)}</div>)}</div>
           {rightTab === 'note' && selectedNode && (
             <div className="jb-mt-editor">
               <div className="jb-mt-editor__meta">
@@ -371,46 +337,34 @@ export function ModelTreeView(props: ModelTreeViewProps): react.JSX.Element {
                 <antd.Button size="small" type="text" icon={<antdIcons.PlusOutlined />}
                   onClick={() => {
                     const next = `${draftContent}${STOCK_CASE_TEMPLATE}`;
-                    setDraftContent(next);
-                    scheduleNodeSave(selectedNode.id, draftTitle, next);
-                  }}>追加存量</antd.Button>
-              </div>
+                    setDraftContent(next); scheduleNodeSave(selectedNode.id, draftTitle, next);
+                  }}>追加存量</antd.Button></div>
               <input type="text" className="jb-mt-editor__title" value={draftTitle} placeholder="新建模型"
                 onChange={(ev) => {
-                  setDraftTitle(ev.target.value);
-                  scheduleNodeSave(selectedNode.id, ev.target.value, draftContent);
+                  setDraftTitle(ev.target.value); scheduleNodeSave(selectedNode.id, ev.target.value, draftContent);
                 }} />
               {notePreview && (
                 <div className="jb-mt-editor__preview">
                   <markdownBody.MarkdownBody
-                    markdownText={draftContent || '_暂无正文，点击右上角切换编辑输入因果推导与存量案例_'} />
-                </div>
-              )}
+                    markdownText={draftContent || '_暂无正文，点击右上角切换编辑输入因果推导与存量案例_'} /></div>)}
               {!notePreview && (
                 <textarea className="jb-mt-editor__body" value={draftContent}
                   placeholder="输入因果推导、第一性原理证明与编号存量案例（支持 Markdown，输入即自动落盘）..."
                   onChange={(ev) => {
-                    setDraftContent(ev.target.value);
-                    scheduleNodeSave(selectedNode.id, draftTitle, ev.target.value);
-                  }} />
-              )}
-            </div>
-          )}
-
+                    setDraftContent(ev.target.value); scheduleNodeSave(selectedNode.id, draftTitle, ev.target.value);
+                  }} />)}</div>)}
           {rightTab === 'transfer' && (
             <div className="jb-mt-transfer">
               <p className="jb-mt-transfer__hint">
                 碎片金句先进中转台沉淀，随时点击「提炼为子因」挂载到当前选中节点
-                （<strong>{selectedNode?.title || '未选中'}</strong>）下，保持模型树越学越薄。
-              </p>
+                （<strong>{selectedNode?.title || '未选中'}</strong>）下，保持模型树越学越薄。</p>
               <div className="jb-mt-transfer__form">
                 <antd.Input size="small" value={clipConcept} placeholder="概念标记（如：社会认同 / 决策摩擦）"
                   onChange={(ev) => setClipConcept(ev.target.value)} />
                 <antd.Input.TextArea rows={3} value={clipText} placeholder="粘贴公众号金句、实战复盘或一句话灵感..."
                   onChange={(ev) => setClipText(ev.target.value)} />
                 <antd.Button type="primary" size="small" icon={<antdIcons.PlusOutlined />}
-                  disabled={!clipText.trim()} onClick={() => void handleAddClip()}>存入中转台</antd.Button>
-              </div>
+                  disabled={!clipText.trim()} onClick={() => void handleAddClip()}>存入中转台</antd.Button></div>
               <div className="jb-mt-transfer__list">
                 {treeClips.length === 0 && <div className="jb-mt-empty">中转台暂无碎片</div>}
                 {treeClips.map((clip) => (
@@ -420,26 +374,17 @@ export function ModelTreeView(props: ModelTreeViewProps): react.JSX.Element {
                     <div className="jb-mt-clip__acts">
                       <antd.Button size="small" type="link" icon={<antdIcons.BranchesOutlined />}
                         onClick={() => void handlePromoteClip(clip)}>
-                        提炼为「{selectedNode?.title || '当前节点'}」子因
-                      </antd.Button>
+                        提炼为「{selectedNode?.title || '当前节点'}」子因</antd.Button>
                       <antd.Button size="small" type="text" danger icon={<antdIcons.DeleteOutlined />}
-                        onClick={() => {
-                          void api.deleteModelTreeClip({ id: clip.id }).then(() => loadSnapshot({ silent: true }));
-                        }} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </aside>
-      )}
-
+                        onClick={() => void api.deleteModelTreeClip({ id: clip.id }).then(
+                          () => loadSnapshot({ silent: true }),
+                        )} /></div></div>
+                ))}</div></div>)}</aside>)}
       <antd.Modal open={newTreeOpen} title="新建一棵模型树" okText="创建" cancelText="取消"
         onOk={() => void handleCreateTree()} onCancel={() => setNewTreeOpen(false)}>
         <antd.Input autoFocus value={newTreeTitle} placeholder="输入模型树主题（例如：短视频爆款选题树 / 商业成交树）"
-          onChange={(ev) => setNewTreeTitle(ev.target.value)} onPressEnter={() => void handleCreateTree()} />
-      </antd.Modal>
+          onChange={(ev) => setNewTreeTitle(ev.target.value)}
+          onPressEnter={() => void handleCreateTree()} /></antd.Modal>
     </main>
   );
 }

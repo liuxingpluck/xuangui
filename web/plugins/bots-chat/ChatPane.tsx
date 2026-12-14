@@ -64,8 +64,7 @@ function ToolsCatalogPopover(props: { readonly tools: readonly ToolCatalogEntry[
       <div className="jb-tools-popover">
         <div className="jb-tools-popover__head">
           <span className="jb-tools-popover__title">已注册工具 ({String(props.tools.length)})</span>
-          <span className="jb-tools-popover__stats">前台 {String(frontCount)} · 后台 {String(workCount)}</span>
-        </div>
+          <span className="jb-tools-popover__stats">前台 {String(frontCount)} · 后台 {String(workCount)}</span></div>
         {props.tools.length === 0 && <div className="jb-empty-hint">暂无已注册工具或尚未加载完成。</div>}
         {props.tools.length > 0 && (
           <div className="jb-tools-popover__list">
@@ -77,8 +76,7 @@ function ToolsCatalogPopover(props: { readonly tools: readonly ToolCatalogEntry[
                     <span className="jb-tools-popover__name">{tool.name}</span>
                     <div className="jb-tools-popover__tags">
                       <Tooltip title={`由「${ownerLabel} (${tool.owner})」插件提供`}>
-                        <Tag className="jb-tag-tight">{ownerLabel}</Tag>
-                      </Tooltip>
+                        <Tag className="jb-tag-tight">{ownerLabel}</Tag></Tooltip>
                       {tool.sessionKinds.map((kind) => {
                         const s = SCOPE_CN_MAP[kind];
                         return (
@@ -86,27 +84,17 @@ function ToolsCatalogPopover(props: { readonly tools: readonly ToolCatalogEntry[
                             <Tag color={s?.color ?? 'default'} className="jb-tag-tight">{s?.label ?? kind}</Tag>
                           </Tooltip>
                         );
-                      })}
-                    </div>
-                  </div>
-                  <div className="jb-tools-popover__desc">{tool.description}</div>
-                </div>
+                      })}</div></div>
+                  <div className="jb-tools-popover__desc">{tool.description}</div></div>
               );
-            })}
-          </div>
-        )}
-      </div>
+            })}</div>)}</div>
     );
   }, [props.tools]);
-
   return (
     <Popover trigger="click" placement="bottomLeft" content={content}>
       <Tooltip title="查看当前已注册工具清单（归属插件与前台/后台可用范围）">
         <button type="button" className="jb-mono-chip jb-mono-chip--btn" aria-label="查看工具清单">
-          <ToolOutlined /><span>工具 {String(props.tools.length)}</span>
-        </button>
-      </Tooltip>
-    </Popover>
+          <ToolOutlined /><span>工具 {String(props.tools.length)}</span></button></Tooltip></Popover>
   );
 }
 
@@ -139,26 +127,18 @@ function ChatContextBar(props: {
             disabled={props.botId.length === 0} aria-expanded={props.configOpen} aria-label={triggerAria}
             onClick={() => props.onToggleConfig?.()}>
             <span className="jb-context-bar__avatar" aria-hidden="true">
-              <img className="jb-avatar-gif" src={props.botAvatarUrl} alt="" />
-            </span>
+              <img className="jb-avatar-gif" src={props.botAvatarUrl} alt="" /></span>
             <span className="jb-context-bar__bot-name">{props.botName}</span>
-            <SlidersOutlined className="jb-context-bar__trigger-icon" />
-          </button>
-        </Tooltip>
+            <SlidersOutlined className="jb-context-bar__trigger-icon" /></button></Tooltip>
         {trimmedWs.length > 0 && trimmedWs !== 'default' && <span className="jb-mono-chip">{trimmedWs}</span>}
-        <ToolsCatalogPopover tools={props.tools} />
-      </div>
+        <ToolsCatalogPopover tools={props.tools} /></div>
       <div className="jb-context-bar__switch">
-        <Segmented size="small" value={activeSeg}
-          options={[
-            { label: t('common.chat'), value: 'chat', icon: <MessageOutlined /> },
-            { label: t('common.canvas'), value: 'focus', icon: <AimOutlined /> },
-          ]}
-          onChange={(val) => { if (val === 'chat' || val === 'focus') props.onChangeView({ view: val }); }} />
-      </div>
+        <Segmented size="small" value={activeSeg} options={[
+          { label: t('common.chat'), value: 'chat', icon: <MessageOutlined /> },
+          { label: t('common.canvas'), value: 'focus', icon: <AimOutlined /> },
+        ]} onChange={(val) => { if (val === 'chat' || val === 'focus') props.onChangeView({ view: val }); }} /></div>
       <div className="jb-context-bar__meta">
-        {props.topRightControls}<Tag color={stateTagColor} className="jb-tag-tight">{stateTagText}</Tag>
-      </div>
+        {props.topRightControls}<Tag color={stateTagColor} className="jb-tag-tight">{stateTagText}</Tag></div>
     </header>
   );
 }
@@ -283,9 +263,7 @@ export function ChatPane(props: ChatPaneProps): JSX.Element {
       <div className="jb-messages-shell" aria-label="虚拟滚动消息区">
         {loadingMessages && (
           <div className="jb-messages-loading-pill" role="status">
-            <Spin size="small" /><span>正在加载机器人连续对话记录…</span>
-          </div>
-        )}
+            <Spin size="small" /><span>正在加载机器人连续对话记录…</span></div>)}
         {visibleEntries.length > 0 && (
           <Virtuoso key={virtuosoKey} ref={virtuosoRef} className="jb-virtuoso-list" data={visibleEntries}
             components={VIRTUOSO_PARTS} computeItemKey={(_idx, item) => item.id}
@@ -294,40 +272,27 @@ export function ChatPane(props: ChatPaneProps): JSX.Element {
             atBottomThreshold={48} atBottomStateChange={(isAtBottom) => setShowScrollBottom(!isAtBottom)}
             increaseViewportBy={600}
             itemContent={(_idx, item) => (
-              <div className="jb-turn-vrow">
-                <div className="jb-turn-vrow__inner">
-                  <MessageBubble entry={item} botName={botName} isLogSelected={false}
-                    isLocated={highlightedSessionId.length > 0 && item.sessionId === highlightedSessionId}
-                    isJumpHighlighted={jumpHighlight.entryId === item.id && jumpHighlight.tick > 0}
-                    hasOriginTarget={replyJumpMaps.originIdByReplyId.has(item.id)}
-                    replyCount={replyJumpMaps.replyIdsByTargetId.get(item.id)?.length ?? 0}
-                    activeTypers={activeTypers} isLatestUser={item.id === latestUserEntryId}
-                    onQuote={handleQuoteMessage} onJumpToOrigin={() => handleJumpToOrigin(item.id)}
-                    onJumpToReply={() => handleJumpToReply(item.id)}
-                    onInspectLog={(args) => void jumpToWorkspaceSessionTrace({
-                      sessionId: args.sessionId, fallbackWorkspaceId: botWorkspace, botId: selectedBotId,
-                      model: item.sessionModel, viewMode: 'timeline',
-                      isRunning: item.sessionId.length > 0 && runningTurns[item.sessionId] !== undefined,
-                    })}
-                    onStopSession={(args) => void useChatStore.getState().stopSessionById(args)} />
-                </div>
-              </div>
-            )} />
-        )}
+              <div className="jb-turn-vrow"><div className="jb-turn-vrow__inner">
+                <MessageBubble entry={item} botName={botName} isLogSelected={false}
+                  isLocated={highlightedSessionId.length > 0 && item.sessionId === highlightedSessionId}
+                  isJumpHighlighted={jumpHighlight.entryId === item.id && jumpHighlight.tick > 0}
+                  hasOriginTarget={replyJumpMaps.originIdByReplyId.has(item.id)}
+                  replyCount={replyJumpMaps.replyIdsByTargetId.get(item.id)?.length ?? 0}
+                  activeTypers={activeTypers} isLatestUser={item.id === latestUserEntryId}
+                  onQuote={handleQuoteMessage} onJumpToOrigin={() => handleJumpToOrigin(item.id)}
+                  onJumpToReply={() => handleJumpToReply(item.id)}
+                  onInspectLog={(args) => void jumpToWorkspaceSessionTrace({
+                    sessionId: args.sessionId, fallbackWorkspaceId: botWorkspace, botId: selectedBotId,
+                    model: item.sessionModel, viewMode: 'timeline',
+                    isRunning: item.sessionId.length > 0 && runningTurns[item.sessionId] !== undefined,
+                  })}
+                  onStopSession={(args) => void useChatStore.getState().stopSessionById(args)} /></div></div>)} />)}
         {showScrollBottom && timelineEntries.length > 0 && (
           <button type="button" className="jb-scroll-bottom-btn"
             onClick={() => virtuosoRef.current?.scrollToIndex({ index: 'LAST', align: 'end', behavior: 'smooth' })}>
-            <ArrowDownOutlined /><span>回到底部</span>
-          </button>
-        )}
-      </div>
-
-      {errorMessage.length > 0 && (
-        <div className="jb-error-banner">
-          <Alert type="error" showIcon message="对话执行提示" description={errorMessage} />
-        </div>
-      )}
-
+            <ArrowDownOutlined /><span>回到底部</span></button>)}</div>
+      {errorMessage.length > 0 && <div className="jb-error-banner">
+        <Alert type="error" showIcon message="对话执行提示" description={errorMessage} /></div>}
       <footer className="jb-composer-wrap">
         <div className="jb-composer-wrap__inner">
           <PendingApprovalCardsBar botId={selectedBotId} runningCount={runningCount}
@@ -340,12 +305,8 @@ export function ChatPane(props: ChatPaneProps): JSX.Element {
             topControls={<ReplyQuoteBar quote={quotedMsg} onClear={() => setQuotedMsg(null)} />}
             voiceSlot={<ComposerVoiceDock iconOnly draft={draft} onChangeDraft={setDraft}
               botId={selectedBotId} disabled={selectedBotId.length === 0} />}
-            onSubmit={() => void handleSubmit()} />
-        </div>
-      </footer>
-    </div>
+            onSubmit={() => void handleSubmit()} /></div></footer></div>
   );
-
   return (
     <main className="jb-chat-stage" aria-label="主对话区域">
       <ChatContextBar botId={selectedBotId} botName={botName}
@@ -359,15 +320,11 @@ export function ChatPane(props: ChatPaneProps): JSX.Element {
       {workspaceView === 'focus' && (
         <FocusStagePane botId={selectedBotId} botName={botName} focusedCardId={focusedCardId}
           chatPanelSlot={chatMessagesAndComposerEl} onSelectFocusedCard={setFocusedCard}
-          onVoiceCommand={(spoken) => void handleSubmit(spoken)} />
-      )}
+          onVoiceCommand={(spoken) => void handleSubmit(spoken)} />)}
       {workspaceView === 'chat' && (
         <div className="jb-chat-over-canvas">
           <ChatWingCanvasLayer botId={selectedBotId} focusedCardId={focusedCardId}
-            onSelectFocusedCard={setFocusedCard} />
-          {chatMessagesAndComposerEl}
-        </div>
-      )}
+            onSelectFocusedCard={setFocusedCard} />{chatMessagesAndComposerEl}</div>)}
     </main>
   );
 }

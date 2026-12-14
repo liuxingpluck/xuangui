@@ -1,6 +1,7 @@
-/** Web C1 · 全局语音、画布和输入框共用连接与麦克风。识别结果交回各入口决定用途。 */
+/** Web C1 · 全局语控、画布和输入框共用 Socket.IO 音频流与麦克风（零 URL token 暴露）。 */
 import { App } from 'antd';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { io, type Socket } from 'socket.io-client';
 import * as httpBase from '../core/HttpBase.ts';
 import * as logger from '../core/Logger.ts';
 
@@ -9,14 +10,14 @@ interface VoiceOptions {
   onText: (result: { text: string; final: boolean }) => void;
 }
 interface Recording {
-  socket: WebSocket; stream?: MediaStream; audio?: AudioContext;
+  socket: Socket; stream?: MediaStream; audio?: AudioContext;
   processor?: ScriptProcessorNode; closing?: boolean;
 }
 
 
 // ======================================= 语音连接与当前页面 =======================================
 
-/** 开麦、接收识别结果、停麦。换机器人或退出画面时立即丢弃旧连接的迟到消息。 */
+/** 开麦、经 Socket.IO 接收识别结果、停麦。换机器人或退出画面时立即丢弃旧连接的迟到消息。 */
 export function useVoiceInput(options: VoiceOptions) {
   const { message } = App.useApp();
   const [phase, setPhase] = useState<'idle' | 'connecting' | 'listening'>('idle');
@@ -30,8 +31,8 @@ export function useVoiceInput(options: VoiceOptions) {
   useLayoutEffect(() => () => stop({ flush: false }), [options.botId]);
   useEffect(() => {
     const socket = current.current?.socket;
-    if (socket?.readyState === WebSocket.OPEN && options.hotwords) {
-      socket.send(JSON.stringify({ type: 'context', botId: options.botId, hotwords: options.hotwords }));
+    if (socket?.connected && options.hotwords) {
+      socket.emit('context', { botId: options.botId, hotwords: options.hotwords });
     }
   }, [options.botId, options.hotwords]);
 
@@ -40,7 +41,7 @@ export function useVoiceInput(options: VoiceOptions) {
     if (!navigator.mediaDevices?.getUserMedia) {
       let msg = '当前环境不支持麦克风采集';
       if (typeof window !== 'undefined' && !window.isSecureContext) {
-        msg = '非 HTTPS 局域网地址被浏览器禁用麦克风，请用 https://app.xuanguiyl.top/V100/ 或本机 127.0.0.1 访问';
+        msg = '非 HTTPS 局域网地址被浏览器禁用麦克风，请用 https://192.168.3.106:30443/ 或 https://app.xuanguiyl.top/V100/ 访问';
       }
       void message.warning(msg);
       return;
@@ -49,41 +50,50 @@ export function useVoiceInput(options: VoiceOptions) {
     setMissingRuntime(false);
     setAsrReason('');
     setPhase('connecting');
-    let socket: WebSocket;
-    try { socket = new WebSocket(buildDictateWsUrl(options.botId)); }
-    catch { setPhase('idle'); void message.warning('无法连接离线语音服务'); return; }
+
+    let socket: Socket;
+    try { socket = createVoiceSocket(options.botId); }
+    catch { setPhase('idle'); void message.warning('无法连接本地语控服务'); return; }
 
     const recording: Recording = { socket };
     current.current = recording;
-    socket.onopen = () => {
+    socket.on('connect', () => {
       const { botId, hotwords } = latest.current;
-      if (hotwords) socket.send(JSON.stringify({ type: 'context', botId, hotwords }));
-    };
-    socket.onclose = () => { if (current.current === recording) stop({ flush: false }); };
-    socket.onmessage = (event) => {
-      if (current.current !== recording || typeof event.data !== 'string') return;
-      let data: Record<string, unknown>;
-      try { data = JSON.parse(event.data) as Record<string, unknown>; } catch { return; }
-      if (!data || (recording.closing && data.type !== 'final' && data.type !== 'flushed')) return;
-      if (data.type === 'flushed') {
-        if (recording.closing && current.current === recording) stop({ flush: false });
-        return;
-      }
-      if (data.type === 'ready' && data.asrAvailable !== true) {
-        const reasonText = (typeof data.asrReason === 'string' && data.asrReason) || '本地语音引擎未就绪';
+      if (hotwords) socket.emit('context', { botId, hotwords });
+    });
+    socket.on('disconnect', () => { if (current.current === recording) stop({ flush: false }); });
+    socket.on('connect_error', (err: Error) => {
+      if (current.current !== recording) return;
+      void message.warning(err.message === 'unauthorized' ? '语控鉴权失败，请重新登录' : '语控服务连接中断');
+      stop({ flush: false });
+    });
+    socket.on('ready', (data: Record<string, unknown>) => {
+      if (current.current !== recording || recording.closing) return;
+      if (data?.asrAvailable !== true) {
+        const reasonText = (typeof data?.asrReason === 'string' && data.asrReason) || '本地语音引擎未就绪';
         setMissingRuntime(true);
         setAsrReason(reasonText);
         void message.warning(reasonText);
         stop({ flush: false });
-      } else if (data.type === 'error' && typeof data.message === 'string' && data.message.trim()) {
-        void message.warning(data.message.trim());
-      } else if (data.type === 'vad') {
-        setSpeaking(data.speaking === true);
-      } else if ((data.type === 'partial' || data.type === 'final') && typeof data.text === 'string') {
-        const text = data.text.trim();
-        if (text) latest.current.onText({ text, final: data.type === 'final' });
       }
-    };
+    });
+    socket.on('vad', (data: Record<string, unknown>) => {
+      if (current.current === recording && !recording.closing) setSpeaking(data?.speaking === true);
+    });
+    socket.on('partial', (data: Record<string, unknown>) => {
+      if (current.current !== recording || recording.closing) return;
+      const text = typeof data?.text === 'string' ? data.text.trim() : '';
+      if (text) latest.current.onText({ text, final: false });
+    });
+    socket.on('final', (data: Record<string, unknown>) => {
+      if (current.current !== recording) return;
+      const text = typeof data?.text === 'string' ? data.text.trim() : '';
+      if (text) latest.current.onText({ text, final: true });
+    });
+    socket.on('voice_error', (data: Record<string, unknown>) => {
+      if (current.current !== recording) return;
+      if (typeof data?.message === 'string' && data.message.trim()) void message.warning(data.message.trim());
+    });
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -97,8 +107,9 @@ export function useVoiceInput(options: VoiceOptions) {
       const processor = audio.createScriptProcessor(4096, 1, 1);
       recording.processor = processor;
       processor.onaudioprocess = ({ inputBuffer }) => {
-        if (socket.readyState !== WebSocket.OPEN || recording.closing) return;
-        socket.send(resampleTo16k(inputBuffer.getChannelData(0), audio.sampleRate));
+        if (!socket.connected || recording.closing) return;
+        const pcm = resampleTo16k(inputBuffer.getChannelData(0), audio.sampleRate);
+        socket.emit('audio', pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength));
       };
       audio.createMediaStreamSource(stream).connect(processor);
       processor.connect(audio.destination);
@@ -122,12 +133,12 @@ export function useVoiceInput(options: VoiceOptions) {
       setSpeaking(false);
       setPhase('idle');
     }
-    if (flush && socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ type: 'flush' }));
+    if (flush && socket.connected) {
+      socket.emit('flush', () => { if (current.current === recording) stop({ flush: false }); });
       window.setTimeout(() => { if (current.current === recording) stop({ flush: false }); }, 15_000);
     } else {
       current.current = null;
-      if (socket.readyState <= WebSocket.OPEN) socket.close();
+      socket.disconnect();
     }
   }
 
@@ -138,24 +149,27 @@ export function useVoiceInput(options: VoiceOptions) {
 }
 
 
-// ======================================= 听写地址与采样率转换 =======================================
+// ======================================= Socket.IO 连接与采样率转换 =======================================
 
 const TARGET_SAMPLE_RATE = 16_000;
 
-function buildDictateWsUrl(botId: string): string {
+function createVoiceSocket(botId: string): Socket {
   const customServer: unknown = Reflect.get(window, '__JIMUBOTS_SERVER__');
   let url: URL;
   if (typeof customServer === 'string' && customServer.trim().startsWith('http')) {
-    url = new URL('/api/voice/stream', customServer.trim());
+    url = new URL('/api/socket.io', customServer.trim());
   } else {
-    url = new URL(logger.resolveApiRequestPath('./api/voice/stream'), window.location.href);
+    url = new URL(logger.resolveApiRequestPath('./api/socket.io'), window.location.href);
   }
-  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-  url.searchParams.set('mode', 'dictate');
-  if (botId) url.searchParams.set('botId', botId);
   const token = httpBase.getSavedAuthToken();
-  if (token) url.searchParams.set('token', token);
-  return url.toString();
+  const extraHeaders: Record<string, string> = { 'x-jimubots-ui': '1' };
+  if (token) extraHeaders.authorization = `Bearer ${token}`;
+  const query: Record<string, string> = { channel: 'voice', mode: 'dictate' };
+  if (botId) query.botId = botId;
+  return io(url.origin, {
+    path: url.pathname, forceNew: true, transports: ['polling', 'websocket'], reconnection: false,
+    extraHeaders, auth: token ? { token } : {}, query,
+  });
 }
 
 function resampleTo16k(samples: Float32Array, sourceRate: number): Float32Array {

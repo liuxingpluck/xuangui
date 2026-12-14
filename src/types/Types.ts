@@ -1293,6 +1293,7 @@ export interface VoiceAsrStreamHandle {
   readonly decodeSegmentAsync: (samples: Float32Array) => Promise<string>;           /** 异步高精度解码语段 */
   readonly getText: () => string;                                                    /** 读取当前流式预览转写结果 */
   readonly isEndpoint: () => boolean;                                                /** 流式模式下是否命中停顿端点 */
+  readonly setHotwords?: (words: readonly string[]) => void;                         /** 可选注入当前画布热词提示 */
   readonly reset: () => void;                                                        /** 重置当前语句流状态 */
   readonly free: () => void;                                                         /** 释放底层流资源 */
 }

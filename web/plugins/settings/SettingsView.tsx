@@ -2,7 +2,7 @@
  * 积木 AI 全屏「系统设置」工作台（SettingsView）：
  * 1. 对标极简双栏设计：左侧 220px 竖栏承载「搜索设置」与「设置」分组下菜单项；
  * 2. 右侧居中舒展排版（max-width 780px），顶部大标题 + 零 CPU config.yaml 实时同步徽章与手动重载按钮；
- * 3. 对接 GET/PATCH ./api/settings 与零 CPU SSE 事件流 GET ./api/settings/events，组件卸载自动断连；
+ * 3. 对接 GET/PATCH ./api/settings 与共享 Socket.IO `settings` 实时主题，组件卸载自动退订；
  * 4. 导出：SettingsView；子组件：SettingsSectionContent（SettingsSections.tsx）。
  * 挂载方：web/App.tsx。
  */

@@ -1,13 +1,13 @@
 /**
  * 玄圭 AI 专属前后端实时界面感知、截图与键鼠操控桥接路由及 `xgai_ui` 内建工具（归属 `ch_web_api`）。
- * 1. 通过 `GET /api/ui/events`（SSE）与 `POST /api/ui/sync` 实时追踪所有已连接的 PC 与手机前端标签页；
- * 2. 通过 `POST /api/ui/reply` 接收前端执行回执，并将截图 PNG 落盘至 `<logsDir>/ui-screenshots/`（自动保留 40 张）；
+ * 1. 通过共享 Socket.IO 的 `ui:sync` 事件实时追踪所有已连接的 PC 与手机前端标签页；
+ * 2. 通过 `socket.timeout(...).emitWithAck('ui:cmd', ...)` 双向收发执行回执，并将截图 PNG 落盘至 `<logsDir>/ui-screenshots/`；
  * 3. 注册仅主人会话可用的 `xgai_ui` 内建工具与 `POST /api/ui/action` 调试入口，支持 clients/inspect/screenshot/click/mouse/type/key。
  */
 import * as fs from 'node:fs';
-import type { ServerResponse } from 'node:http';
 import * as path from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import type { Server as SocketIOServer, Socket } from 'socket.io';
 import type { Bus } from '../../Bus.ts';
 import * as boardUtils from '../../utils/BoardAndRoomUtils.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
@@ -25,19 +25,12 @@ const ALLOWED_UI_ACTIONS = new Set(['clients', 'inspect', 'screenshot', 'click',
 interface LiveUiClient {
   readonly clientId: string;                      /** 浏览器标签页唯一客户端标识 */
   readonly platform: 'pc' | 'mobile';             /** 客户端形态（桌面端或手机端） */
-  readonly res: ServerResponse;                   /** 底层 SSE 响应流对象 */
+  readonly socket: Socket;                        /** 底层共享 Socket.IO 连接 */
   readonly connectedAt: number;                   /** 建连毫秒时间戳 */
   lastSeenAt: number;                             /** 最近活跃毫秒时间戳 */
   title: string;                                  /** 当前页面标题 */
   urlPath: string;                                /** 当前页面路径 */
   viewport: { width: number; height: number };    /** 当前视口尺寸 */
-}
-
-interface PendingUiRequest {
-  readonly platform: 'pc' | 'mobile';                          /** 目标客户端形态 */
-  readonly timer: ReturnType<typeof setTimeout>;               /** 超时定时器 */
-  readonly resolve: (val: Record<string, unknown>) => void;    /** 完成回调 */
-  readonly reject: (err: Error) => void;                       /** 失败回调 */
 }
 
 
@@ -77,7 +70,7 @@ function summarizeClients(clients: Map<string, LiveUiClient>) {
 
 /** 按 `target`（`auto` / `pc` / `mobile` / 精确 clientId）选择目标在线前端标签页。 */
 function pickTargetClient(clients: Map<string, LiveUiClient>, target: string, preferMobile: boolean): LiveUiClient {
-  const alive = [...clients.values()].filter((c) => !c.res.writableEnded && !c.res.destroyed);
+  const alive = [...clients.values()].filter((c) => c.socket.connected);
   if (alive.length === 0) throw new Error('当前无已连接的玄圭 AI 前端页面（请保持桌面端或手机端网页打开）');
   const clean = target.trim();
   if (clean && clean !== 'auto' && clean !== 'pc' && clean !== 'mobile') {
@@ -101,18 +94,17 @@ function pickTargetClient(clients: Map<string, LiveUiClient>, target: string, pr
 
 // ======================================= 3. 路由与 xgai_ui 工具总装 =======================================
 
-/** 向 Fastify 注册实时前端桥接 SSE/回执/调试路由，并向 tools 骨架登记 `xgai_ui` 主人专用工具。 */
+/** 向 Fastify 注册实时前端桥接 Socket.IO 监听与调试路由，并向 tools 骨架登记 `xgai_ui` 主人专用工具。 */
 export function registerUiBridgeRoutes(deps: {
   readonly app: FastifyInstance;    /** Fastify 实例 */
   readonly bus: Bus;                /** 强类型总线门面 */
+  readonly io: SocketIOServer;      /** 共享 Socket.IO 实例 */
 }): void {
-  const { app, bus } = deps;
+  const { app, bus, io } = deps;
   const auth = httpCore.createAuthRouter(app, bus);
   const clients = new Map<string, LiveUiClient>();
-  const pending = new Map<string, PendingUiRequest>();
-  let seq = 0;
 
-  /** 向目标前端发送单条操控指令并等待回执（超时自动中止）。 */
+  /** 向目标前端发送单条操控指令并经 Socket.IO Ack 等待回执（超时自动中止）。 */
   const dispatchAction = async (args: Record<string, unknown>, preferMobile = false) => {
     const action = recordUtils.readStringField({ record: args, keys: ['action'] }).toLowerCase();
     if (!ALLOWED_UI_ACTIONS.has(action)) {
@@ -124,92 +116,58 @@ export function registerUiBridgeRoutes(deps: {
     }
     const target = recordUtils.readStringField({ record: args, keys: ['target'] }) || 'auto';
     const client = pickTargetClient(clients, target, preferMobile);
-    seq += 1;
-    const requestId = `ui_${String(Date.now())}_${String(seq)}`;
-    const cmdPayload = { ...args, action, requestId };
-    return new Promise<Record<string, unknown>>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pending.delete(requestId);
-        reject(new Error(`前端界面指令 ${action} 执行超时（>${String(UI_ACTION_TIMEOUT_MS / 1000)}s）`));
-      }, UI_ACTION_TIMEOUT_MS);
-      pending.set(requestId, { platform: client.platform, timer, resolve, reject });
-      try {
-        client.res.write(`event: ui_cmd\ndata: ${JSON.stringify(cmdPayload)}\n\n`);
-      } catch (err) {
-        clearTimeout(timer);
-        pending.delete(requestId);
-        clients.delete(client.clientId);
-        reject(new Error(`向前端发送指令失败：${recordUtils.getErrorMessage(err)}`));
+    let replyRaw: unknown;
+    try {
+      replyRaw = await client.socket.timeout(UI_ACTION_TIMEOUT_MS).emitWithAck('ui:cmd', { ...args, action });
+    } catch (err) {
+      const msg = recordUtils.getErrorMessage(err);
+      if (msg.toLowerCase().includes('timed out') || msg.toLowerCase().includes('timeout')) {
+        throw new Error(`前端界面指令 ${action} 执行超时（>${String(UI_ACTION_TIMEOUT_MS / 1000)}s）`, { cause: err });
       }
-    });
+      throw new Error(`向前端发送指令失败：${msg}`, { cause: err });
+    }
+    const body = recordUtils.toPlainObject(replyRaw);
+    if (body.ok !== true) {
+      throw new Error(recordUtils.readStringField({ record: body, keys: ['error'] }) || '前端执行界面指令失败');
+    }
+    const out: Record<string, unknown> = { ok: true, ...recordUtils.toPlainObject(body.result) };
+    const shotData = recordUtils.readStringField({ record: body, keys: ['screenshotDataUrl'] });
+    if (shotData.length > 0) Object.assign(out, saveUiScreenshot(bus, shotData, client.platform));
+    return out;
   };
 
-  auth.get('/api/ui/events', (req, reply) => {
-    const q = recordUtils.toPlainObject(req.query);
-    const rawId = recordUtils.readStringField({ record: q, keys: ['clientId'] });
-    const clientId = rawId || `ui_${String(Date.now())}_${String(seq += 1)}`;
-    const rawPlat = recordUtils.readStringField({ record: q, keys: ['platform'] });
-    const platform: 'pc' | 'mobile' = rawPlat === 'mobile' ? 'mobile' : 'pc';
-    const res = reply.raw;
-    reply.hijack();
-    if (res.writableEnded || res.destroyed || req.raw.destroyed) return;
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive', 'X-Accel-Buffering': 'no',
+  io.on('connection', (socket) => {
+    let boundClientId = '';
+    socket.on('ui:sync', (rawBody: unknown) => {
+      const body = recordUtils.toPlainObject(rawBody);
+      const clientId = recordUtils.readStringField({ record: body, keys: ['clientId'] })
+        || boundClientId || `ui_${socket.id}`;
+      const rawPlat = recordUtils.readStringField({ record: body, keys: ['platform'] });
+      const platform: 'pc' | 'mobile' = rawPlat === 'mobile' ? 'mobile' : 'pc';
+      const now = Date.now();
+      if (boundClientId && boundClientId !== clientId && clients.get(boundClientId)?.socket === socket) {
+        clients.delete(boundClientId);
+      }
+      boundClientId = clientId;
+      let entry = clients.get(clientId);
+      if (entry?.socket !== socket) {
+        entry = {
+          clientId, platform, socket, connectedAt: now, lastSeenAt: now,
+          title: '', urlPath: '', viewport: { width: 0, height: 0 },
+        };
+        clients.set(clientId, entry);
+      }
+      entry.lastSeenAt = now;
+      entry.title = recordUtils.readStringField({ record: body, keys: ['title'] }) || entry.title;
+      entry.urlPath = recordUtils.readStringField({ record: body, keys: ['urlPath'] }) || entry.urlPath;
+      const vp = recordUtils.toPlainObject(body.viewport);
+      if (typeof vp.width === 'number' && typeof vp.height === 'number') {
+        entry.viewport = { width: Math.round(vp.width), height: Math.round(vp.height) };
+      }
     });
-    const now = Date.now();
-    const prev = clients.get(clientId);
-    if (prev !== undefined) { try { prev.res.end(); } catch { prev.res.destroy(); } }
-    clients.set(clientId, {
-      clientId, platform, res, connectedAt: now, lastSeenAt: now,
-      title: '', urlPath: '', viewport: { width: 0, height: 0 },
+    socket.on('disconnect', () => {
+      if (boundClientId && clients.get(boundClientId)?.socket === socket) clients.delete(boundClientId);
     });
-    const drop = (): void => { if (clients.get(clientId)?.res === res) clients.delete(clientId); };
-    res.once('close', drop);
-    res.once('error', drop);
-    res.write(`event: ui_ready\ndata: ${JSON.stringify({ ok: true, clientId, platform })}\n\n`);
-  });
-
-  auth.post('/api/ui/sync', async (req, reply) => {
-    const body = await httpCore.requireJsonBody(req, reply);
-    if (body === undefined) return;
-    const clientId = recordUtils.readStringField({ record: body, keys: ['clientId'] });
-    const entry = clients.get(clientId);
-    if (entry === undefined) { await reply.send({ ok: true, registered: false }); return; }
-    entry.lastSeenAt = Date.now();
-    entry.title = recordUtils.readStringField({ record: body, keys: ['title'] }) || entry.title;
-    entry.urlPath = recordUtils.readStringField({ record: body, keys: ['urlPath'] }) || entry.urlPath;
-    const vp = recordUtils.toPlainObject(body.viewport);
-    if (typeof vp.width === 'number' && typeof vp.height === 'number') {
-      entry.viewport = { width: Math.round(vp.width), height: Math.round(vp.height) };
-    }
-    await reply.send({ ok: true, registered: true });
-  });
-
-  auth.post('/api/ui/reply', async (req, reply) => {
-    const body = await httpCore.requireJsonBody(req, reply);
-    if (body === undefined) return;
-    const requestId = recordUtils.readStringField({ record: body, keys: ['requestId'] });
-    const waiter = pending.get(requestId);
-    if (waiter === undefined) { await reply.send({ ok: true, matched: false }); return; }
-    pending.delete(requestId);
-    clearTimeout(waiter.timer);
-    if (body.ok !== true) {
-      const msg = recordUtils.readStringField({ record: body, keys: ['error'] }) || '前端执行界面指令失败';
-      waiter.reject(new Error(msg));
-      await reply.send({ ok: true, matched: true });
-      return;
-    }
-    const resultObj = recordUtils.toPlainObject(body.result);
-    const shotData = recordUtils.readStringField({ record: body, keys: ['screenshotDataUrl'] });
-    try {
-      const out: Record<string, unknown> = { ok: true, ...resultObj };
-      if (shotData.length > 0) Object.assign(out, saveUiScreenshot(bus, shotData, waiter.platform));
-      waiter.resolve(out);
-    } catch (err) {
-      waiter.reject(new Error(recordUtils.getErrorMessage(err)));
-    }
-    await reply.send({ ok: true, matched: true });
   });
 
   auth.post('/api/ui/action', async (req, reply) => {
@@ -223,15 +181,7 @@ export function registerUiBridgeRoutes(deps: {
     }
   });
 
-  app.addHook('preClose', async () => {
-    for (const waiter of pending.values()) {
-      clearTimeout(waiter.timer);
-      waiter.reject(new Error('服务停机，前端界面指令已中止'));
-    }
-    pending.clear();
-    for (const c of clients.values()) { try { c.res.end(); } catch { c.res.destroy(); } }
-    clients.clear();
-  });
+  app.addHook('preClose', async () => { clients.clear(); });
 
   const { objSchema, pStr, pNum, pBool, pArr } = recordUtils;
   bus.CallFn({

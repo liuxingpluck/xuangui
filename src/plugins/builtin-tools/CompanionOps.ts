@@ -945,7 +945,7 @@ export function parseUiControlPayload(
   return out;
 }
 
-/** 构造前后台通用前端界面自控工具 `ui_control`（仅主人会话可用，零轮询 SSE 实时驱动前端全界面变化）。 */
+/** 构造前后台通用前端界面自控工具 `ui_control`（仅主人会话可用，经 Socket.IO 实时驱动前端全界面变化）。 */
 export function buildUiControlToolSpec(deps: { readonly bus: Bus }): ToolSpec {
   const { bus } = deps;
   return makeTool({

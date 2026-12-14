@@ -862,15 +862,15 @@ function CanvasVoiceCapsule(props: {
   });
   return (
     <div className="jb-voice-capsule" data-active={listening} data-speaking={speaking}
-      role="region" aria-label="画布本地口喷指挥">
+      role="region" aria-label="画布全局语控台">
       {!listening && (
         <button type="button" className="jb-voice-capsule__btn" disabled={props.botId.length === 0 || connecting}
           onClick={() => { setCaption(''); void start(); }}>
-          <I.AudioOutlined /><span>{connecting ? '连接中…' : '口喷指挥'}</span></button>)}
+          <I.AudioOutlined /><span>{connecting ? '连接中…' : '语控台'}</span></button>)}
       {listening && (
         <>
           <span className="jb-voice-capsule__dot" data-speaking={speaking} aria-hidden="true" />
-          <span className="jb-voice-capsule__text" title={caption}>{caption || '本地倾听中…'}</span>
+          <span className="jb-voice-capsule__text" title={caption}>{caption || '语控倾听中…'}</span>
           <button type="button" className="jb-voice-capsule__stop" onClick={stop}>
             <I.BorderOutlined /><span>结束</span></button></>)}
       {missingRuntime && !listening && (

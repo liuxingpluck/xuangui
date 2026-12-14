@@ -1,6 +1,6 @@
 {
   "name": "xgai",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "玄圭 AI · XGAI 多渠道会话与工具服务",
   "type": "module",
   "private": true,
@@ -28,7 +28,6 @@
   },
   "dependencies": {
     "@ant-design/icons": "6.3.4",
-    "@fastify/websocket": "11.3.7",
     "@larksuiteoapi/node-sdk": "1.76.0",
     "@tiptap/core": "3.32.3",
     "@tiptap/extensions": "3.32.3",
@@ -46,6 +45,8 @@
     "react-virtuoso": "4.18.20",
     "remark-gfm": "4.0.1",
     "sass": "^1.108.2",
+    "socket.io": "^4.8.4",
+    "socket.io-client": "^4.8.4",
     "yaml": "2.9.1",
     "zustand": "^5.1.0"
   },

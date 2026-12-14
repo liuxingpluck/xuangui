@@ -1,7 +1,7 @@
 /**
  * 积木 AI HTTP 渠道系统、配置热同步、目录、工具执行、审批与本机开发路由（归属 `ch_web_api` 插件目录）：
  * 1. 系统与偏好：`/api/health`、`/api/programs`、`/api/auth/*`、`/api/client-logs`、`/api/logs/payload/*`；
- * 2. 机器人与配置热同步：`GET/POST/PATCH /api/bots*`、`GET/PATCH /api/settings*`、`GET /api/settings/events` SSE；
+ * 2. 机器人与配置热同步：`GET/POST/PATCH /api/bots*`、`GET/PATCH /api/settings*` 与 `settings` Socket.IO 主题；
  * 3. 模型/工具目录与执行：`/api/models`、`/api/tools`、`POST /api/tools/execute`；
  * 4. 审核与本机开发：`/api/approvals*`、`/api/shell/attention`、`/api/dev/*`、`/api/prompts/file`；
  * 5. 核心导出：`registerApiAndSystemRoutes`（返回 `notifyConfigReloaded` 句柄）。
@@ -13,6 +13,7 @@ import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import * as url from 'node:url';
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { Server as SocketIOServer } from 'socket.io';
 import * as yaml from 'yaml';
 import type { Bus } from '../../Bus.ts';
 import { executeHttpTool } from '../../flow/D1_Http.ts';
@@ -236,10 +237,12 @@ function parseNewBotWebhooks(rawHooks: unknown): BotWebhookConfig[] {
 
 /** 注册系统、配置热同步、目录与工具执行、审批与本机开发全部 HTTP 路由。 */
 export function registerApiAndSystemRoutes(deps: {
-  readonly app: FastifyInstance;     /** Fastify 实例 */
-  readonly bus: Bus;                 /** 强类型总线门面 */
-  readonly getPort: () => number;    /** 获取监听端口 */
-  readonly appVersion: string;       /** 当前包版本号 */
+  readonly app: FastifyInstance;                                                           /** Fastify 实例 */
+  readonly bus: Bus;                                                                       /** 强类型总线门面 */
+  readonly io: SocketIOServer;                                                             /** 共享 Socket.IO 实例 */
+  readonly registerTopic: (topic: string, init: () => Record<string, unknown>) => void;    /** 登记主题首帧推送 */
+  readonly getPort: () => number;                                                          /** 获取监听端口 */
+  readonly appVersion: string;                                                             /** 当前包版本号 */
 }): { readonly notifyConfigReloaded: () => void } {
   const { app, bus } = deps;
   const auth = httpCore.createAuthRouter(app, bus);
@@ -488,13 +491,14 @@ export function registerApiAndSystemRoutes(deps: {
     } catch (err) { await httpCore.fail(reply, 500, recordUtils.getErrorMessage(err)); }
   });
 
-  // 3. 注册系统配置读写、热重载与零 CPU SSE 推送路由（/api/settings*）
-  const broadcast = httpCore.注册事件流({
-    app, bus, path: '/api/settings/events',
-    initial: () => ({ ready: { revision: readRev('建立连接时下发当前配置版本') } }),
-  });
+  // 3. 注册系统配置读写、热重载与 Socket.IO 实时推送主题（/api/settings*）
+  deps.registerTopic('settings', () => ({
+    'settings:ready': { revision: readRev('建立连接时下发当前配置版本') },
+  }));
   const notifyConfigReloaded = (): void => {
-    broadcast({ event: 'config_changed', payload: { revision: readRev('配置重载后向设置页推送最新版本'), updatedAt: Date.now() } });
+    deps.io.to('settings').emit('settings:config_changed', {
+      revision: readRev('配置重载后向设置页推送最新版本'), updatedAt: Date.now(),
+    });
   };
 
   auth.get('/api/settings', () => {

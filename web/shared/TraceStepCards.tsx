@@ -68,8 +68,7 @@ function renderStateBadge(stateName: string): react.JSX.Element {
   const mapped = STATE_STYLE_MAP[clean];
   return (
     <span className={`jb-trace-state-badge jb-trace-state-badge--${mapped?.tone ?? 'neutral'}`}>
-      {mapped?.label ?? clean}
-    </span>
+      {mapped?.label ?? clean}</span>
   );
 }
 
@@ -85,21 +84,16 @@ export function TraceTemplateBlock(props: { readonly template: types.TraceStepTe
     return (
       <div className="jb-trace-tpl jb-trace-tpl--entry">
         <div className="jb-trace-tpl__title">
-          <antdIcons.ThunderboltOutlined className="jb-icon-cyan" /><span>入口受理详情</span>
-        </div>
+          <antdIcons.ThunderboltOutlined className="jb-icon-cyan" /><span>入口受理详情</span></div>
         {tpl.message.trim() && (
           <div className="jb-trace-tpl__msg-box">
             <span className="jb-trace-tpl__msg-label">消息正文</span>
-            <div className="jb-trace-tpl__msg-text">{tpl.message}</div>
-          </div>
-        )}
+            <div className="jb-trace-tpl__msg-text">{tpl.message}</div></div>)}
         <div className="jb-trace-tpl__pills">
           {tpl.api && <span className="jb-trace-pill jb-trace-pill--api">API: {tpl.api}</span>}
           {tpl.botId && <span className="jb-trace-pill">Bot: {tpl.botId}</span>}
           {tpl.model && <span className="jb-trace-pill jb-trace-pill--cyan">模型: {tpl.model}</span>}
-          {tpl.workspaceId && <span className="jb-trace-pill">工作区: {tpl.workspaceId}</span>}
-        </div>
-      </div>
+          {tpl.workspaceId && <span className="jb-trace-pill">工作区: {tpl.workspaceId}</span>}</div></div>
     );
   }
   if (kind === 'state_change') {
@@ -110,9 +104,7 @@ export function TraceTemplateBlock(props: { readonly template: types.TraceStepTe
           <span className="jb-trace-tpl__state-label">状态迁移</span>
           {renderStateBadge(tpl.fromState)}<span className="jb-trace-tpl__arrow">→</span>{renderStateBadge(tpl.toState)}
           <span className="jb-trace-pill">第 {String(tpl.steps)} 步</span>
-          {tpl.model && <span className="jb-trace-pill jb-trace-pill--cyan">{tpl.model}</span>}
-        </div>
-      </div>
+          {tpl.model && <span className="jb-trace-pill jb-trace-pill--cyan">{tpl.model}</span>}</div></div>
     );
   }
   if (kind === 'tools_list') {
@@ -120,14 +112,11 @@ export function TraceTemplateBlock(props: { readonly template: types.TraceStepTe
     return (
       <div className="jb-trace-tpl jb-trace-tpl--tools">
         <div className="jb-trace-tpl__title">
-          <antdIcons.AppstoreOutlined className="jb-icon-cyan" /><span>可用工具清单（{String(tpl.count)} 个）</span>
-        </div>
+          <antdIcons.AppstoreOutlined className="jb-icon-cyan" /><span>可用工具清单（{String(tpl.count)} 个）</span></div>
         <div className="jb-trace-tpl__tool-tags">
           {tpl.tools.map((name, idx) => (
             <code key={`${name}-${String(idx)}`} className="jb-trace-tool-tag">{name}</code>
-          ))}
-        </div>
-      </div>
+          ))}</div></div>
     );
   }
   if (kind === 'tool_exec') {
@@ -139,21 +128,15 @@ export function TraceTemplateBlock(props: { readonly template: types.TraceStepTe
         <div className="jb-trace-tpl__title">
           <antdIcons.ToolOutlined className="jb-icon-cyan" /><span>执行工具：</span>
           <code className="jb-trace-tool-tag jb-trace-tool-tag--active">{tpl.toolName}</code>
-          {tpl.isError && <span className="jb-trace-state-badge jb-trace-state-badge--err">执行异常</span>}
-        </div>
+          {tpl.isError && <span className="jb-trace-state-badge jb-trace-state-badge--err">执行异常</span>}</div>
         {tpl.argsPreview.trim() && (
           <div className="jb-trace-tpl__io-row">
             <span className="jb-trace-tpl__io-key">入参摘要</span>
-            <pre className="jb-trace-tpl__io-pre">{tpl.argsPreview}</pre>
-          </div>
-        )}
+            <pre className="jb-trace-tpl__io-pre">{tpl.argsPreview}</pre></div>)}
         {tpl.resultPreview.trim() && (
           <div className="jb-trace-tpl__io-row">
             <span className="jb-trace-tpl__io-key">返回摘要</span>
-            <pre className="jb-trace-tpl__io-pre">{tpl.resultPreview}</pre>
-          </div>
-        )}
-      </div>
+            <pre className="jb-trace-tpl__io-pre">{tpl.resultPreview}</pre></div>)}</div>
     );
   }
   if (kind === 'prompt_inject') {
@@ -164,18 +147,14 @@ export function TraceTemplateBlock(props: { readonly template: types.TraceStepTe
         <div className="jb-trace-tpl__title">
           <antdIcons.FileTextOutlined className="jb-icon-cyan" /><span>提示词目录：</span>
           <code className="jb-trace-tpl__dir-code">{tpl.promptDir.trim() || 'prompts/'}</code>
-          <span className="jb-trace-tpl__stat">{String(tpl.segments.length)} 段 · {String(totalChars)} 字符</span>
-        </div>
+          <span className="jb-trace-tpl__stat">{String(tpl.segments.length)} 段 · {String(totalChars)} 字符</span></div>
         <div className="jb-trace-tpl__prompt-list">
           {tpl.segments.map((seg, idx) => (
             <div key={`${seg.path}-${String(idx)}`} className="jb-trace-tpl__prompt-row">
               <span className="jb-trace-tpl__prompt-name">{String(seg.order)}. {seg.name}</span>
               <code className="jb-trace-tpl__prompt-path">{seg.path}</code>
-              <span className="jb-trace-tpl__prompt-chars">{String(seg.chars)} 字</span>
-            </div>
-          ))}
-        </div>
-      </div>
+              <span className="jb-trace-tpl__prompt-chars">{String(seg.chars)} 字</span></div>
+          ))}</div></div>
     );
   }
   if (kind === 'message') {
@@ -184,9 +163,7 @@ export function TraceTemplateBlock(props: { readonly template: types.TraceStepTe
       <div className="jb-trace-tpl jb-trace-tpl--msg">
         <div className="jb-trace-tpl__msg-inline">
           <span className="jb-trace-pill">{ROLE_LABEL_MAP[msgTpl.role] ?? msgTpl.role}</span>
-          <span className="jb-trace-tpl__msg-preview">{msgTpl.preview}</span>
-        </div>
-      </div>
+          <span className="jb-trace-tpl__msg-preview">{msgTpl.preview}</span></div></div>
     );
   }
   if (kind === 'model_call') {
@@ -195,9 +172,7 @@ export function TraceTemplateBlock(props: { readonly template: types.TraceStepTe
       <div className="jb-trace-tpl jb-trace-tpl--model">
         <div className="jb-trace-tpl__pills">
           <span className="jb-trace-pill jb-trace-pill--cyan">模型: {callTpl.model}</span>
-          <span className="jb-trace-pill">携带消息: {String(callTpl.messageCount)} 条</span>
-        </div>
-      </div>
+          <span className="jb-trace-pill">携带消息: {String(callTpl.messageCount)} 条</span></div></div>
     );
   }
   return null;
@@ -262,21 +237,16 @@ function TraceTreeItem(props: TraceTreeItemProps): react.JSX.Element {
               aria-label={isBranchExpanded ? '折叠子调用分支' : '展开子调用分支'}
               onClick={(evt) => { evt.stopPropagation(); props.onToggleBranch(node.id); }}>
               {isBranchExpanded ? <antdIcons.DownOutlined /> : <antdIcons.RightOutlined />}
-              <span className="jb-trace-tree__branch-cnt">{String(node.children.length)}</span>
-            </button>
-          )}
+              <span className="jb-trace-tree__branch-cnt">{String(node.children.length)}</span></button>)}
           <antd.Tag color={resolveTagColor({ tag: node.tag, isError: node.isError })} className="jb-trace-tag">
-            {node.tag}
-          </antd.Tag>
+            {node.tag}</antd.Tag>
           {isEntryStep && <span className="jb-trace-step0-badge">步骤 0 · 入口</span>}
-          {showFromPrefix && (
-            <><span className="jb-trace-from-chip">{node.from}</span><span className="jb-trace-entry-arrow">→</span></>
-          )}
+          {showFromPrefix && <>
+            <span className="jb-trace-from-chip">{node.from}</span><span className="jb-trace-entry-arrow">→</span></>}
           <span className="jb-trace-card__target">{node.target}</span>
           {node.handledEvent && <span className="jb-trace-event-pill">响应 {node.handledEvent}</span>}
           {node.durationText && <span className="jb-trace-card__dur">{node.durationText}</span>}
-          {node.time && <span className="jb-trace-card__time">{node.time}</span>}
-        </div>
+          {node.time && <span className="jb-trace-card__time">{node.time}</span>}</div>
         {node.reason && <div className="jb-trace-card__reason">{node.reason}</div>}
         {node.template && <TraceTemplateBlock template={node.template} />}
         {hasLegacyEntryBox && (
@@ -284,9 +254,7 @@ function TraceTreeItem(props: TraceTreeItemProps): react.JSX.Element {
             {entryEndpoint && (
               <div className="jb-trace-entry-row">
                 <span className="jb-trace-entry-key">入口 API：</span>
-                <code className="jb-trace-entry-api">{entryEndpoint}</code>
-              </div>
-            )}
+                <code className="jb-trace-entry-api">{entryEndpoint}</code></div>)}
             {node.callChain && node.callChain.length > 0 && (
               <div className="jb-trace-entry-row">
                 <span className="jb-trace-entry-key">经过的函数链：</span>
@@ -294,73 +262,43 @@ function TraceTreeItem(props: TraceTreeItemProps): react.JSX.Element {
                   {node.callChain.map((fnName, idx) => (
                     <react.Fragment key={`${fnName}-${String(idx)}`}>
                       {idx > 0 && <span className="jb-trace-entry-arrow">→</span>}
-                      <code className="jb-trace-entry-hop">{fnName}</code>
-                    </react.Fragment>
-                  ))}
-                </span>
-              </div>
-            )}
-          </div>
-        )}
+                      <code className="jb-trace-entry-hop">{fnName}</code></react.Fragment>
+                  ))}</span></div>)}</div>)}
         {!hasTemplate && node.summary && <div className="jb-trace-card__summary">{node.summary}</div>}
         {isDetailExpanded && hasTemplate && node.summary && (
-          <div className="jb-trace-card__detail"><div>摘要：{node.summary}</div></div>
-        )}
+          <div className="jb-trace-card__detail"><div>摘要：{node.summary}</div></div>)}
         {hasFootActions && (
           <div className="jb-trace-card__foot">
             {showLoc && props.onOpenLocation && (
-              <TraceLocationBtn location={node.source} onOpenLocation={props.onOpenLocation} />
-            )}
+              <TraceLocationBtn location={node.source} onOpenLocation={props.onOpenLocation} />)}
             {showLoc && !props.onOpenLocation && (
-              <span className="jb-trace-loc-chip"><antdIcons.CodeOutlined /><span>{node.source}</span></span>
-            )}
+              <span className="jb-trace-loc-chip"><antdIcons.CodeOutlined /><span>{node.source}</span></span>)}
             {node.payloadRef && (
               <button type="button" className="jb-trace-json-chip-btn"
                 onClick={(evt) => {
-                  evt.stopPropagation();
-                  if (node.payloadRef) props.onInspectPayload(node.payloadRef);
+                  evt.stopPropagation(); if (node.payloadRef) props.onInspectPayload(node.payloadRef);
                 }}>
-                <antdIcons.FileTextOutlined /><span>完整 JSON（{node.payloadRef.file}）</span>
-              </button>
-            )}
+                <antdIcons.FileTextOutlined /><span>完整 JSON（{node.payloadRef.file}）</span></button>)}
             {props.onInspectStepJson && (
               <button type="button" className="jb-trace-json-chip-btn"
                 onClick={(evt) => { evt.stopPropagation(); props.onInspectStepJson?.(node); }}>
-                <antdIcons.EyeOutlined /><span>步骤 JSON</span>
-              </button>
-            )}
+                <antdIcons.EyeOutlined /><span>步骤 JSON</span></button>)}
             {hasTemplate && node.summary && (
               <button type="button" className="jb-trace-detail-toggle"
                 onClick={(evt) => { evt.stopPropagation(); props.onToggleDetail(node.id); }}>
-                {isDetailExpanded ? '收起摘要' : '原文摘要'}
-              </button>
-            )}
-          </div>
-        )}
-      </div>
+                {isDetailExpanded ? '收起摘要' : '原文摘要'}</button>)}</div>)}</div>
       {hasChildren && !isBranchExpanded && (
         <div className="jb-trace-tree__children jb-trace-tree__children--collapsed">
           <div className="jb-trace-tree__item" data-last="true">
             <button type="button" className="jb-trace-tree__collapsed-hint"
               onClick={() => props.onToggleBranch(node.id)}>
               <antdIcons.PlusSquareOutlined />
-              <span>已折叠 {String(descendantCount)} 个子调用步骤（点击展开）</span>
-            </button>
-          </div>
-        </div>
-      )}
+              <span>已折叠 {String(descendantCount)} 个子调用步骤（点击展开）</span></button></div></div>)}
       {hasChildren && isBranchExpanded && (
         <div className="jb-trace-tree__children">
           {node.children.map((child, idx) => (
-            <TraceTreeItem key={child.id} node={child} isLast={idx === node.children.length - 1}
-              branchExpandedIds={props.branchExpandedIds} detailExpandedIds={props.detailExpandedIds}
-              onToggleBranch={props.onToggleBranch} onToggleDetail={props.onToggleDetail}
-              onInspectPayload={props.onInspectPayload} onInspectStepJson={props.onInspectStepJson}
-              onOpenLocation={props.onOpenLocation} sourceAvailable={props.sourceAvailable} />
-          ))}
-        </div>
-      )}
-    </div>
+            <TraceTreeItem key={child.id} {...props} node={child} isLast={idx === node.children.length - 1} />
+          ))}</div>)}</div>
   );
 }
 
@@ -395,30 +333,21 @@ function MatrixEntryCard(props: {
     <div className={itemClass}>
       <div className="jb-trace-matrix__entry-head">
         <antd.Tag color={resolveTagColor({ tag: entry.tag, isError: entry.isError })} className="jb-trace-tag">
-          {entry.tag}
-        </antd.Tag>
-        {entry.durationMs && <span className="jb-trace-matrix__dur">{entry.durationMs}</span>}
-      </div>
+          {entry.tag}</antd.Tag>
+        {entry.durationMs && <span className="jb-trace-matrix__dur">{entry.durationMs}</span>}</div>
       <div className="jb-trace-matrix__action" title={entry.reason}>{entry.action}</div>
       {entry.handledEvent && (
         <div className="jb-trace-matrix__event-badge" title={`响应事件：${entry.handledEvent}`}>
-          响应 {entry.handledEvent}
-        </div>
-      )}
-      {entry.callChain && entry.callChain.length > 0 && (
-        <div className="jb-trace-matrix__chain" title={entry.callChain.join(' → ')}>{entry.callChain.join(' → ')}</div>
-      )}
+          响应 {entry.handledEvent}</div>)}
+      {entry.callChain && entry.callChain.length > 0 && <div className="jb-trace-matrix__chain"
+        title={entry.callChain.join(' → ')}>{entry.callChain.join(' → ')}</div>}
       {entry.reason && <div className="jb-trace-matrix__reason" title={entry.reason}>{entry.reason}</div>}
       {entry.preview && <div className="jb-trace-matrix__preview" title={entry.preview}>{entry.preview}</div>}
       {(showLoc || entry.payloadRef) && (
         <div className="jb-trace-matrix__entry-foot">
           {showLoc && <TraceLocationBtn location={entry.location} onOpenLocation={props.onOpenLocation} />}
-          {entry.payloadRef && (
-            <button type="button" className="jb-trace-matrix__json-btn"
-              onClick={() => { if (entry.payloadRef) props.onInspectPayload(entry.payloadRef); }}>JSON</button>
-          )}
-        </div>
-      )}
+          {entry.payloadRef && <button type="button" className="jb-trace-matrix__json-btn"
+            onClick={() => { if (entry.payloadRef) props.onInspectPayload(entry.payloadRef); }}>JSON</button>}</div>)}
     </div>
   );
 }
@@ -438,8 +367,7 @@ export function TraceMatrixView(props: {
     <div className="jb-trace-matrix-wrap">
       <div className="jb-trace-matrix__summary">
         <span>共 {String(matrix.plugins.length)} 个参与插件 · {String(matrix.columns.length)} 个逻辑步骤</span>
-        <span className="jb-trace-tip">首列固定，横向滚动浏览全链路；点击源码位置或 JSON 可直达现场</span>
-      </div>
+        <span className="jb-trace-tip">首列固定，横向滚动浏览全链路；点击源码位置或 JSON 可直达现场</span></div>
       <div className="jb-trace-matrix-scroll" role="region" aria-label="插件与步骤执行链路矩阵表">
         <table className="jb-trace-matrix">
           <thead>
@@ -449,19 +377,16 @@ export function TraceMatrixView(props: {
                 <th key={col.key} scope="col" className="jb-trace-matrix__col-head">
                   <div className="jb-trace-matrix__col-top">
                     <span className="jb-trace-matrix__step-badge">步骤 {String(col.stepNo)}</span>
-                    {col.totalDurationLabel && <span className="jb-trace-card__dur">{col.totalDurationLabel}</span>}
-                  </div>
+                    {col.totalDurationLabel && <span className="jb-trace-card__dur">
+                      {col.totalDurationLabel}</span>}</div>
                   <div className="jb-trace-matrix__col-title">{col.title}</div>
-                  {col.startTime && <div className="jb-trace-matrix__col-time">{col.startTime}</div>}
-                </th>
-              ))}
-            </tr>
-          </thead>
+                  {col.startTime && <div className="jb-trace-matrix__col-time">{col.startTime}</div>}</th>
+              ))}</tr></thead>
           <tbody>
             {matrix.plugins.map((plugin) => {
-              const pluginMod = PLUGIN_ACCENT_CLASS[plugin];
+              const mod = PLUGIN_ACCENT_CLASS[plugin];
               let chipCls = 'jb-trace-matrix__plugin-chip';
-              if (pluginMod) chipCls += ` ${pluginMod}`;
+              if (mod) chipCls += ` ${mod}`;
               const rowMap = matrix.cells[plugin];
               return (
                 <tr key={plugin}>
@@ -476,18 +401,10 @@ export function TraceMatrixView(props: {
                             {entries.map((entry) => (
                               <MatrixEntryCard key={entry.id} entry={entry} sourceAvailable={sourceAvailable}
                                 onInspectPayload={props.onInspectPayload} onOpenLocation={props.onOpenLocation} />
-                            ))}
-                          </div>
-                        )}
-                      </td>
+                            ))}</div>)}</td>
                     );
-                  })}
-                </tr>
+                  })}</tr>
               );
-            })}
-          </tbody>
-        </table>
-      </div>
-    </div>
+            })}</tbody></table></div></div>
   );
 }

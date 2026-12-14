@@ -154,8 +154,8 @@ function GlobalRailVoiceControl(): react.JSX.Element {
   });
 
   const botLabel = targetBot?.name ?? '萧何';
-  let tip = `开启全局离线语音模式（默认指向：${botLabel}，可在「设置 → 常规」修改）`;
-  if (listening) tip = `全局语音收音中（指向：${botLabel}），点击结束`;
+  let tip = `开启全局语控工作模式（默认指向：${botLabel}，可在「设置 → 常规」修改）`;
+  if (listening) tip = `全局语控收音中（指向：${botLabel}），点击结束`;
   const handleToggle = (): void => {
     if (listening || connecting) stop();
     else { setCaption(''); void start(); }
@@ -169,15 +169,15 @@ function GlobalRailVoiceControl(): react.JSX.Element {
           <span className="jb-icon-rail__icon" aria-hidden="true">
             {listening ? <antdIcons.AudioMutedOutlined /> : <antdIcons.AudioOutlined />}
           </span>
-          <span className="jb-icon-rail__label">{listening ? '收音中' : '口喷'}</span>
+          <span className="jb-icon-rail__label">{listening ? '语控中' : '语控'}</span>
         </button>
       </antd.Tooltip>
       {(listening || connecting) && (
-        <div className="jb-global-voice-hud" role="status" aria-label="全局离线语音实时状态">
+        <div className="jb-global-voice-hud" role="status" aria-label="全局语控实时状态">
           <img className="jb-global-voice-hud__avatar" src={focusHelpers.resolveBotAvatarUrl(targetBot)} alt="" />
           <span className="jb-global-voice-hud__dot" aria-hidden="true" />
           <span className="jb-global-voice-hud__target">→ {botLabel}</span>
-          <span className="jb-global-voice-hud__caption" title={caption}>{caption || '离线倾听中…'}</span>
+          <span className="jb-global-voice-hud__caption" title={caption}>{caption || '语控倾听中…'}</span>
           <button type="button" className="jb-global-voice-hud__btn" onClick={() => {
             if (targetBot) flow.switchActiveBot({ botId: targetBot.id });
             uiStoreMod.useUiStore.getState().setActiveNav({ nav: 'bots' });

@@ -4,6 +4,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as t from 'bun:test';
+import { io as ioClient } from 'socket.io-client';
 import * as h from './ProbeHarness.ts';
 
 t.test('审查重试不写用户队列、不执行被驳回的工具，并受主循环步数限制', async () => {
@@ -152,16 +153,34 @@ t.test('A1 等扩展就绪才监听本机临时端口，启动方法不向其他
     t.expect(modules.find((item) => item.name === 'ch_web_api')?.exports.some((item) => item.name === 'startListening')).toBe(false);
     t.expect(modules.some((item) => item.name === 'ch_feishu')).toBe(false);
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3000);
+    const legacyRes = await fetch(`${base}/api/${'chat'}/events`);
+    t.expect(legacyRes.status).toBe(404);
+    await legacyRes.text();
+
+    const sock = ioClient(base, { path: '/api/socket.io', reconnection: false, transports: ['polling', 'websocket'] });
     try {
-      const streams = await Promise.all(['chat', 'focus', 'settings'].map((name) => fetch(`${base}/api/${name}/events`, { signal: controller.signal })));
-      t.expect(streams.every((stream) => stream.ok)).toBe(true);
+      await new Promise<void>((resolve, reject) => {
+        const tm = setTimeout(() => reject(new Error('socket_connect_timeout')), 3000);
+        sock.once('connect', () => { clearTimeout(tm); resolve(); });
+        sock.once('connect_error', (err) => { clearTimeout(tm); reject(err); });
+      });
+      const got = new Set<string>();
+      const allReady = new Promise<void>((resolve, reject) => {
+        const tm = setTimeout(() => reject(new Error(`missing_events:${[...got].join(',')}`)), 3000);
+        const mark = (ev: string) => () => {
+          got.add(ev);
+          if (got.size === 3) { clearTimeout(tm); resolve(); }
+        };
+        sock.once('settings:ready', mark('settings:ready'));
+        sock.once('chat:typing_snapshot', mark('chat:typing_snapshot'));
+        sock.once('focus:ready', mark('focus:ready'));
+      });
+      for (const topic of ['settings', 'chat', 'focus']) sock.emit('sub', topic);
+      await allReady;
+      t.expect([...got].sort()).toEqual(['chat:typing_snapshot', 'focus:ready', 'settings:ready']);
       await app.close();
-      t.expect(controller.signal.aborted).toBe(false);
     } finally {
-      clearTimeout(timeout);
-      controller.abort();
+      sock.disconnect();
     }
   });
 });

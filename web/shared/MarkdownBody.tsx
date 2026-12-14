@@ -38,12 +38,9 @@ const FILE_EXT_ICON_KIND = new Map<string, 'pdf' | 'image' | 'zip' | 'excel' | '
 ]);
 
 const FILE_ICON_MAP = {
-  pdf: () => <antdIcons.FilePdfOutlined />,
-  image: () => <antdIcons.FileImageOutlined />,
-  zip: () => <antdIcons.FileZipOutlined />,
-  excel: () => <antdIcons.FileExcelOutlined />,
-  word: () => <antdIcons.FileWordOutlined />,
-  text: () => <antdIcons.FileTextOutlined />,
+  pdf: () => <antdIcons.FilePdfOutlined />, image: () => <antdIcons.FileImageOutlined />,
+  zip: () => <antdIcons.FileZipOutlined />, excel: () => <antdIcons.FileExcelOutlined />,
+  word: () => <antdIcons.FileWordOutlined />, text: () => <antdIcons.FileTextOutlined />,
 } as const;
 
 /** 根据文件名扩展名返回对应的文件类型图标。 */
@@ -107,8 +104,7 @@ function CodeBlockPre(props: { readonly children?: react.ReactNode }): react.JSX
   const handleCopy = async (): Promise<void> => {
     const ok = await commonUtils.copyTextSafe({ text: extractNodeText(props.children).replace(/\n$/u, '') });
     if (!ok) return;
-    setCopied(true);
-    void antdMsg.success('代码已复制到剪贴板');
+    setCopied(true); void antdMsg.success('代码已复制到剪贴板');
     window.setTimeout(() => setCopied(false), 1500);
   };
 
@@ -117,8 +113,7 @@ function CodeBlockPre(props: { readonly children?: react.ReactNode }): react.JSX
       <antd.Button size="small" type="text" className="jb-pre-copy" aria-label="复制代码块"
         icon={copied ? <antdIcons.CheckOutlined /> : <antdIcons.CopyOutlined />}
         onClick={(ev) => { ev.stopPropagation(); void handleCopy(); }} />
-      <pre>{props.children}</pre>
-    </div>
+      <pre>{props.children}</pre></div>
   );
 }
 
@@ -135,18 +130,14 @@ function MarkdownImagePreview(props: {
       const dlHref = apiClient.resolveAttachmentHref({ rawUrl: props.rawSrc, download: true });
       return (
         <a className="jb-md-img-fallback" href={dlHref} download={props.altText} onClick={(ev) => ev.stopPropagation()}>
-          <antdIcons.PictureOutlined /><span>图片加载失败（点击下载）：{props.altText}</span>
-        </a>
+          <antdIcons.PictureOutlined /><span>图片加载失败（点击下载）：{props.altText}</span></a>
       );
     }
     return (
       <button type="button" className="jb-md-img-fallback" onClick={(ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
+        ev.preventDefault(); ev.stopPropagation();
         inAppModal.useInAppModalStore.getState().openExternalLink({ url: resolvedSrc, label: props.altText });
-      }}>
-        <antdIcons.PictureOutlined /><span>图片加载失败：{props.altText}</span>
-      </button>
+      }}><antdIcons.PictureOutlined /><span>图片加载失败：{props.altText}</span></button>
     );
   }
 
@@ -157,14 +148,11 @@ function MarkdownImagePreview(props: {
       onClick={(ev) => { ev.preventDefault(); ev.stopPropagation(); triggerOpen(); }}
       onKeyDown={(ev) => {
         if (ev.key !== 'Enter' && ev.key !== ' ') return;
-        ev.preventDefault();
-        ev.stopPropagation();
-        triggerOpen();
+        ev.preventDefault(); ev.stopPropagation(); triggerOpen();
       }}>
       <img className="jb-md-img-thumb" src={resolvedSrc} alt={props.altText} loading="lazy"
         referrerPolicy="no-referrer" onError={() => setLoadFailed(true)} />
-      <span className="jb-md-img-wrap__badge" aria-hidden="true"><antdIcons.ZoomInOutlined /></span>
-    </span>
+      <span className="jb-md-img-wrap__badge" aria-hidden="true"><antdIcons.ZoomInOutlined /></span></span>
   );
 }
 
@@ -180,8 +168,7 @@ function buildMarkdownComponents(
       if (hrefText.startsWith('./prompts/') || hrefText.startsWith('prompts/')) {
         return (
           <a href={hrefText} onClick={(ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
+            ev.preventDefault(); ev.stopPropagation();
             inAppModal.useInAppModalStore.getState().openArtifact({
               sessionId: deriveArtifactSessionId(sessionId, hrefText), file: hrefText, title: linkTitle,
             });
@@ -195,12 +182,10 @@ function buildMarkdownComponents(
           <a className="jb-md-attachment-card" href={dlHref} download={meta.fileName}
             title={`下载附件：${meta.fileName}`} onClick={(ev) => ev.stopPropagation()}>
             <span className="jb-md-attachment-card__icon" aria-hidden="true">
-              {renderFileTypeIcon({ fileName: meta.fileName })}
-            </span>
+              {renderFileTypeIcon({ fileName: meta.fileName })}</span>
             <span className="jb-md-attachment-card__name">{meta.fileName}</span>
             {meta.sizeLabel && <span className="jb-md-attachment-card__size">{meta.sizeLabel}</span>}
-            <span className="jb-md-attachment-card__dl"><antdIcons.DownloadOutlined /><span>下载</span></span>
-          </a>
+            <span className="jb-md-attachment-card__dl"><antdIcons.DownloadOutlined /><span>下载</span></span></a>
         );
       }
       if (hrefText.startsWith('#')) {
@@ -208,8 +193,7 @@ function buildMarkdownComponents(
       }
       return (
         <a href={hrefText} onClick={(ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
+          ev.preventDefault(); ev.stopPropagation();
           if (!hrefText || commonUtils.tryNavigateInternalDeepLink(hrefText)) return;
           inAppModal.useInAppModalStore.getState().openExternalLink({ url: hrefText, label: linkTitle });
         }}>{anchorProps.children}</a>
@@ -263,9 +247,8 @@ export function MarkdownBody(props: MarkdownBodyProps): react.JSX.Element {
   return (
     <div className="jb-markdown">
       <reactMarkdown.default remarkPlugins={[remarkGfm.default]} components={components}>
-        {normalizedText}
-      </reactMarkdown.default>
-      <attachmentLightbox.AttachmentLightbox target={lightboxTarget} onClose={() => setLightboxTarget(undefined)} />
-    </div>
+        {normalizedText}</reactMarkdown.default>
+      <attachmentLightbox.AttachmentLightbox target={lightboxTarget}
+        onClose={() => setLightboxTarget(undefined)} /></div>
   );
 }

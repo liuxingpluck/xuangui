@@ -63,17 +63,13 @@ function StarDotNodeView(props: xyflow.NodeProps<xyflow.Node<StarDotFlowData, 's
   return (
     <button type="button" className={cls} title={dot.title}
       onClick={(ev) => { ev.stopPropagation(); onSelect(dot.id); }}>
-      <xyflow.Handle
-        type="target" position={xyflow.Position.Top} style={jimuFlow.HIDDEN_HANDLE_STYLE} isConnectable={false}
-      />
+      <xyflow.Handle type="target" position={xyflow.Position.Top} style={jimuFlow.HIDDEN_HANDLE_STYLE}
+        isConnectable={false} />
       <span className="jb-kb-rf-dot__orb">
-        {dot.orderIndex > 0 && <span className="jb-kb-rf-dot__order">{String(dot.orderIndex)}</span>}
-      </span>
+        {dot.orderIndex > 0 && <span className="jb-kb-rf-dot__order">{String(dot.orderIndex)}</span>}</span>
       <span className="jb-kb-rf-dot__label">{dot.title}</span>
-      <xyflow.Handle
-        type="source" position={xyflow.Position.Bottom} style={jimuFlow.HIDDEN_HANDLE_STYLE} isConnectable={false}
-      />
-    </button>
+      <xyflow.Handle type="source" position={xyflow.Position.Bottom} style={jimuFlow.HIDDEN_HANDLE_STYLE}
+        isConnectable={false} /></button>
   );
 }
 
@@ -93,26 +89,20 @@ function HierarchyCardNodeView(
       <div className="jb-kb-hcard__head">
         <span className="jb-kb-hcard__cat">
           <span className={`jb-know-dot jb-know-dot--${card.nodeType}`} aria-hidden="true" />
-          <span className="jb-kb-hcard__level">L{String(card.depth + 1)}</span>
-        </span>
+          <span className="jb-kb-hcard__level">L{String(card.depth + 1)}</span></span>
         <div className="jb-kb-hcard__badges">
-          <masteryWidgets.KnowledgeMasteryBadge mastery={card.mastery} compact />
-        </div>
-      </div>
+          <masteryWidgets.KnowledgeMasteryBadge mastery={card.mastery} compact /></div></div>
       <div className="jb-kb-hcard__title" title={card.title}>{card.title}</div>
       {card.excerpt && <div className="jb-kb-hcard__excerpt">{card.excerpt}</div>}
       {!card.excerpt && <div className="jb-kb-hcard__excerpt is-empty">暂无正文内容，点击查看或编辑…</div>}
       <div className="jb-kb-hcard__foot">
         {card.childCount > 0 && (
           <span className="jb-kb-hcard__children">
-            <antdIcons.FolderOutlined /><span>子项 {String(card.childCount)}</span>
-          </span>
-        )}
+            <antdIcons.FolderOutlined /><span>子项 {String(card.childCount)}</span></span>)}
         <div className="jb-kb-hcard__tags">
           {card.tags.slice(0, 2).map((tag) => <span key={tag} className="jb-kb-hcard__tag">#{tag}</span>)}
-          {card.tags.length > 2 && <span className="jb-kb-hcard__tag-more">+{String(card.tags.length - 2)}</span>}
-        </div>
-      </div>
+          {card.tags.length > 2 && <span className="jb-kb-hcard__tag-more">
+            +{String(card.tags.length - 2)}</span>}</div></div>
       <xyflow.Handle type="source" position={sourcePos} style={jimuFlow.HIDDEN_HANDLE_STYLE} isConnectable={false} />
     </button>
   );
@@ -163,23 +153,18 @@ function KnowledgeDotCreateModal(props: {
         <div className="jb-modal-field">
           <label className="jb-modal-label">标题（推荐 ≤16 字，60% 缩放清晰可读 · {String(title.length)}/20）</label>
           <antd.Input maxLength={20} value={title} placeholder="简明知识标题（≤20 字）…"
-            onChange={(ev) => setTitle(ev.target.value)} />
-        </div>
+            onChange={(ev) => setTitle(ev.target.value)} /></div>
         <div className="jb-modal-field">
           <label className="jb-modal-label">节点类别</label>
-          <antd.Select value={nodeType} options={[...NODE_TYPE_OPTIONS]} onChange={setNodeType} />
-        </div>
+          <antd.Select value={nodeType} options={[...NODE_TYPE_OPTIONS]} onChange={setNodeType} /></div>
         <div className="jb-modal-field">
           <label className="jb-modal-label">#标签（逗号或空格分隔）</label>
           <antd.Input value={tagsText} placeholder="例如：架构规范, 工具手册"
-            onChange={(ev) => setTagsText(ev.target.value)} />
-        </div>
+            onChange={(ev) => setTagsText(ev.target.value)} /></div>
         <div className="jb-modal-field">
           <label className="jb-modal-label">正文详情与使用要点</label>
           <antd.Input.TextArea value={summary} autoSize={{ minRows: 3, maxRows: 6 }}
-            placeholder="填写知识点正文、约束规则或工具使用技巧…" onChange={(ev) => setSummary(ev.target.value)} />
-        </div>
-      </div>
+            placeholder="填写知识点正文、约束规则或工具使用技巧…" onChange={(ev) => setSummary(ev.target.value)} /></div></div>
     </antd.Modal>
   );
 }
@@ -335,46 +320,33 @@ export function KnowledgeDotCanvas(props: KnowledgeDotCanvasProps): react.JSX.El
             {LAYOUT_MODE_OPTIONS.map((opt) => (
               <button key={opt.value} type="button" className="jb-kb-layout-switch__btn"
                 data-active={layoutMode === opt.value} aria-pressed={layoutMode === opt.value}
-                onClick={() => handleChangeLayoutMode({ mode: opt.value })}>
-                {opt.icon}<span>{opt.label}</span>
-              </button>
-            ))}
-          </div>
+                onClick={() => handleChangeLayoutMode({ mode: opt.value })}>{opt.icon}<span>{opt.label}</span></button>
+            ))}</div>
           <masteryWidgets.KnowledgeMasteryFilterPills value={activeMasteryFilter} counts={masteryCounts}
             compact onChange={handleChangeMastery} />
-          <span className="jb-kb-hud__stats">可见 {String(visibleDots.length)} / 共 {String(starLayout.dots.length)}</span>
-        </div>
+          <span className="jb-kb-hud__stats">
+            可见 {String(visibleDots.length)} / 共 {String(starLayout.dots.length)}</span></div>
         <div className="jb-kb-hud__controls">
           <antd.Select<string[]> mode="multiple" size="small" allowClear virtual
             showSearch={{ optionFilterProp: 'label' }} maxTagCount="responsive" popupMatchSelectWidth={false}
             className="jb-kb-hud__tag-select" placeholder={`筛选标签 (全部 ${String(tagOptions.length)})`}
-            aria-label="按标签筛选思考网节点" value={[...selectedTags]} options={tagOptions}
-            onChange={setSelectedTags} />
+            aria-label="按标签筛选思考网节点" value={[...selectedTags]} options={tagOptions} onChange={setSelectedTags} />
           <antd.Input size="small" allowClear className="jb-kb-hud__search" prefix={<antdIcons.SearchOutlined />}
             placeholder="搜知识/标签/工具…" value={keyword} onChange={(ev) => setKeyword(ev.target.value)} />
           <label className="jb-kb-hud__switch">
-            <antd.Switch size="small" checked={showTools} onChange={setShowTools} /><span>工具节点</span>
-          </label>
-          <antd.Button
-            size="small" icon={<antdIcons.ReloadOutlined />} loading={props.loading} onClick={props.onRefresh}
-          />
+            <antd.Switch size="small" checked={showTools} onChange={setShowTools} /><span>工具节点</span></label>
+          <antd.Button size="small" icon={<antdIcons.ReloadOutlined />} loading={props.loading}
+            onClick={props.onRefresh} />
           <antd.Button size="small" type="primary" icon={<antdIcons.PlusOutlined />}
             onClick={() => { if (props.onRequestCreate) props.onRequestCreate(); else setCreateOpen(true); }}>
-            新建知识
-          </antd.Button>
-        </div>
-      </div>
-
+            新建知识</antd.Button></div></div>
       {visibleDots.length === 0 && !props.loading && (
-        <div className="jb-kb-canvas__empty"><antd.Empty description="当前筛选条件下暂无知识节点" /></div>
-      )}
+        <div className="jb-kb-canvas__empty"><antd.Empty description="当前筛选条件下暂无知识节点" /></div>)}
       {visibleDots.length > 0 && (
         <jimuFlow.JimuFlowCanvas<KbFlowNode> nodes={rfNodes} edges={rfEdges} nodeTypes={KB_FLOW_NODE_TYPES}
           nodesDraggable={layoutMode === 'star'} zoomOnScroll autoFitKey={autoFitKey}
           onNodesChange={starNodesChange} onNodeDragStop={handleNodeDragStop}
-          onPaneClick={() => props.onSelectDot({ nodeId: '' })} onZoomChange={setZoom} onReady={handleReady} />
-      )}
-
+          onPaneClick={() => props.onSelectDot({ nodeId: '' })} onZoomChange={setZoom} onReady={handleReady} />)}
       <div className="jb-kb-zoom-bar" onPointerDown={(ev) => ev.stopPropagation()}>
         <antd.Button size="small" onClick={() => flowHandleRef.current?.zoomTo(PRESET_CLEAR_SCALE)}>60% 清晰</antd.Button>
         <antd.Button size="small" icon={<antdIcons.AimOutlined />}
@@ -384,18 +356,14 @@ export function KnowledgeDotCanvas(props: KnowledgeDotCanvasProps): react.JSX.El
         <span className="jb-kb-zoom-bar__val">{String(Math.round(zoom * 100))}%</span>
         <antd.Button size="small" icon={<antdIcons.PlusOutlined />}
           onClick={() => flowHandleRef.current?.zoomTo(zoom * 1.18)} />
-        {layoutMode === 'star' && (
-          <antd.Tooltip title="重置本机器人手动拖拽坐标">
-            <antd.Button size="small" icon={<antdIcons.CompressOutlined />} onClick={handleResetStarPositions} />
-          </antd.Tooltip>
-        )}
+        {layoutMode === 'star' && <antd.Tooltip title="重置本机器人手动拖拽坐标">
+          <antd.Button size="small" icon={<antdIcons.CompressOutlined />}
+            onClick={handleResetStarPositions} /></antd.Tooltip>}
       </div>
-
       {createOpen && (
         <KnowledgeDotCreateModal open={createOpen} botId={props.botId} activeSessionId={props.activeSessionId}
           onClose={() => setCreateOpen(false)}
-          onCreated={({ nodeId }) => { setCreateOpen(false); props.onNodeCreated({ nodeId }); }} />
-      )}
+          onCreated={({ nodeId }) => { setCreateOpen(false); props.onNodeCreated({ nodeId }); }} />)}
     </div>
   );
 }

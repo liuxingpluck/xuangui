@@ -27,10 +27,8 @@ interface JobDraft {
 }
 
 export interface BotSchedulerSectionProps {
-  readonly botId: string;
-  readonly defaultWorkspace: string;
-  readonly workspaces: readonly WorkspaceSummary[];
-  readonly onAfterJump?: () => void;
+  readonly botId: string; readonly defaultWorkspace: string;
+  readonly workspaces: readonly WorkspaceSummary[]; readonly onAfterJump?: () => void;
 }
 
 function normalizeMinutes(val: number): number {
@@ -63,36 +61,30 @@ function SchedulerJobForm(props: {
   const cls = inline ? 'jb-bot-sched-form jb-bot-sched-form--inline' : 'jb-bot-sched-form';
   return (
     <div className={cls}>
-      <div className="jb-bot-cfg-field">
-        <label className="jb-bot-cfg-label">任务名称</label>
+      <div className="jb-bot-cfg-field"><label className="jb-bot-cfg-label">任务名称</label>
         <Input size="small" placeholder={inline ? undefined : '例如：每日仓库健康巡检'} value={draft.name}
-          onChange={(ev) => props.onChange({ ...draft, name: ev.target.value })} />
-      </div>
+          onChange={(ev) => props.onChange({ ...draft, name: ev.target.value })} /></div>
       <div className="jb-bot-sched-form__row">
         <div className="jb-bot-cfg-field jb-bot-sched-form__min">
           <label className="jb-bot-cfg-label">间隔（分钟）</label>
           <InputNumber size="small" min={1} max={43200} className="jb-full-width" value={draft.minutes}
             onChange={(v) => {
               if (typeof v === 'number' && Number.isFinite(v)) props.onChange({ ...draft, minutes: v });
-            }} />
-        </div>
+            }} /></div>
         <div className="jb-bot-cfg-field jb-bot-sched-form__ws">
           <label className="jb-bot-cfg-label">{inline ? '工作区' : '执行工作区'}</label>
           <Select size="small" value={draft.workspaceId} options={props.wsOptions}
             onChange={(v) => { if (typeof v === 'string') props.onChange({ ...draft, workspaceId: v }); }} />
-        </div>
-      </div>
+        </div></div>
       <div className="jb-bot-cfg-field">
         <label className="jb-bot-cfg-label">{inline ? '触发指令' : '定时指令（Prompt）'}</label>
         <Input.TextArea size="small" autoSize={{ minRows: 2, maxRows: 4 }} value={draft.prompt}
           placeholder={inline ? undefined : '到点触发时自动发送给该机器人后台会话的指令…'}
-          onChange={(ev) => props.onChange({ ...draft, prompt: ev.target.value })} />
-      </div>
+          onChange={(ev) => props.onChange({ ...draft, prompt: ev.target.value })} /></div>
       <div className="jb-bot-sched-form__foot">
         <Button size="small" onClick={props.onCancel}>取消</Button>
         <Button size="small" type="primary" loading={props.submitting} onClick={props.onSubmit}>{props.okText}</Button>
-      </div>
-    </div>
+      </div></div>
   );
 }
 
@@ -181,31 +173,23 @@ export function BotSchedulerSection(props: BotSchedulerSectionProps): JSX.Elemen
     <section className="jb-bot-cfg-section" aria-label="机器人定时任务管理">
       <div className="jb-bot-cfg-section__head">
         <span className="jb-bot-cfg-section__title">
-          <ClockCircleOutlined className="jb-icon-cyan" /><span>自动与定时任务 ({String(jobs.length)})</span>
-        </span>
+          <ClockCircleOutlined className="jb-icon-cyan" /><span>自动与定时任务 ({String(jobs.length)})</span></span>
         <span className="jb-bot-cfg-section__actions">
-          <Tooltip title="刷新定时任务">
-            <Button size="small" type="text" icon={<ReloadOutlined />} loading={loading} aria-label="刷新定时任务"
-              onClick={() => void fetchJobsForBot(false)} />
-          </Tooltip>
+          <Tooltip title="刷新定时任务"><Button size="small" type="text" icon={<ReloadOutlined />} loading={loading}
+            aria-label="刷新定时任务" onClick={() => void fetchJobsForBot(false)} /></Tooltip>
           <Tooltip title="一键预填「每日记忆巡检（15分钟）」静默任务">
             <Button size="small" type="default" onClick={() => {
               setNewDraft({
                 name: '每日记忆巡检', minutes: 15, workspaceId: props.defaultWorkspace, prompt: DAILY_MEMORY_PROMPT,
               });
               setCreateOpen(true);
-            }}>+ 每日记忆巡检</Button>
-          </Tooltip>
+            }}>+ 每日记忆巡检</Button></Tooltip>
           <Button size="small" type="primary" ghost icon={<PlusOutlined />}
-            onClick={() => setCreateOpen((prev) => !prev)}>新建任务</Button>
-        </span>
-      </div>
+            onClick={() => setCreateOpen((prev) => !prev)}>新建任务</Button></span></div>
 
-      {createOpen && (
-        <SchedulerJobForm draft={newDraft} submitting={createSubmitting} okText="创建定时任务"
-          wsOptions={buildJobWsOpts(props.workspaces, props.defaultWorkspace, newDraft.workspaceId)}
-          onChange={setNewDraft} onCancel={() => setCreateOpen(false)} onSubmit={() => void handleCreateSubmit()} />
-      )}
+      {createOpen && <SchedulerJobForm draft={newDraft} submitting={createSubmitting} okText="创建定时任务"
+        wsOptions={buildJobWsOpts(props.workspaces, props.defaultWorkspace, newDraft.workspaceId)}
+        onChange={setNewDraft} onCancel={() => setCreateOpen(false)} onSubmit={() => void handleCreateSubmit()} />}
       {loadError.length > 0 && <Alert type="warning" showIcon message={loadError} />}
       {!loading && loadError.length === 0 && jobs.length === 0 && !createOpen && (
         <div className="jb-bot-cfg-empty">当前机器人暂无定时任务，可点击右上角「新建任务」添加。</div>
@@ -224,70 +208,56 @@ export function BotSchedulerSection(props: BotSchedulerSectionProps): JSX.Elemen
           }
           return (
             <div key={job.id} className="jb-bot-sched-card" data-disabled={!job.enabled}>
-              {editingJobId === job.id && (
-                <SchedulerJobForm inline draft={editDraft} submitting={isBusy} okText="保存"
-                  wsOptions={buildJobWsOpts(props.workspaces, props.defaultWorkspace, editDraft.workspaceId)}
-                  onChange={setEditDraft} onCancel={() => setEditingJobId('')}
-                  onSubmit={() => void handleSaveEdit(job.id)} />
-              )}
-              {editingJobId !== job.id && (
-                <>
-                  <div className="jb-bot-sched-card__top">
-                    <span className="jb-bot-sched-card__name" title={job.name}>{job.name}</span>
-                    <Switch size="small" checked={job.enabled} loading={isBusy} aria-label={`切换任务 ${job.name} 启停状态`}
-                      onChange={(checked) => void runJobBusy(job.id, '切换定时任务状态失败', async () => {
-                        const updated = await apiClient.patchSchedulerJob({ id: job.id, enabled: checked });
-                        replaceJob(updated); void antdMsg.success(checked ? '已启用定时任务' : '已暂停定时任务');
-                      })} />
-                  </div>
-                  <div className="jb-bot-sched-card__meta">
-                    <span className="jb-mono-chip">每 {String(job.intervalMinutes)} 分钟</span>
-                    <span className="jb-mono-chip">{wsLabel}</span>
-                    <span className="jb-bot-sched-card__last-time">{lastRunText}</span>
-                  </div>
-                  <div className="jb-bot-sched-card__prompt" title={job.prompt}>{job.prompt}</div>
-                  <div className="jb-bot-sched-card__foot">
-                    <div className="jb-bot-sched-card__btns">
-                      <Button size="small" type="primary" ghost icon={<PlayCircleOutlined />} loading={isBusy}
-                        onClick={() => void runJobBusy(job.id, '立即执行失败', async () => {
-                          const triggered = await apiClient.runSchedulerJob({ id: job.id });
-                          replaceJob(triggered.job);
-                          void antdMsg.success(`已触发执行（会话 #${triggered.sessionId.slice(-6)}）`);
-                        })}>立即运行</Button>
-                      <Button size="small" icon={<EditOutlined />} disabled={isBusy} onClick={() => {
-                        setEditingJobId(job.id);
-                        setEditDraft({
-                          name: job.name, minutes: job.intervalMinutes,
-                          workspaceId: job.workspaceId, prompt: job.prompt,
-                        });
-                      }}>编辑</Button>
-                      <Popconfirm title="确认删除该定时任务？" okText="删除" cancelText="取消"
-                        onConfirm={() => void runJobBusy(job.id, '删除定时任务失败', async () => {
-                          await apiClient.deleteSchedulerJob({ id: job.id });
-                          setJobs((prev) => prev.filter((item) => item.id !== job.id));
-                          if (editingJobId === job.id) setEditingJobId('');
-                          void antdMsg.success('已删除定时任务');
-                        })}>
-                        <Button size="small" danger icon={<DeleteOutlined />} disabled={isBusy} aria-label="删除定时任务" />
-                      </Popconfirm>
-                    </div>
-                    {job.lastSessionId.length > 0 && (
-                      <Tooltip title={`直跳工作区查看上次执行会话 ${job.lastSessionId}`}>
-                        <button type="button" className="jb-bot-sched-card__jump" onClick={() => {
-                          props.onAfterJump?.();
-                          void jumpToWorkspaceSessionTrace({
-                            sessionId: job.lastSessionId, workspaceId: jumpWs, botId: props.botId, openTrace: false,
-                          });
-                        }}><ExportOutlined /><span>会话 #{job.lastSessionId.slice(-6)}</span></button>
-                      </Tooltip>
-                    )}
-                  </div>
-                </>
-              )}
+              {editingJobId === job.id && <SchedulerJobForm inline draft={editDraft} submitting={isBusy} okText="保存"
+                wsOptions={buildJobWsOpts(props.workspaces, props.defaultWorkspace, editDraft.workspaceId)}
+                onChange={setEditDraft} onCancel={() => setEditingJobId('')}
+                onSubmit={() => void handleSaveEdit(job.id)} />}
+              {editingJobId !== job.id && (<>
+                <div className="jb-bot-sched-card__top">
+                  <span className="jb-bot-sched-card__name" title={job.name}>{job.name}</span>
+                  <Switch size="small" checked={job.enabled} loading={isBusy} aria-label={`切换任务 ${job.name} 启停状态`}
+                    onChange={(checked) => void runJobBusy(job.id, '切换定时任务状态失败', async () => {
+                      const updated = await apiClient.patchSchedulerJob({ id: job.id, enabled: checked });
+                      replaceJob(updated); void antdMsg.success(checked ? '已启用定时任务' : '已暂停定时任务');
+                    })} /></div>
+                <div className="jb-bot-sched-card__meta">
+                  <span className="jb-mono-chip">每 {String(job.intervalMinutes)} 分钟</span>
+                  <span className="jb-mono-chip">{wsLabel}</span>
+                  <span className="jb-bot-sched-card__last-time">{lastRunText}</span></div>
+                <div className="jb-bot-sched-card__prompt" title={job.prompt}>{job.prompt}</div>
+                <div className="jb-bot-sched-card__foot">
+                  <div className="jb-bot-sched-card__btns">
+                    <Button size="small" type="primary" ghost icon={<PlayCircleOutlined />} loading={isBusy}
+                      onClick={() => void runJobBusy(job.id, '立即执行失败', async () => {
+                        const triggered = await apiClient.runSchedulerJob({ id: job.id });
+                        replaceJob(triggered.job);
+                        void antdMsg.success(`已触发执行（会话 #${triggered.sessionId.slice(-6)}）`);
+                      })}>立即运行</Button>
+                    <Button size="small" icon={<EditOutlined />} disabled={isBusy} onClick={() => {
+                      setEditingJobId(job.id);
+                      setEditDraft({
+                        name: job.name, minutes: job.intervalMinutes,
+                        workspaceId: job.workspaceId, prompt: job.prompt,
+                      });
+                    }}>编辑</Button>
+                    <Popconfirm title="确认删除该定时任务？" okText="删除" cancelText="取消"
+                      onConfirm={() => void runJobBusy(job.id, '删除定时任务失败', async () => {
+                        await apiClient.deleteSchedulerJob({ id: job.id });
+                        setJobs((prev) => prev.filter((item) => item.id !== job.id));
+                        if (editingJobId === job.id) setEditingJobId('');
+                        void antdMsg.success('已删除定时任务');
+                      })}>
+                      <Button size="small" danger icon={<DeleteOutlined />} disabled={isBusy} aria-label="删除定时任务" />
+                    </Popconfirm></div>
+                  {job.lastSessionId.length > 0 && <Tooltip title={`直跳工作区查看上次执行会话 ${job.lastSessionId}`}>
+                    <button type="button" className="jb-bot-sched-card__jump" onClick={() => {
+                      props.onAfterJump?.();
+                      void jumpToWorkspaceSessionTrace({
+                        sessionId: job.lastSessionId, workspaceId: jumpWs, botId: props.botId, openTrace: false,
+                      });
+                    }}><ExportOutlined /><span>会话 #{job.lastSessionId.slice(-6)}</span></button></Tooltip>}</div></>)}
             </div>
           );
-        })}
-      </div>
-    </section>
+        })}</div></section>
   );
 }

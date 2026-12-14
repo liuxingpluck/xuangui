@@ -10,13 +10,8 @@ import type * as api from '../../core/ApiClient.ts';
 
 // ======================================= 1. 常量、排版几何类型与因果语义映射 =======================================
 
-const COL_GAP = 108;
-const ROW_GAP = 16;
-const NODE_HEIGHT = 38;
-const MIN_NODE_WIDTH = 72;
-const MAX_NODE_WIDTH = 220;
-const MIN_ZOOM = 0.35;
-const MAX_ZOOM = 1.8;
+const COL_GAP = 108; const ROW_GAP = 16; const NODE_HEIGHT = 38;
+const MIN_NODE_WIDTH = 72; const MAX_NODE_WIDTH = 220; const MIN_ZOOM = 0.35; const MAX_ZOOM = 1.8;
 
 const ROLE_META: Readonly<Record<api.ModelTreeCausalRole, { readonly tag: string; readonly cls: string }>> = {
   root: { tag: '果', cls: 'root' }, cause_pos: { tag: '+因', cls: 'pos' },
@@ -228,17 +223,14 @@ export function ModelTreeCanvas(props: ModelTreeCanvasProps): react.JSX.Element 
             onClick={() => onSelectNode(item.id)}>
             <span className={`jb-mt-role-chip jb-mt-role-chip--${meta.cls}`}>{meta.tag}</span>
             <span className="jb-mt-outline__title">{item.title}</span>
-            {excerpt && <span className="jb-mt-outline__excerpt">{excerpt}</span>}
-          </button>
-          {(childrenMap.get(item.id) ?? []).map((k) => renderBranch(k, depth + 1))}
-        </div>
+            {excerpt && <span className="jb-mt-outline__excerpt">{excerpt}</span>}</button>
+          {(childrenMap.get(item.id) ?? []).map((k) => renderBranch(k, depth + 1))}</div>
       );
     };
     return (
       <div className="jb-mt-outline" aria-label="模型树结构大纲">
         {roots.length === 0 && <div className="jb-mt-empty">当前模型树暂无节点</div>}
-        {roots.map((r) => renderBranch(r, 0))}
-      </div>
+        {roots.map((r) => renderBranch(r, 0))}</div>
     );
   }
 
@@ -280,20 +272,16 @@ export function ModelTreeCanvas(props: ModelTreeCanvasProps): react.JSX.Element 
                 <g transform={`translate(${String(edge.badgeX)}, ${String(edge.badgeY)})`}>
                   <rect x={-16} y={-10} width={32} height={20} rx={5}
                     className={`jb-mt-edge-pill jb-mt-edge-pill--${meta.cls}`} />
-                  <text textAnchor="middle" dominantBaseline="central" className="jb-mt-edge-text">{meta.tag}</text>
-                </g>
-              </g>
+                  <text textAnchor="middle" dominantBaseline="central"
+                    className="jb-mt-edge-text">{meta.tag}</text></g></g>
             );
-          })}
-        </svg>
+          })}</svg>
 
         {layout.positioned.map((item) => {
           const n = item.node;
           const onTrace = traceSet.has(n.id);
-          const isPruneAlert = pruneAuditOn && (
-            n.causalRole === 'gap' || n.truthState === 'refuted'
-            || (n.truthState === 'hypothesis' && !item.hasChildren && item.depth > 0)
-          );
+          const isPruneAlert = pruneAuditOn && (n.causalRole === 'gap' || n.truthState === 'refuted'
+            || (n.truthState === 'hypothesis' && !item.hasChildren && item.depth > 0));
           const isEditing = editingId === n.id;
           return (
             <div key={n.id}
@@ -306,46 +294,32 @@ export function ModelTreeCanvas(props: ModelTreeCanvasProps): react.JSX.Element 
               }}
               onClick={(ev) => { ev.stopPropagation(); onSelectNode(n.id); }}
               onDoubleClick={(ev) => { ev.stopPropagation(); setEditingId(n.id); setEditingText(n.title); }}>
-              {isEditing && (
-                <input className="jb-mt-node__input" autoFocus value={editingText}
-                  onChange={(ev) => setEditingText(ev.target.value)} onBlur={commitInlineRename}
-                  onKeyDown={(ev) => {
-                    ev.stopPropagation();
-                    if (ev.key === 'Enter') commitInlineRename();
-                    if (ev.key === 'Escape') setEditingId('');
-                  }} />
-              )}
+              {isEditing && <input className="jb-mt-node__input" autoFocus value={editingText}
+                onChange={(ev) => setEditingText(ev.target.value)} onBlur={commitInlineRename}
+                onKeyDown={(ev) => {
+                  ev.stopPropagation();
+                  if (ev.key === 'Enter') commitInlineRename();
+                  if (ev.key === 'Escape') setEditingId('');
+                }} />}
               {!isEditing && <span className="jb-mt-node__label" title={n.title}>{n.title}</span>}
               <button type="button" className="jb-mt-node__add" title="生长下一层子因 (Tab)" aria-label="新增子因"
                 onClick={(ev) => { ev.stopPropagation(); onAddChild(n.id); }}><antdIcons.PlusOutlined /></button>
-              {item.hiddenDescendantCount > 0 && (
-                <button type="button" className="jb-mt-node__badge" title="点击展开隐藏子因 (Space)"
-                  onClick={(ev) => { ev.stopPropagation(); onToggleCollapse(n.id, false); }}>
-                  {formatCircleCount(item.hiddenDescendantCount)}
-                </button>
-              )}
-              {!n.collapsed && item.hasChildren && (
-                <button type="button" className="jb-mt-node__fold" title="折叠此分支 (Space)" aria-label="折叠分支"
-                  onClick={(ev) => { ev.stopPropagation(); onToggleCollapse(n.id, true); }}>−</button>
-              )}
-            </div>
+              {item.hiddenDescendantCount > 0 && <button type="button" className="jb-mt-node__badge"
+                title="点击展开隐藏子因 (Space)" onClick={(ev) => { ev.stopPropagation(); onToggleCollapse(n.id, false); }}>
+                {formatCircleCount(item.hiddenDescendantCount)}</button>}
+              {!n.collapsed && item.hasChildren && <button type="button" className="jb-mt-node__fold"
+                title="折叠此分支 (Space)" aria-label="折叠分支"
+                onClick={(ev) => { ev.stopPropagation(); onToggleCollapse(n.id, true); }}>−</button>}</div>
           );
-        })}
-      </div>
+        })}</div>
 
       <div className="jb-mt-canvas-tools">
         <antd.Tooltip title="居中适配画布">
           <button type="button" className="jb-mt-tool-btn" aria-label="居中适配" onClick={fitView}>
-            <antdIcons.AimOutlined />
-          </button>
-        </antd.Tooltip>
+            <antdIcons.AimOutlined /></button></antd.Tooltip>
         <antd.Tooltip title="全部展开分支">
           <button type="button" className="jb-mt-tool-btn" aria-label="全部展开" onClick={onExpandAll}>
-            <antdIcons.ExpandAltOutlined />
-          </button>
-        </antd.Tooltip>
-        <span className="jb-mt-zoom-pill">{String(Math.round(viewport.scale * 100))}%</span>
-      </div>
-    </div>
+            <antdIcons.ExpandAltOutlined /></button></antd.Tooltip>
+        <span className="jb-mt-zoom-pill">{String(Math.round(viewport.scale * 100))}%</span></div></div>
   );
 }

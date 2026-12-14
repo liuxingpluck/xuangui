@@ -1,7 +1,7 @@
 /**
- * 积木 AI 前端统一业务接口客户端（聚合全站 10 组 HTTP API、SSE 热同步与附件/群聊/清单/知识库/轨迹接口）。
+ * 积木 AI 前端统一业务接口客户端（聚合全站 10 组 HTTP API、Socket.IO 热同步与附件/群聊/清单/知识库/轨迹接口）。
  * 1. 分层约束：所有类型单向引用 `web/types/`，底层复用 `HttpBase` 与 `Logger`，零反向依赖 `stores/` 或 `plugins/`。
- * 2. 能力范围：涵盖健康鉴权、机器人/模型/工具、连续聊天流、多工作区、定时任务、飞书、审批、附件、工作清单、思考图/知识库、群聊与配置 SSE。
+ * 2. 能力范围：涵盖健康鉴权、机器人/模型/工具、连续聊天流、多工作区、定时任务、飞书、审批、附件、工作清单、思考图/知识库、群聊与配置实时同步。
  */
 import type * as domainTypes from '../types/DomainTypes.ts';
 import type * as types from '../types/Types.ts';
@@ -645,7 +645,7 @@ export const sendGroupMessage = (i: {
   .then((r) => ({ ok: r.ok === true, sessionId: r.sessionId?.trim() ?? '', deliveredCount: r.deliveredCount ?? 0 }));
 
 
-// ======================================= 10. 系统设置双向热同步、SSE 订阅与快照解析 =======================================
+// ======================================= 10. 系统设置双向热同步、Socket.IO 订阅与快照解析 =======================================
 
 export type SettingsSyncStatus = 'connecting' | 'synced' | 'reconnecting';
 type SettingsSnapshotResponse = {
@@ -725,91 +725,31 @@ export const fetchSettingsWithRevision = (i?: OptSilent): Promise<SettingsSnapsh
 export const patchGeneralSettings = (i: GeneralSettingsPatch): Promise<SettingsSnapshotResponse> =>
   patch<Partial<SettingsSnapshotResponse>>('./api/settings', i, '修改系统通用配置并写回 config.yaml').then(normSettingsSnap);
 
-function handleSseBlock(rawBlock: string, sub: SettingsEventsSubscription): void {
-  let ev = 'message';
-  const parts: string[] = [];
-  for (const line of rawBlock.split(/\r?\n/u)) {
-    if (line.startsWith('event:')) ev = line.slice(6).trim();
-    else if (line.startsWith('data:')) parts.push(line.slice(5).trimStart());
-  }
-  if (parts.length === 0) return;
-  let payload: Record<string, unknown> = {};
-  try { payload = asRec(JSON.parse(parts.join('\n'))); } catch { /* 忽略非 JSON 事件 */ }
-  const revision = asNum(payload.revision);
-  if (ev === 'ready') { sub.onStatusChange?.('synced'); sub.onReady?.({ revision }); }
-  else if (ev === 'config_changed') {
-    sub.onStatusChange?.('synced');
-    sub.onConfigChanged({ revision, updatedAt: asNum(payload.updatedAt, Date.now()) });
-  }
-}
-
-async function consumeSseStream(
-  reader: ReadableStreamDefaultReader<Uint8Array>, signal: AbortSignal, sub: SettingsEventsSubscription,
-): Promise<void> {
-  const dec = new TextDecoder('utf-8');
-  let buf = '';
-  let ended = false;
-  try {
-    while (!signal.aborted) {
-      const step = await reader.read();
-      if (step.done) { ended = true; break; }
-      buf += dec.decode(step.value, { stream: true });
-      const blocks = buf.split(/\r?\n\r?\n/u);
-      buf = blocks.pop() ?? '';
-      blocks.forEach((b) => handleSseBlock(b, sub));
-    }
-  } finally { if (signal.aborted) void reader.cancel().catch(() => undefined); }
-  if (ended) { buf += dec.decode(); if (buf.trim()) handleSseBlock(buf, sub); }
-}
-
 export function subscribeSettingsEvents(sub: SettingsEventsSubscription): () => void {
   if (typeof window === 'undefined') return () => undefined;
-  const token = httpBase.getSavedAuthToken();
   logger.logLine({
-    tag: 'INFO', from: 'SettingsSyncApi', target: 'GET ./api/settings/events',
-    reason: '建立零 CPU 配置热同步 SSE 订阅', detail: token ? 'auth-fetch' : 'event-source',
+    tag: 'INFO', from: 'SettingsSyncApi', target: 'SOCKET settings',
+    reason: '建立共享 Socket.IO 配置热同步主题订阅', detail: 'socket.io',
   });
-  if (!token) {
-    sub.onStatusChange?.('connecting');
-    const es = new EventSource('./api/settings/events');
-    const on = (name: string) => (e: Event): void =>
-      handleSseBlock(`event: ${name}\ndata: ${String((e as MessageEvent<string>).data ?? '')}`, sub);
-    const onR = on('ready');
-    const onC = on('config_changed');
-    es.addEventListener('ready', onR);
-    es.addEventListener('config_changed', onC);
-    es.onerror = () => sub.onStatusChange?.('reconnecting');
-    return () => { es.removeEventListener('ready', onR); es.removeEventListener('config_changed', onC); es.close(); };
-  }
-  let closed = false;
-  let backoff = 2_000;
-  let timer: number | undefined;
-  let ctrl: AbortController | undefined;
-  const retry = (): void => {
-    if (closed) return;
-    sub.onStatusChange?.('reconnecting');
-    const w = backoff;
-    backoff = Math.min(15_000, Math.round(backoff * 1.6));
-    timer = window.setTimeout(() => { timer = undefined; void open(); }, w);
+  const toRec = (raw: unknown): Record<string, unknown> => {
+    if (typeof raw === 'string') { try { return asRec(JSON.parse(raw)); } catch { return {}; } }
+    return asRec(raw);
   };
-  const open = async (): Promise<void> => {
-    if (closed) return;
-    ctrl = new AbortController();
-    sub.onStatusChange?.('connecting');
-    try {
-      const headers = new Headers({
-        'x-jimubots-ui': '1', accept: 'text/event-stream', authorization: `Bearer ${token}`,
-      });
-      const res = await fetch('./api/settings/events', { method: 'GET', headers, signal: ctrl.signal });
-      if (res.status === 401 || res.status === 403) { sub.onStatusChange?.('reconnecting'); return; }
-      if (!res.ok || !res.body) { retry(); return; }
-      backoff = 2_000;
-      await consumeSseStream(res.body.getReader(), ctrl.signal, sub);
-      retry();
-    } catch { if (!closed) retry(); }
-  };
-  void open();
-  return () => { closed = true; if (timer !== undefined) window.clearTimeout(timer); ctrl?.abort(); };
+  return httpBase.subscribeSocketTopic({
+    topic: 'settings',
+    onStatusChange: (s) => sub.onStatusChange?.(s === 'connected' ? 'synced' : s),
+    events: {
+      'settings:ready': (raw) => {
+        sub.onStatusChange?.('synced');
+        sub.onReady?.({ revision: asNum(toRec(raw).revision) });
+      },
+      'settings:config_changed': (raw) => {
+        const p = toRec(raw);
+        sub.onStatusChange?.('synced');
+        sub.onConfigChanged({ revision: asNum(p.revision), updatedAt: asNum(p.updatedAt, Date.now()) });
+      },
+    },
+  });
 }
 
 export function extractGeneralConfig(i: {

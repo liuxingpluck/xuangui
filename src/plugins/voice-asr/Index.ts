@@ -32,6 +32,12 @@ interface VoiceAsrConfig {
   readonly serviceUrl: string;                                  /** 本机语音推理服务地址 */
   readonly serviceModel: string;                                /** 本机语音推理服务模型名 */
 }
+interface ServiceAsrResult {
+  readonly status: number;                   /** HTTP 状态码 */
+  readonly text: string;                     /** 转写文本内容 */
+  readonly embedding?: readonly number[];    /** 可选 CAM++ 声纹特征向量 */
+  readonly multiSpeaker?: boolean;           /** 服务端是否已完成多说话人标注 */
+}
 interface SherpaOnlineStream {
   readonly acceptWaveform: (input: { readonly sampleRate: number; readonly samples: Float32Array }) => void;  /** 送帧 */
   readonly free?: () => void;                                                                                 /** 释放 */
@@ -82,7 +88,7 @@ function readVoiceAsrConfig(rawRoot?: Record<string, unknown>): VoiceAsrConfig {
     modelDir: s(['model_dir', 'modelDir']), streamingModelDir: s(['streaming_model_dir', 'streamingModelDir']),
     vadModel: s(['vad_model', 'vadModel']), sherpaDir: s(['sherpa_dir', 'sherpaDir']),
     serviceUrl: s(['service_url', 'serviceUrl']),
-    serviceModel: s(['service_model', 'serviceModel']) || 'qwen3-asr-0.6b',
+    serviceModel: s(['service_model', 'serviceModel']) || 'qwen3-asr-1.7b',
   };
 }
 
@@ -317,36 +323,85 @@ function encodePcm16Wav(samples: Float32Array, sampleRate = SAMPLE_RATE_HZ): Arr
   return buf;
 }
 
+function readEmbeddingArray(raw: unknown): readonly number[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  return raw.every((x): x is number => typeof x === 'number' && Number.isFinite(x)) ? raw : undefined;
+}
+
+function cosineSim(a: readonly number[], b: readonly number[]): number {
+  if (a.length === 0 || a.length !== b.length) return 0;
+  let dot = 0; let na = 0; let nb = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    const va = a[i] ?? 0; const vb = b[i] ?? 0;
+    dot += va * vb; na += va * va; nb += vb * vb;
+  }
+  const denom = Math.sqrt(na) * Math.sqrt(nb);
+  return denom > 0 ? dot / denom : 0;
+}
+
+function createSpeakerRegistry() {
+  const centroids: { vector: number[]; count: number }[] = [];
+  return {
+    count: (): number => centroids.length,
+    identify: (emb: readonly number[]): number => {
+      let bestIdx = -1; let bestSim = 0.5;
+      let fbIdx = 0; let fbSim = -2;
+      for (let i = 0; i < centroids.length; i += 1) {
+        const sim = cosineSim(centroids[i].vector, emb);
+        if (sim > bestSim) { bestSim = sim; bestIdx = i; }
+        if (sim > fbSim) { fbSim = sim; fbIdx = i; }
+      }
+      if (bestIdx >= 0) {
+        const c = centroids[bestIdx]; const n = c.count + 1;
+        c.vector = c.vector.map((v, idx) => (v * c.count + (emb[idx] ?? 0)) / n);
+        c.count = n;
+        return bestIdx + 1;
+      }
+      if (centroids.length < 8) { centroids.push({ vector: [...emb], count: 1 }); return centroids.length; }
+      return fbIdx + 1;
+    },
+    reset: (): void => { centroids.length = 0; },
+  };
+}
+
 async function postAudioTranscription(
-  serviceUrl: string, model: string, wav: ArrayBuffer,
-): Promise<{ status: number; text: string }> {
+  serviceUrl: string, model: string, wav: ArrayBuffer, prompt?: string,
+): Promise<ServiceAsrResult> {
   const form = new FormData();
   form.append('file', new Blob([wav], { type: 'audio/wav' }), 'speech.wav');
   form.append('model', model);
   form.append('language', 'zh');
+  if (prompt && prompt.trim().length > 0) form.append('prompt', prompt.trim());
   const resp = await fetch(serviceUrl, { method: 'POST', body: form, signal: AbortSignal.timeout(SERVICE_TIMEOUT_MS) });
   if (!resp.ok) return { status: resp.status, text: '' };
   const rawBody: unknown = await resp.json().catch(() => ({}));
   const payload = recordUtils.toPlainObject(rawBody);
-  return { status: resp.status, text: recordUtils.readStringField({ record: payload, keys: ['text'] }) };
+  return {
+    status: resp.status,
+    text: recordUtils.readStringField({ record: payload, keys: ['text'] }),
+    embedding: readEmbeddingArray(payload.speaker_embedding),
+    multiSpeaker: payload.multi_speaker === true,
+  };
 }
 
-async function transcribeViaLocalService(serviceUrl: string, model: string, samples: Float32Array): Promise<string> {
+async function transcribeViaLocalService(
+  serviceUrl: string, model: string, samples: Float32Array, prompt?: string,
+): Promise<ServiceAsrResult> {
   const inflight = warmupInflightByUrl.get(serviceUrl);
   if (inflight) await inflight;
   const wav = encodePcm16Wav(samples, SAMPLE_RATE_HZ);
   try {
-    const first = await postAudioTranscription(serviceUrl, model, wav);
-    if (first.status >= 200 && first.status < 300) return first.text;
+    const first = await postAudioTranscription(serviceUrl, model, wav, prompt);
+    if (first.status >= 200 && first.status < 300) return first;
     if (first.status >= 500 && model !== 'sherpa-zipformer') {
-      const fb = await postAudioTranscription(serviceUrl, 'sherpa-zipformer', wav);
-      if (fb.status >= 200 && fb.status < 300) return fb.text;
+      const fb = await postAudioTranscription(serviceUrl, 'sherpa-zipformer', wav, prompt);
+      if (fb.status >= 200 && fb.status < 300) return fb;
     }
     throw new Error(`本地语音推理服务响应异常（HTTP ${String(first.status)}）`);
   } catch (err) {
     if (model !== 'sherpa-zipformer') {
-      const fb = await postAudioTranscription(serviceUrl, 'sherpa-zipformer', wav);
-      if (fb.status >= 200 && fb.status < 300) return fb.text;
+      const fb = await postAudioTranscription(serviceUrl, 'sherpa-zipformer', wav, prompt);
+      if (fb.status >= 200 && fb.status < 300) return fb;
     }
     throw err;
   }
@@ -390,6 +445,8 @@ function buildLocalServiceHandle(serviceUrl: string, serviceModel: string): Voic
   let silenceLen = 0;
   let speaking = false;
   let readySegments: Float32Array[] = [];
+  let hotwordsPrompt = '';
+  const speakerRegistry = createSpeakerRegistry();
   let freed = false;
   const commitSpeech = (): void => {
     if (speechLen >= MIN_SEG) readySegments.push(concatFloatChunks(speechChunks));
@@ -433,14 +490,26 @@ function buildLocalServiceHandle(serviceUrl: string, serviceModel: string): Voic
     },
     decodeSegmentAsync: async (samples) => {
       if (freed || samples.length < MIN_SEG) return '';
-      return transcribeViaLocalService(serviceUrl, serviceModel, samples);
+      const res = await transcribeViaLocalService(serviceUrl, serviceModel, samples, hotwordsPrompt);
+      const text = res.text.trim();
+      if (!text) return '';
+      if (!res.multiSpeaker && res.embedding !== undefined) {
+        const spkId = speakerRegistry.identify(res.embedding);
+        if (speakerRegistry.count() >= 2 && !/^\[说话人\d+\]/u.test(text)) {
+          return `[说话人${String(spkId)}] ${text}`;
+        }
+      }
+      return text;
     },
     getText: () => '', isEndpoint: () => false,
+    setHotwords: (words) => {
+      hotwordsPrompt = [...new Set(words.map((w) => w.trim()).filter(Boolean))].slice(0, 40).join('，');
+    },
     reset: () => {
       preRoll = []; preRollLen = 0; speechChunks = []; speechLen = 0;
       onsetLen = 0; silenceLen = 0; speaking = false; readySegments = [];
     },
-    free: () => { freed = true; preRoll = []; speechChunks = []; readySegments = []; },
+    free: () => { freed = true; preRoll = []; speechChunks = []; readySegments = []; speakerRegistry.reset(); },
   };
 }
 

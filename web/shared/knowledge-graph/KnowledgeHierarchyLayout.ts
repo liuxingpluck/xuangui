@@ -15,23 +15,11 @@ export type KnowledgeCanvasLayoutMode = 'tree-lr' | 'pyramid' | 'star';
 type KnowledgeDotTier = 'used' | 'traversed' | 'unused';
 type KnowledgeDotEdgeKind = 'tag' | 'link';
 
-const CARD_W = 248;
-const CARD_H = 152;
-const TREE_COL_GAP_X = 90;
-const TREE_SIBLING_GAP_Y = 22;
-const TREE_ROOT_GAP_Y = 48;
-const PYRAMID_CARD_GAP_X = 24;
-const PYRAMID_ROW_GAP_Y = 20;
-const PYRAMID_BAND_PAD_TOP = 42;
-const PYRAMID_BAND_PAD_BOTTOM = 22;
-const PYRAMID_BAND_GAP_Y = 28;
-const MAX_TREE_DEPTH = 48;
-const FORCE_ITERS = 100;
-const REPULSE_RANGE = 270;
-const REPULSE_K = 92_000;
-const MIN_DOT_DIST_X = 186;
-const MIN_DOT_DIST_Y = 92;
-const MAX_STEP_PX = 16;
+const CARD_W = 248; const CARD_H = 152; const TREE_COL_GAP_X = 90; const TREE_SIBLING_GAP_Y = 22;
+const TREE_ROOT_GAP_Y = 48; const PYRAMID_CARD_GAP_X = 24; const PYRAMID_ROW_GAP_Y = 20;
+const PYRAMID_BAND_PAD_TOP = 42; const PYRAMID_BAND_PAD_BOTTOM = 22; const PYRAMID_BAND_GAP_Y = 28;
+const MAX_TREE_DEPTH = 48; const FORCE_ITERS = 100; const REPULSE_RANGE = 270; const REPULSE_K = 92_000;
+const MIN_DOT_DIST_X = 186; const MIN_DOT_DIST_Y = 92; const MAX_STEP_PX = 16;
 
 const MASTERED_TAGS = new Set<string>(['已掌握', '略读即可', '已会']);
 const FOCUS_TAGS = new Set<string>(['需精读', '核心增量', '待补齐', '重点精读']);
@@ -112,9 +100,7 @@ export function matchesMasteryFilter(input: {
 export function countNodesByMastery(input: {
   readonly nodes: ReadonlyArray<{ readonly tags: readonly string[] }>;
 }): { readonly all: number; readonly focus: number; readonly mastered: number; readonly normal: number } {
-  let focus = 0;
-  let mastered = 0;
-  let normal = 0;
+  let focus = 0; let mastered = 0; let normal = 0;
   for (const item of input.nodes) {
     const level = resolveKnowledgeMastery({ tags: item.tags });
     if (level === 'focus') focus += 1;
@@ -328,9 +314,7 @@ function stepForceIteration(
     const a = pts[i] as SimPt;
     for (let j = i + 1; j < pts.length; j += 1) {
       const b = pts[j] as SimPt;
-      let dx = b.x - a.x;
-      let dy = b.y - a.y;
-      let dist = Math.hypot(dx, dy);
+      let dx = b.x - a.x; let dy = b.y - a.y; let dist = Math.hypot(dx, dy);
       if (dist < 0.01) { dx = Math.cos((i + j + 1) * 2.39996); dy = Math.sin((i + j + 1) * 2.39996); dist = 1; }
       if (dist >= REPULSE_RANGE) continue;
       const f = (REPULSE_K / Math.max(dist * dist, 900)) / dist;
@@ -338,16 +322,12 @@ function stepForceIteration(
     }
   }
   for (const edge of edges) {
-    const a = byId.get(edge.source);
-    const b = byId.get(edge.target);
+    const a = byId.get(edge.source); const b = byId.get(edge.target);
     if (!a || !b) continue;
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const dist = Math.hypot(dx, dy);
+    const dx = b.x - a.x; const dy = b.y - a.y; const dist = Math.hypot(dx, dy);
     if (dist < 0.01) continue;
     const ideal = edge.kind === 'link' ? 130 : 155;
-    const k = edge.kind === 'link' ? 0.06 : 0.022;
-    const pull = ((dist - ideal) * k) / dist;
+    const pull = ((dist - ideal) * (edge.kind === 'link' ? 0.06 : 0.022)) / dist;
     a.dx += dx * pull; a.dy += dy * pull; b.dx -= dx * pull; b.dy -= dy * pull;
   }
   for (const p of pts) {
@@ -363,16 +343,13 @@ function relaxEllipseOverlapPass(pts: readonly SimPt[]): void {
     const a = pts[i] as SimPt;
     for (let j = i + 1; j < pts.length; j += 1) {
       const b = pts[j] as SimPt;
-      let dx = b.x - a.x;
-      let dy = b.y - a.y;
+      let dx = b.x - a.x; let dy = b.y - a.y;
       if (Math.hypot(dx, dy) < 0.01) { dx = 18; dy = 9; }
-      const nx = dx / MIN_DOT_DIST_X;
-      const ny = dy / MIN_DOT_DIST_Y;
+      const nx = dx / MIN_DOT_DIST_X; const ny = dy / MIN_DOT_DIST_Y;
       const eDist = Math.hypot(nx, ny);
       if (eDist >= 1) continue;
       const factor = ((1 - eDist) * 0.54) / Math.max(eDist, 0.05);
-      const pushX = nx * factor * MIN_DOT_DIST_X;
-      const pushY = ny * factor * MIN_DOT_DIST_Y;
+      const pushX = nx * factor * MIN_DOT_DIST_X; const pushY = ny * factor * MIN_DOT_DIST_Y;
       a.x -= pushX; a.y -= pushY; b.x += pushX; b.y += pushY;
     }
   }

@@ -135,8 +135,7 @@ export function PendingApprovalCardsBar(props: {
           <article key={card.id} className="jb-approval-card">
             <header className="jb-approval-card__head">
               <span className="jb-approval-card__badge"><CodeOutlined /><span>命令执行审核</span></span>
-              <span className="jb-approval-card__cwd" title={`工作区目录：${card.cwd}`}>目录：{card.cwd}</span>
-            </header>
+              <span className="jb-approval-card__cwd" title={`工作区目录：${card.cwd}`}>目录：{card.cwd}</span></header>
             {card.reason.length > 0 && <div className="jb-approval-card__reason">{card.reason}</div>}
             <pre className="jb-approval-card__cmd"><code>{card.command}</code></pre>
             <footer className="jb-approval-card__actions">
@@ -145,12 +144,9 @@ export function PendingApprovalCardsBar(props: {
               <Button size="small" icon={<ThunderboltOutlined />} disabled={isBusy}
                 onClick={() => void handleDecide(card.id, 'approve_all')}>本会话自动放行</Button>
               <Button size="small" danger icon={<CloseOutlined />} disabled={isBusy}
-                onClick={() => void handleDecide(card.id, 'deny')}>拒绝</Button>
-            </footer>
-          </article>
+                onClick={() => void handleDecide(card.id, 'deny')}>拒绝</Button></footer></article>
         );
-      })}
-    </section>
+      })}</section>
   );
 }
 
@@ -222,17 +218,12 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
             <button type="button" className="jb-running-turn__icon-btn" data-active={props.isLogSelected}
               aria-label="查看实时轨迹"
               onClick={(ev) => { ev.stopPropagation(); props.onInspectLog({ sessionId: entry.sessionId }); }}>
-              <ProfileOutlined />
-            </button>
-          </Tooltip>
+              <ProfileOutlined /></button></Tooltip>
           <Tooltip title="停止生成">
             <button type="button" className="jb-running-turn__icon-btn jb-running-turn__icon-btn--stop"
               aria-label="停止生成"
               onClick={(ev) => { ev.stopPropagation(); props.onStopSession({ sessionId: entry.sessionId }); }}>
-              <span className="jb-running-turn__stop-sq" aria-hidden="true" />
-            </button>
-          </Tooltip>
-        </>
+              <span className="jb-running-turn__stop-sq" aria-hidden="true" /></button></Tooltip></>
       );
     }
     return (
@@ -293,56 +284,41 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
             return (
               <span key={`${name}-${String(idx)}`} className="jb-mention-tag" data-typing={typingNow}
                 title={typingNow ? `${name} 正在敲字处理…` : `@${name}`}>
-                <span>@{name}</span>{typingNow && <MiniKeyTapIcon />}
-              </span>
+                <span>@{name}</span>{typingNow && <MiniKeyTapIcon />}</span>
             );
-          })}
-        </div>
+          })}</div>
       );
     }
-
     const unmentioned = matchedTypers.filter((t) => {
-      const tn = t.name.trim().toLowerCase();
-      const ti = t.id.trim().toLowerCase();
+      const tn = t.name.trim().toLowerCase(); const ti = t.id.trim().toLowerCase();
       return !parsedMentions.mentions.some((m) => m.trim().toLowerCase() === tn || m.trim().toLowerCase() === ti);
     });
     let typingIndicatorEl: ReactNode;
     if (unmentioned.length > 0) {
       typingIndicatorEl = (
         <div className="jb-typing-micro" role="status" aria-live="polite">
-          <MiniKeyTapIcon /><span>{unmentioned.map((t) => t.name).join('、')} 正在处理…</span>
-        </div>
+          <MiniKeyTapIcon /><span>{unmentioned.map((t) => t.name).join('、')} 正在处理…</span></div>
       );
     }
-
     return (
       <UserTurnCard {...baseCard} className="jb-turn jb-turn--user" clockStr={clockStr}
         mentionHeader={mentionHeaderEl} typingIndicator={typingIndicatorEl} markdownText={parsedMentions.restText}
-        quoteLine={(
-          <ReplyOriginQuoteLine text={parsedUser.quoteText} jumpable={props.hasOriginTarget === true}
-            onJumpOrigin={props.onJumpToOrigin} />
-        )}
+        quoteLine={<ReplyOriginQuoteLine text={parsedUser.quoteText} jumpable={props.hasOriginTarget === true}
+          onJumpOrigin={props.onJumpToOrigin} />}
         wrapBubble={(el) => (
           <MessageContextMenuWrapper canQuote={parsedUser.bodyText.trim().length > 0}
             canCopy={entry.text.trim().length > 0} onQuote={quoteUser} onCopy={copyFull}>
-            {el}
-          </MessageContextMenuWrapper>
-        )}
+            {el}</MessageContextMenuWrapper>)}
         footerExtra={(
           <>
             {traceFootBtn}{jumpReplyBtn}
             <Tooltip title="复制消息">
               <button type="button" className="jb-turn__foot-btn jb-turn__foot-btn--icon" aria-label="复制消息"
-                onClick={(ev) => { ev.stopPropagation(); copyFull(); }}><CopyOutlined /></button>
-            </Tooltip>
-          </>
-        )} />
+                onClick={(ev) => { ev.stopPropagation(); copyFull(); }}><CopyOutlined /></button></Tooltip></>)} />
     );
   }
-
   const sessionModel = (entry.sessionModel ?? '').trim();
-  let statusTagLabel: string | undefined;
-  let statusTagColor: string | undefined;
+  let statusTagLabel: string | undefined; let statusTagColor: string | undefined;
   if (entry.turnState === 'stopped') { statusTagLabel = '已终止'; statusTagColor = 'warning'; }
   else if (entry.turnState === 'failed') { statusTagLabel = '失败'; statusTagColor = 'error'; }
   const hasBody = entry.text.trim().length > 0;
@@ -353,26 +329,20 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
     copyBtn = (
       <Tooltip title="复制完整回复">
         <button type="button" className="jb-turn__foot-btn jb-turn__foot-btn--icon" aria-label="复制助手回复"
-          onClick={(ev) => { ev.stopPropagation(); copyAssistant(); }}><CopyOutlined /></button>
-      </Tooltip>
+          onClick={(ev) => { ev.stopPropagation(); copyAssistant(); }}><CopyOutlined /></button></Tooltip>
     );
   }
   let footerContent: ReactNode;
   if (hasSid || jumpReplyBtn !== undefined) footerContent = <>{traceFootBtn}{jumpReplyBtn}</>;
-
   return (
     <AssistantTurnCard {...baseCard} className="jb-turn jb-turn--assistant" botName={props.botName} clockStr={clockStr}
       model={sessionModel} modelTitle={`本次回复使用模型：${sessionModel}`} thinkingEffort={entry.thinkingEffort}
       statusTagLabel={statusTagLabel} statusTagColor={statusTagColor} markdownText={entry.text}
-      quoteLine={(
-        <ReplyOriginQuoteLine text={entry.replyToText} jumpable={props.hasOriginTarget === true}
-          onJumpOrigin={props.onJumpToOrigin} />
-      )}
+      quoteLine={<ReplyOriginQuoteLine text={entry.replyToText} jumpable={props.hasOriginTarget === true}
+        onJumpOrigin={props.onJumpToOrigin} />}
       wrapCard={(el) => (
-        <MessageContextMenuWrapper canQuote={hasBody} canCopy={hasBody} onQuote={quoteAssistant} onCopy={copyAssistant}>
-          {el}
-        </MessageContextMenuWrapper>
-      )}
+        <MessageContextMenuWrapper canQuote={hasBody} canCopy={hasBody}
+          onQuote={quoteAssistant} onCopy={copyAssistant}>{el}</MessageContextMenuWrapper>)}
       headActions={copyBtn} footerContent={footerContent} />
   );
 }

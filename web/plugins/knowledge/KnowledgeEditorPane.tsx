@@ -146,17 +146,14 @@ function SubitemsSection(props: {
     <section className="jb-know-subitems" aria-label="直属子内容管理">
       <div className="jb-know-subitems__head">
         <span className="jb-know-subitems__title">
-          <FolderOpenOutlined /><span>子内容（{String(directChildren.length)}）</span>
-        </span>
-      </div>
+          <FolderOpenOutlined /><span>子内容（{String(directChildren.length)}）</span></span></div>
       <div className="jb-know-subitems__add-row">
         <Input ref={inputRef} size="small" disabled={creating} value={titleDraft} maxLength={60}
           prefix={<PlusOutlined className="jb-icon-cyan" />} placeholder="+ 添加子内容（回车立即创建）…"
           aria-label="添加知识子内容" onChange={(ev) => setTitleDraft(ev.target.value)}
           onPressEnter={() => void handleAddSubitem()} />
         <Button size="small" type="primary" loading={creating} disabled={titleDraft.trim().length === 0}
-          onClick={() => void handleAddSubitem()}>添加</Button>
-      </div>
+          onClick={() => void handleAddSubitem()}>添加</Button></div>
       {directChildren.length === 0 && <div className="jb-know-subitems__empty">暂无子内容，可在上方输入标题回车拆解下级文档</div>}
       {directChildren.length > 0 && (
         <div className="jb-know-subitems__list" role="list" aria-label="直属子内容列表">
@@ -170,21 +167,14 @@ function SubitemsSection(props: {
                   <span className={`jb-know-dot jb-know-dot--${child.nodeType}`} aria-hidden="true" />
                   <span className="jb-know-subitem-row__title">{child.title}</span>
                   <KnowledgeMasteryBadge mastery={mastery} compact />
-                  {child.tags.slice(0, 3).map((tag) => (
-                    <span key={tag} className="jb-know-subitem-row__tag">#{tag}</span>
-                  ))}
-                  {nested > 0 && <span className="jb-know-subitem-row__nested">下级 {String(nested)}</span>}
-                </button>
+                  {child.tags.slice(0, 3).map((t) => <span key={t} className="jb-know-subitem-row__tag">#{t}</span>)}
+                  {nested > 0 && <span className="jb-know-subitem-row__nested">下级 {String(nested)}</span>}</button>
                 <Popconfirm title="确定删除此子内容吗？" description="删除后其下级子内容将一并移除。" okText="删除"
                   cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => void handleDeleteChild(child.id)}>
                   <button type="button" className="jb-know-subitem-row__del" disabled={busyIds.has(child.id)}
-                    aria-label={`删除子内容 ${child.title}`} title="删除子内容"><DeleteOutlined /></button>
-                </Popconfirm>
-              </div>
+                    aria-label={`删除子内容 ${child.title}`} title="删除子内容"><DeleteOutlined /></button></Popconfirm></div>
             );
-          })}
-        </div>
-      )}
+          })}</div>)}
     </section>
   );
 }
@@ -217,20 +207,15 @@ function EditorFooterPanel(props: {
       <button type="button" className="jb-know-editor__footer-toggle" aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}>
         <span className="jb-know-editor__footer-title">
-          {open && <DownOutlined />}{!open && <RightOutlined />}
-          <HistoryOutlined />
-          <span>历史演进版本（{String(sortedRevisions.length)}）· 关联会话记录（{String(linkedSessions.length)}）</span>
-        </span>
-        <span className="jb-know-editor__footer-tip">{open ? '点击收起' : '点击展开'}</span>
-      </button>
-
+          {open ? <DownOutlined /> : <RightOutlined />}<HistoryOutlined />
+          <span>历史演进版本（{String(sortedRevisions.length)}）· 关联会话记录（{String(linkedSessions.length)}）</span></span>
+        <span className="jb-know-editor__footer-tip">{open ? '点击收起' : '点击展开'}</span></button>
       {open && (
         <div className="jb-know-editor__footer-panel">
           <div className="jb-know-editor__footer-col">
             <div className="jb-know-editor__footer-subhead">历史演进版本</div>
             {sortedRevisions.length === 0 && (
-              <div className="jb-know-editor__footer-empty">暂无历史演进快照，修改保存后将自动记录版本</div>
-            )}
+              <div className="jb-know-editor__footer-empty">暂无历史演进快照，修改保存后将自动记录版本</div>)}
             {sortedRevisions.length > 0 && (
               <div className="jb-kb-timeline">
                 {sortedRevisions.map((rev) => (
@@ -238,16 +223,10 @@ function EditorFooterPanel(props: {
                     <div className="jb-kb-timeline__head">
                       <Tag color="blue" className="jb-tag-tight">v{String(rev.version)}</Tag>
                       <span className="jb-kb-timeline__meta">
-                        {rev.actor} · {utils.formatDateTimeLabel({ timestampMs: rev.atMs })}
-                      </span>
-                    </div>
+                        {rev.actor} · {utils.formatDateTimeLabel({ timestampMs: rev.atMs })}</span></div>
                     <div className="jb-kb-timeline__title">{rev.title}</div>
-                    {rev.summary && <div className="jb-kb-timeline__summary">{rev.summary.slice(0, 180)}</div>}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+                    {rev.summary && <div className="jb-kb-timeline__summary">{rev.summary.slice(0, 180)}</div>}</div>
+                ))}</div>)}</div>
           <div className="jb-know-editor__footer-col">
             <div className="jb-know-editor__footer-subhead">关联会话记录</div>
             {linkedSessions.length === 0 && <div className="jb-know-editor__footer-empty">暂未在任何历史会话中引用此知识</div>}
@@ -259,15 +238,8 @@ function EditorFooterPanel(props: {
                     <span className="jb-know-session-row__title">{item.label}</span>
                     <span className="jb-know-session-row__id">#{item.sessionId.slice(-6)}</span>
                     {item.check !== undefined && item.check.note.trim().length > 0 && (
-                      <span className="jb-know-session-row__note">{item.check.note.trim()}</span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+                      <span className="jb-know-session-row__note">{item.check.note.trim()}</span>)}</button>
+                ))}</div>)}</div></div>)}
     </section>
   );
 }
@@ -369,15 +341,13 @@ export function KnowledgeEditorPane(props: KnowledgeEditorPaneProps): react.JSX.
       <div className="jb-know-editor__inner">
         <header className="jb-know-editor__head">
           <div className="jb-know-editor__nav-row">
-            <Button size="small" icon={<ArrowLeftOutlined />} onClick={props.onBackToBoard}>
-              {props.backLabel || '返回'}
-            </Button>
+            <Button size="small" icon={<ArrowLeftOutlined />}
+              onClick={props.onBackToBoard}>{props.backLabel || '返回'}</Button>
             <Button size="small" icon={<LinkOutlined />} title="复制当前知识的站内直达链接"
               onClick={() => void handleCopyDocLink()}>复制链接</Button>
             <KnowledgeMasteryBadge tags={node.tags} />
             {botSourceLabel.length > 0 && (
-              <span className="jb-know-editor__bot-pill" title={`来源机器人：${botSourceLabel}`}>{botSourceLabel}</span>
-            )}
+              <span className="jb-know-editor__bot-pill" title={`来源机器人：${botSourceLabel}`}>{botSourceLabel}</span>)}
             {ancestors.length > 0 && (
               <div className="jb-know-editor__breadcrumb" aria-label="所属上级文档路径">
                 <FolderOpenOutlined className="jb-know-editor__meta-icon" />
@@ -385,20 +355,13 @@ export function KnowledgeEditorPane(props: KnowledgeEditorPaneProps): react.JSX.
                   <react.Fragment key={anc.id}>
                     {idx > 0 && <span className="jb-know-editor__crumb-sep">/</span>}
                     <button type="button" className="jb-know-editor__crumb-btn" title={`打开上级：${anc.title}`}
-                      onClick={() => props.onSelectNode({ nodeId: anc.id })}>{anc.title}</button>
-                  </react.Fragment>
+                      onClick={() => props.onSelectNode({ nodeId: anc.id })}>{anc.title}</button></react.Fragment>
                 ))}
                 <Button type="link" size="small" className="jb-know-editor__promote-btn" disabled={mutatingMeta}
                   onClick={() => void handleUpdateField({ parentId: '', successMessage: '已更新所属上级知识' })}>
-                  移为顶层
-                </Button>
-              </div>
-            )}
+                  移为顶层</Button></div>)}
             {node.sourceUrl !== undefined && node.sourceUrl.length > 0 && (
-              <span className="jb-know-editor__source-pill" title={node.sourceUrl}>来源：{node.sourceUrl}</span>
-            )}
-          </div>
-
+              <span className="jb-know-editor__source-pill" title={node.sourceUrl}>来源：{node.sourceUrl}</span>)}</div>
           <div className="jb-know-editor__head-row">
             <Input className="jb-know-editor__title-input" value={doc.renderedTitle} maxLength={60}
               placeholder="输入知识条目大标题…" aria-label="知识条目标题" onChange={(ev) => doc.setTitleDraft(ev.target.value)}
@@ -409,24 +372,18 @@ export function KnowledgeEditorPane(props: KnowledgeEditorPaneProps): react.JSX.
             <Popconfirm title="确定删除此知识条目吗？" okText="确认删除" cancelText="取消"
               description="删除后将同步清理下级子内容、关联检查台账与双链。" okButtonProps={{ danger: true }}
               onConfirm={() => void handleDeleteNode()}>
-              <Button size="small" danger icon={<DeleteOutlined />} aria-label="删除知识条目" />
-            </Popconfirm>
-          </div>
-
+              <Button size="small" danger icon={<DeleteOutlined />} aria-label="删除知识条目" /></Popconfirm></div>
           <div className="jb-know-editor__meta-row">
             <div className="jb-know-editor__tags-wrap">
               <TagOutlined className="jb-know-editor__meta-icon" />
               {node.tags.map((tag) => (
                 <Tag key={tag} color="blue" closable className="jb-tag-tight" onClose={(ev) => {
-                  ev.preventDefault();
-                  void handleUpdateField({ tags: node.tags.filter((t) => t !== tag) });
+                  ev.preventDefault(); void handleUpdateField({ tags: node.tags.filter((t) => t !== tag) });
                 }}>#{tag}</Tag>
               ))}
               <Input size="small" className="jb-know-editor__tag-input" value={doc.tagDraft} placeholder="+ 标签回车…"
                 aria-label="新增知识标签" onChange={(ev) => doc.setTagDraft(ev.target.value)}
-                onPressEnter={() => void doc.addTags(node.tags, (tags) => handleUpdateField({ tags }))} />
-            </div>
-
+                onPressEnter={() => void doc.addTags(node.tags, (tags) => handleUpdateField({ tags }))} /></div>
             <div className="jb-know-editor__parent-wrap">
               <ApartmentOutlined className="jb-know-editor__meta-icon" />
               <span className="jb-know-editor__meta-label">所属上级</span>
@@ -438,36 +395,24 @@ export function KnowledgeEditorPane(props: KnowledgeEditorPaneProps): react.JSX.
                   if (pId !== node.parentId.trim()) {
                     void handleUpdateField({ parentId: pId, successMessage: '已更新所属上级知识' });
                   }
-                }} />
-            </div>
-
+                }} /></div>
             <div className="jb-know-editor__links-wrap">
               <LinkOutlined className="jb-know-editor__meta-icon" />
               <Select<string[]> mode="multiple" size="small" allowClear showSearch={{ optionFilterProp: 'label' }}
                 virtual maxTagCount="responsive" popupMatchSelectWidth={false} className="jb-know-editor__link-select"
                 placeholder="[[关联知识]] 增删双链…" aria-label="双向链接关联知识选择" value={[...linkedIds]}
-                options={linkSelectOptions} disabled={mutatingMeta} onChange={(vals) => void handleLinksChange(vals)} />
-            </div>
-          </div>
-        </header>
-
+                options={linkSelectOptions} disabled={mutatingMeta}
+                onChange={(vals) => void handleLinksChange(vals)} /></div>
+          </div></header>
         <div className="jb-know-editor__body">
-          <RichTextEditor
-            key={node.id} value={doc.renderedBody} minHeightPx={320} ariaLabel="知识库正文 Markdown 编辑器"
+          <RichTextEditor key={node.id} value={doc.renderedBody} minHeightPx={320} ariaLabel="知识库正文 Markdown 编辑器"
             placeholder="沉淀知识正文、约束规则或工具手册（支持粘贴截图/拖入附件，停手 1.2s 自动保存，Ctrl+Enter 立即保存）…"
             onChange={doc.handleBodyChange} onBlur={doc.handleBodyBlur}
-            onSubmitShortcut={() => void doc.commitBody(true)}
-          />
-        </div>
-
-        <SubitemsSection
-          node={node} allNodes={props.allNodes} onSelectNode={props.onSelectNode} onGraphMutated={props.onGraphMutated}
-        />
-        <EditorFooterPanel
-          node={node} allChecks={props.allChecks} sessionNodes={props.sessionNodes}
-          onJumpSession={({ sessionId }) => props.onJumpSession({ botId: node.botId, sessionId })}
-        />
-      </div>
+            onSubmitShortcut={() => void doc.commitBody(true)} /></div>
+        <SubitemsSection node={node} allNodes={props.allNodes}
+          onSelectNode={props.onSelectNode} onGraphMutated={props.onGraphMutated} />
+        <EditorFooterPanel node={node} allChecks={props.allChecks} sessionNodes={props.sessionNodes}
+          onJumpSession={({ sessionId }) => props.onJumpSession({ botId: node.botId, sessionId })} /></div>
     </main>
   );
 }

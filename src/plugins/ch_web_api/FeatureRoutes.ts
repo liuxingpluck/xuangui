@@ -7,8 +7,8 @@
  * 5. 核心导出：`registerFeatureRoutes`。
  * 上游调用方：`ch_web_api/Index.ts`；下游依赖：`HttpCore.ts`、`decision/Index.ts`、`utils/RecordUtils.ts`。
  */
-import * as fastifyWebsocket from '@fastify/websocket';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { Server as SocketIOServer } from 'socket.io';
 import type { Bus } from '../../Bus.ts';
 import type {
   FeishuReconnectInput, FeishuSendCardInput, KnowledgeBatchImportItem, ThinkingNodeType, VoiceAsrStreamHandle,
@@ -32,14 +32,6 @@ const NODE_TYPE_MAP = new Map<string, ThinkingNodeType>([
 const USAGE_KIND_MAP = new Map<string, 'knowledge' | 'tool' | 'constraint'>([
   ['knowledge', 'knowledge'], ['tool', 'tool'], ['constraint', 'constraint'],
 ]);
-
-/** 受控 WebSocket 连接最小接口契约。 */
-interface VoiceWsSocket {
-  readonly readyState: number;                                                     /** 套接字就绪状态码 */
-  readonly send: (data: string) => void;                                           /** 发送文本帧 */
-  readonly close: (code?: number, reason?: string) => void;                        /** 关闭连接 */
-  readonly on: (event: string, listener: (...args: unknown[]) => void) => void;    /** 注册事件监听 */
-}
 
 /** 从记录中读取可选字符串数组或有限数字字段。 */
 function readOptStrArray(record: Record<string, unknown>, key: string): readonly string[] | undefined {
@@ -66,12 +58,6 @@ function readOptIntervalMinutes(
     return rawVal;
   }
   return undefined;
-}
-
-/** 向 WebSocket 客户端安全发送 JSON 消息（仅在连接打开时发送）。 */
-function sendWsJson(socket: VoiceWsSocket, payload: Record<string, unknown>): void {
-  if (socket.readyState !== 1) return;
-  try { socket.send(JSON.stringify(payload)); } catch { /* 忽略断连异常 */ }
 }
 
 /** 统一将知识库插件异常映射为 HTTP 400/404/500 JSON 错误响应。 */
@@ -111,10 +97,11 @@ async function replyFeishuErr(reply: FastifyReply, err: unknown): Promise<undefi
 
 /** 注册知识库、思考图、定时任务、实时语音决策与飞书控制全部路由。 */
 export function registerFeatureRoutes(deps: {
-  readonly app: FastifyInstance;                                      /** Fastify 实例 */
-  readonly bus: Bus;                                                  /** 强类型总线门面 */
+  readonly app: FastifyInstance;    /** Fastify 实例 */
+  readonly bus: Bus;                /** 强类型总线门面 */
+  readonly io: SocketIOServer;      /** 共享 Socket.IO 实例 */
 }): void {
-  const { app, bus } = deps;
+  const { app, bus, io } = deps;
 
 
   // ===================================== 1. 层次化知识库与 Obsidian Vault 路由（/api/kb/*） =====================================
@@ -599,173 +586,142 @@ export function registerFeatureRoutes(deps: {
     await reply.code(200).send(result);
   });
 
-  app.register(fastifyWebsocket.default);
-  app.register(async (wsApp) => {
-    const onVoiceSocket = (rawSocket: unknown, req: FastifyRequest): void => {
-      const socket = rawSocket as VoiceWsSocket;
-      try { httpCore.assertStreamRequestAuthorized({ bus, req }); }
-      catch { socket.close(1008, 'unauthorized'); return; }
+  io.on('connection', (socket) => {
+    const reqQuery = recordUtils.toPlainObject(socket.handshake.query);
+    const ch = recordUtils.readStringField({ record: reqQuery, keys: ['channel'] }).toLowerCase();
+    const mode = recordUtils.readStringField({ record: reqQuery, keys: ['mode'] }).toLowerCase();
+    if (ch !== 'voice' && mode !== 'dictate') return;
+    const voiceOnline = httpCore.isPluginOnline({ bus, pluginName: 'voice-asr', reason: '检查 voice-asr 插件是否已启用' });
+    let botId = recordUtils.readStringField({ record: reqQuery, keys: ['botId'] });
+    let activeSessionId = recordUtils.readStringField({ record: reqQuery, keys: ['activeSessionId'] });
+    const isDictateOnly = mode === 'dictate';
+    let pendingTranscript = '';
+    let lastPartialText = '';
+    let lastSpeaking = false;
+    let hotwords: string[] = [];
+    let evaluating = false;
+    let decodeChain: Promise<void> = Promise.resolve();
 
-      const voiceOnline = httpCore.isPluginOnline({ bus, pluginName: 'voice-asr', reason: '检查 voice-asr 插件是否已启用' });
-      const reqQuery = recordUtils.toPlainObject(req.query);
-      let botId = recordUtils.readStringField({ record: reqQuery, keys: ['botId'] });
-      let activeSessionId = recordUtils.readStringField({ record: reqQuery, keys: ['activeSessionId'] });
-      const modeText = recordUtils.readStringField({ record: reqQuery, keys: ['mode'] }).toLowerCase();
-      const isDictateOnly = modeText === 'dictate';
-      let pendingTranscript = '';
-      let lastPartialText = '';
-      let lastSpeaking = false;
-      let hotwords: string[] = [];
-      let evaluating = false;
-      let decodeChain: Promise<void> = Promise.resolve();
+    let asr: VoiceAsrStreamHandle = {
+      available: false, engine: 'none', reason: 'voice-asr 插件已在配置中关闭',
+      feedPcmFloat32: () => '', isSpeaking: () => false, popSpeechSegments: () => [],
+      decodeSegmentAsync: async () => '', getText: () => '', isEndpoint: () => false,
+      reset: () => {}, free: () => {},
+    };
+    let cap: { readonly available: boolean; readonly engine: string; readonly reason: string } = {
+      available: false, engine: 'none', reason: asr.reason,
+    };
+    if (voiceOnline) {
+      asr = bus.CallFn({
+        from: 'ch_web_api', plugin: 'voiceAsr', fn: 'createStream', args: [], reason: '创建单连接语音识别流',
+      });
+      cap = bus.CallFn({
+        from: 'ch_web_api', plugin: 'voiceAsr', fn: 'getStatus', args: [], reason: '查询本地语音识别状态',
+      });
+    }
+    const cleanSpeechText = (raw: string): string => {
+      if (!voiceOnline) return raw.trim();
+      return bus.CallFn({
+        from: 'ch_web_api', plugin: 'voiceAsr', fn: 'cleanText', args: [raw, hotwords], reason: '口语清洗与热词对齐',
+      });
+    };
+    socket.emit('ready', { asrAvailable: asr.available, engine: asr.engine, asrReason: cap.reason });
 
-      let asr: VoiceAsrStreamHandle = {
-        available: false, engine: 'none', reason: 'voice-asr 插件已在配置中关闭',
-        feedPcmFloat32: () => '', isSpeaking: () => false, popSpeechSegments: () => [],
-        decodeSegmentAsync: async () => '', getText: () => '', isEndpoint: () => false,
-        reset: () => {}, free: () => {},
-      };
-      let cap: { readonly available: boolean; readonly engine: string; readonly reason: string } = {
-        available: false, engine: 'none', reason: asr.reason,
-      };
-      if (voiceOnline) {
-        asr = bus.CallFn({
-          from: 'ch_web_api', plugin: 'voiceAsr', fn: 'createStream', args: [], reason: '创建单连接语音识别流',
+    const mergePending = (seg: string): string => {
+      if (pendingTranscript.length > 0 && seg.length > 0) return `${pendingTranscript} ${seg}`;
+      return pendingTranscript.length > 0 ? pendingTranscript : seg;
+    };
+    const runDecision = async (finalSegment: string, forceFlush: boolean): Promise<void> => {
+      const combined = mergePending(cleanSpeechText(finalSegment)).slice(-MAX_PENDING_TRANSCRIPT_CHARS).trim();
+      if (combined.length === 0) return;
+      if (evaluating) { pendingTranscript = combined; return; }
+      evaluating = true;
+      socket.emit('status', { phase: 'deciding', text: combined });
+      try {
+        const result = await bus.CallFn({
+          from: 'ch_web_api', plugin: 'decision', fn: 'evaluateUtterance',
+          args: [{ botId, transcript: combined, activeSessionId }], reason: '语音流停顿后自动调用决策模型判定意图并编排会话节点',
         });
-        cap = bus.CallFn({
-          from: 'ch_web_api', plugin: 'voiceAsr', fn: 'getStatus', args: [], reason: '查询本地语音识别状态',
+        pendingTranscript = result.action === 'hold' && !forceFlush ? combined : '';
+        socket.emit('decision', { transcript: combined, pending: pendingTranscript, result });
+      } catch (err) {
+        socket.emit('voice_error', { message: recordUtils.getErrorMessage(err) });
+      } finally { evaluating = false; }
+    };
+    const dispatchCleanedUtterance = (rawSegment: string, forceFlush: boolean): void => {
+      const cleaned = cleanSpeechText(rawSegment);
+      if (cleaned.length === 0) return;
+      if (isDictateOnly) socket.emit('final', { text: cleaned });
+      else void runDecision(cleaned, forceFlush);
+    };
+    const enqueueVadSegments = (segments: readonly Float32Array[], forceFlush: boolean): void => {
+      for (const seg of segments) {
+        decodeChain = decodeChain.then(async () => {
+          try {
+            const decoded = await asr.decodeSegmentAsync(seg);
+            dispatchCleanedUtterance(decoded, forceFlush);
+          } catch (err) { socket.emit('voice_error', { message: recordUtils.getErrorMessage(err) }); }
         });
       }
-      const cleanSpeechText = (raw: string): string => {
-        if (!voiceOnline) return raw.trim();
-        return bus.CallFn({
-          from: 'ch_web_api', plugin: 'voiceAsr', fn: 'cleanText', args: [raw, hotwords], reason: '口语清洗与热词对齐',
-        });
-      };
-      sendWsJson(socket, {
-        type: 'ready', asrAvailable: asr.available, engine: asr.engine, asrReason: cap.reason,
-      });
-
-      const mergePending = (seg: string): string => {
-        if (pendingTranscript.length > 0 && seg.length > 0) return `${pendingTranscript} ${seg}`;
-        return pendingTranscript.length > 0 ? pendingTranscript : seg;
-      };
-
-      const runDecision = async (finalSegment: string, forceFlush: boolean): Promise<void> => {
-        const cleanedSeg = cleanSpeechText(finalSegment);
-        const combined = mergePending(cleanedSeg).slice(-MAX_PENDING_TRANSCRIPT_CHARS).trim();
-        if (combined.length === 0) return;
-        if (evaluating) { pendingTranscript = combined; return; }
-        evaluating = true;
-        sendWsJson(socket, { type: 'status', phase: 'deciding', text: combined });
-        try {
-          const result = await bus.CallFn({
-            from: 'ch_web_api', plugin: 'decision', fn: 'evaluateUtterance',
-            args: [{ botId, transcript: combined, activeSessionId }], reason: '语音流停顿后自动调用决策模型判定意图并编排会话节点',
-          });
-          pendingTranscript = result.action === 'hold' && !forceFlush ? combined : '';
-          sendWsJson(socket, { type: 'decision', transcript: combined, pending: pendingTranscript, result });
-        } catch (err) {
-          sendWsJson(socket, { type: 'error', message: recordUtils.getErrorMessage(err) });
-        } finally {
-          evaluating = false;
-        }
-      };
-
-      const dispatchCleanedUtterance = (rawSegment: string, forceFlush: boolean): void => {
-        const cleaned = cleanSpeechText(rawSegment);
-        if (cleaned.length === 0) return;
-        if (isDictateOnly) sendWsJson(socket, { type: 'final', text: cleaned });
-        else void runDecision(cleaned, forceFlush);
-      };
-
-      const enqueueVadSegments = (segments: readonly Float32Array[], forceFlush: boolean): void => {
-        for (const seg of segments) {
-          decodeChain = decodeChain.then(async () => {
-            try {
-              const decoded = await asr.decodeSegmentAsync(seg);
-              dispatchCleanedUtterance(decoded, forceFlush);
-            } catch (err) {
-              sendWsJson(socket, { type: 'error', message: recordUtils.getErrorMessage(err) });
-            }
-          });
-        }
-      };
-
-      socket.on('message', (rawData, isBinaryArg) => {
-        // 1. 二进制音频帧分支：灌入本地 16kHz PCM，推送 VAD 状态/实时预览并异步解码完成语段
-        if (isBinaryArg === true) {
-          if (!asr.available) return;
-          const buf = Buffer.isBuffer(rawData) ? rawData : Buffer.from(rawData as ArrayBuffer);
-          const sampleCount = Math.floor(buf.byteLength / 4);
-          if (sampleCount <= 0) return;
-          const recognized = asr.feedPcmFloat32({ samples: new Float32Array(buf.buffer, buf.byteOffset, sampleCount) });
-          const speaking = asr.isSpeaking();
-          if (speaking !== lastSpeaking) {
-            lastSpeaking = speaking;
-            sendWsJson(socket, { type: 'vad', speaking });
-          }
-          if (recognized !== lastPartialText) {
-            lastPartialText = recognized;
-            const partialText = isDictateOnly ? recognized : mergePending(recognized);
-            sendWsJson(socket, { type: 'partial', text: partialText });
-          }
-          const vadSegs = asr.popSpeechSegments(false);
-          if (vadSegs.length > 0) {
-            lastPartialText = '';
-            enqueueVadSegments(vadSegs, false);
-            return;
-          }
-          if (!asr.isEndpoint()) return;
-          const finalText = asr.getText().trim();
-          asr.reset();
-          lastPartialText = '';
-          dispatchCleanedUtterance(finalText, false);
-          return;
-        }
-
-
-        // 2. JSON 文本控制帧分支：支持切换上下文与画布热词（context）、手动文本（text）与强制刷新（flush）
-        const msgText = String(rawData).trim();
-        if (!msgText.startsWith('{')) return;
-        try {
-          const ctrl = recordUtils.toPlainObject(JSON.parse(msgText) as unknown);
-          const msgType = recordUtils.readStringField({ record: ctrl, keys: ['type'] });
-          if (msgType === 'context') {
-            const nextBot = recordUtils.readStringField({ record: ctrl, keys: ['botId'] });
-            if (nextBot.length > 0) botId = nextBot;
-            activeSessionId = recordUtils.readStringField({ record: ctrl, keys: ['activeSessionId'] });
-            const nextHotwords = readOptStrArray(ctrl, 'hotwords');
-            if (nextHotwords !== undefined) hotwords = nextHotwords.slice(0, 40);
-            return;
-          }
-          if (msgType === 'text') {
-            const spoken = recordUtils.readStringField({ record: ctrl, keys: ['text'] });
-            if (spoken.length > 0) void runDecision(spoken, ctrl.force === true);
-            return;
-          }
-          if (msgType !== 'flush') return;
-          if (asr.available) {
-            const flushedSegs = asr.popSpeechSegments(true);
-            if (flushedSegs.length > 0) {
-              lastPartialText = '';
-              enqueueVadSegments(flushedSegs, true);
-              decodeChain = decodeChain.then(() => { sendWsJson(socket, { type: 'flushed' }); });
-              return;
-            }
-            const currentPartial = asr.getText();
-            asr.reset();
-            lastPartialText = '';
-            dispatchCleanedUtterance(currentPartial, true);
-            decodeChain = decodeChain.then(() => { sendWsJson(socket, { type: 'flushed' }); });
-          } else {
-            sendWsJson(socket, { type: 'flushed' });
-          }
-        } catch { /* 忽略格式损坏的控制帧 */ }
-      });
-      socket.on('close', () => { asr.free(); });
     };
-    Reflect.apply(wsApp.get, wsApp, ['/api/voice/stream', { websocket: true }, onVoiceSocket]);
+
+    socket.on('audio', (rawData: unknown) => {
+      if (!asr.available) return;
+      let buf: Buffer;
+      if (Buffer.isBuffer(rawData)) buf = rawData;
+      else if (rawData instanceof ArrayBuffer) buf = Buffer.from(rawData);
+      else if (ArrayBuffer.isView(rawData)) buf = Buffer.from(rawData.buffer, rawData.byteOffset, rawData.byteLength);
+      else return;
+      const sampleCount = Math.floor(buf.byteLength / 4);
+      if (sampleCount <= 0) return;
+      const recognized = asr.feedPcmFloat32({ samples: new Float32Array(buf.buffer, buf.byteOffset, sampleCount) });
+      const speaking = asr.isSpeaking();
+      if (speaking !== lastSpeaking) { lastSpeaking = speaking; socket.emit('vad', { speaking }); }
+      if (recognized !== lastPartialText) {
+        lastPartialText = recognized;
+        socket.emit('partial', { text: isDictateOnly ? recognized : mergePending(recognized) });
+      }
+      const vadSegs = asr.popSpeechSegments(false);
+      if (vadSegs.length > 0) { lastPartialText = ''; enqueueVadSegments(vadSegs, false); return; }
+      if (!asr.isEndpoint()) return;
+      const finalText = asr.getText().trim();
+      asr.reset();
+      lastPartialText = '';
+      dispatchCleanedUtterance(finalText, false);
+    });
+    socket.on('context', (rawCtrl: unknown) => {
+      const ctrl = recordUtils.toPlainObject(rawCtrl);
+      const nextBot = recordUtils.readStringField({ record: ctrl, keys: ['botId'] });
+      if (nextBot.length > 0) botId = nextBot;
+      activeSessionId = recordUtils.readStringField({ record: ctrl, keys: ['activeSessionId'] });
+      const nextHotwords = readOptStrArray(ctrl, 'hotwords');
+      if (nextHotwords !== undefined) {
+        hotwords = nextHotwords.slice(0, 40);
+        asr.setHotwords?.(hotwords);
+      }
+    });
+    socket.on('text', (rawCtrl: unknown) => {
+      const ctrl = recordUtils.toPlainObject(rawCtrl);
+      const spoken = recordUtils.readStringField({ record: ctrl, keys: ['text'] });
+      if (spoken.length > 0) void runDecision(spoken, ctrl.force === true);
+    });
+    socket.on('flush', (ack?: unknown) => {
+      const finish = (): void => { if (typeof ack === 'function') (ack as () => void)(); };
+      if (!asr.available) { finish(); return; }
+      const flushedSegs = asr.popSpeechSegments(true);
+      if (flushedSegs.length > 0) {
+        lastPartialText = '';
+        enqueueVadSegments(flushedSegs, true);
+        decodeChain = decodeChain.then(finish);
+        return;
+      }
+      const currentPartial = asr.getText();
+      asr.reset();
+      lastPartialText = '';
+      dispatchCleanedUtterance(currentPartial, true);
+      decodeChain = decodeChain.then(finish);
+    });
+    socket.on('disconnect', () => { asr.free(); });
   });
 
 

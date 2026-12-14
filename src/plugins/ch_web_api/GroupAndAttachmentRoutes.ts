@@ -1,6 +1,6 @@
 /**
  * 积木 AI HTTP 渠道多 AI 群聊广播路由与全站附件托管路由（归属 `ch_web_api` 插件目录）：
- * 1. 多 AI 群聊（`/api/groups*` 与 `/api/chat/events` SSE）：群聊 CRUD、双轨扇出（本机模型 / 长轮询 / Webhook）与多轮互聊；
+ * 1. 多 AI 群聊（`/api/groups*` 与 `chat` Socket.IO 主题）：群聊 CRUD、双轨扇出（本机模型 / 长轮询 / Webhook）与多轮互聊；
  * 2. 全站附件托管（`/api/attachments*`）：100 MiB Base64 原子落盘、SVG/HTML 强制下载、PathGuard 边界与 `?token=` 鉴权；
  * 3. 核心导出：`registerGroupAndAttachmentRoutes`（返回 `handleRelayGroupReply` 供中继路由联动回写）。
  */
@@ -8,6 +8,7 @@ import * as crypto from 'node:crypto';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { Server as SocketIOServer } from 'socket.io';
 import type { Bus } from '../../Bus.ts';
 import { createGroupFlow } from '../../flow/C3_Group.ts';
 import * as tracer from '../../trace/Tracer.ts';
@@ -292,15 +293,17 @@ async function sendAttachmentBytes(
 }
 
 
-// ======================================= 2. 多 AI 群聊、全站聊天 SSE 与附件托管路由注册 =======================================
+// ======================================= 2. 多 AI 群聊、全站聊天实时推送与附件托管路由注册 =======================================
 
-/** 注册多 AI 群聊路由、全站聊天 SSE 流及全站附件托管路由。 */
+/** 注册多 AI 群聊路由、全站聊天 Socket.IO 主题及全站附件托管路由。 */
 export function registerGroupAndAttachmentRoutes(deps: {
-  readonly app: FastifyInstance;                                                  /** Fastify 实例 */
-  readonly bus: Bus;                                                              /** 强类型总线门面 */
-  readonly notifyRelayWaiters: (input: { readonly workerId: string }) => void;    /** 唤醒中继等待器 */
+  readonly app: FastifyInstance;                                                           /** Fastify 实例 */
+  readonly bus: Bus;                                                                       /** 强类型总线门面 */
+  readonly io: SocketIOServer;                                                             /** 共享 Socket.IO 实例 */
+  readonly registerTopic: (topic: string, init: () => Record<string, unknown>) => void;    /** 登记主题首帧推送 */
+  readonly notifyRelayWaiters: (input: { readonly workerId: string }) => void;             /** 唤醒中继等待器 */
 }): { readonly handleRelayGroupReply: relayRoutes.GroupReplyHandler } {
-  const { app, bus, notifyRelayWaiters } = deps;
+  const { app, bus, io, notifyRelayWaiters } = deps;
   const auth = httpCore.createAuthRouter(app, bus);
   const attRoute = (fn: (req: FastifyRequest, reply: FastifyReply) => Promise<void>) => (
     async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
@@ -315,14 +318,11 @@ export function registerGroupAndAttachmentRoutes(deps: {
     }
   );
 
-  // 1. 全站聊天 SSE 实时流与群聊流控
-  const broadcast = httpCore.注册事件流({
-    app, bus, path: '/api/chat/events',
-    initial: () => ({ ready: { ok: true }, typing_snapshot: boardUtils.readAllActiveTypersSnapshot() }),
-  });
-  const unsubChat = boardUtils.subscribeChatMessageEvents((p) => broadcast({ event: 'message_created', payload: p }));
-  const unsubTyping = boardUtils.subscribeChatTypingEvents((p) => broadcast({ event: 'typing_changed', payload: p }));
-  const unsubUi = boardUtils.subscribeUiControlCommands((p) => broadcast({ event: 'ui_command', payload: p }));
+  // 1. 全站聊天 Socket.IO 实时主题与群聊流控
+  deps.registerTopic('chat', () => ({ 'chat:typing_snapshot': boardUtils.readAllActiveTypersSnapshot() }));
+  const unsubChat = boardUtils.subscribeChatMessageEvents((p) => { io.to('chat').emit('chat:message_created', p); });
+  const unsubTyping = boardUtils.subscribeChatTypingEvents((p) => { io.to('chat').emit('chat:typing_changed', p); });
+  const unsubUi = boardUtils.subscribeUiControlCommands((p) => { io.to('chat').emit('chat:ui_command', p); });
   app.addHook('onClose', async () => { unsubChat(); unsubTyping(); unsubUi(); });
   const { fanOutGroupMessage, acceptMemberReply } = createGroupFlow({ bus, notifyRelayWaiters });
 

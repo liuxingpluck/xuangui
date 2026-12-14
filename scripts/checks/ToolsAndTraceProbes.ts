@@ -10,6 +10,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type * as larkSdk from '@larksuiteoapi/node-sdk';
 import type * as fastify from 'fastify';
+import { io as ioClient } from 'socket.io-client';
+import type { Socket as ServerSocket } from 'socket.io';
 import type { JimuApp } from '../../src/Bus.ts';
 import * as harnessPrompt from '../../src/plugins/bots/HarnessPrompt.ts';
 import * as sessionPathGuard from '../../src/plugins/builtin-tools/FileAndCmdOps.ts';
@@ -215,10 +217,7 @@ export async function 检查内建工具与开发路由({ errors, getFastify }: 
 
     const uiClients = await api.post('/api/ui/action', { action: 'clients' });
     ok(uiClients.status === 200 && uiClients.body.ok === true && Array.isArray(uiClients.body.clients), '[xgai_ui clients 异常]');
-    const uiSync = await api.post('/api/ui/sync', { clientId: 'missing' });
-    const uiReply = await api.post('/api/ui/reply', { requestId: 'none', ok: true });
-    ok(uiSync.status === 200 && uiReply.status === 200 && httpTrace.是否静默轮询请求({ method: 'GET', pathname: '/api/ui/events' }) &&
-      httpTrace.是否静默轮询请求({ method: 'POST', pathname: '/api/ui/sync' }), '[xgai_ui 桥接路由或静默配置异常]');
+    ok(httpTrace.是否静默轮询请求({ method: 'GET', pathname: '/api/socket.io/' }), '[Socket.IO 静默路径配置异常]');
     const extUiSess = h.createProbeSession(app, 'demo-bot', 'web');
     extUiSess.写入扩展数据({ key: 'sessionAudience', value: 'external' });
     const [extUiRes, ownerUiRes] = await h.withRunning([extUiSess, frontSess], () => Promise.all([
@@ -227,6 +226,65 @@ export async function 检查内建工具与开发路由({ errors, getFastify }: 
     ]));
     ok(extUiRes.isError && !ownerUiRes.isError && ownerUiRes.text.includes('"clients"'),
       `[xgai_ui 权限与执行校验失败] ext=${String(extUiRes.isError)} owner=${String(ownerUiRes.isError)} ${ownerUiRes.text}`);
+
+    // 4.1 实时 Socket.IO 双向桥接（ui:sync + ui:cmd Ack）与远端 ?token= 拒绝校验
+    const sioTok = 'probe-sio-secret';
+    await h.withProbeApp({
+      prefix: 'jimu-ui-sio-',
+      configYaml: `${h.DEFAULT_PROBE_YAML}\nserver: { enabled: true, host: 127.0.0.1, port: 0, token: ${sioTok} }`,
+      extra: { scheduler: { autoStart: false } },
+    }, async ({ app: sioApp }) => {
+      const base = h.busRead(sioApp, 'webApi', 'baseUrl');
+      const mkFakeSock = (handshake: Record<string, unknown>) => ({ handshake }) as unknown as ServerSocket;
+      ok(!httpTrace.isSocketIoAuthorized(sioApp.bus, mkFakeSock({
+        address: h.REMOTE_IP, headers: {}, auth: {}, query: { token: sioTok },
+      })), '[Socket.IO 远端 ?token= 应被拒绝]');
+      ok(httpTrace.isSocketIoAuthorized(sioApp.bus, mkFakeSock({
+        address: h.REMOTE_IP, headers: {}, auth: { token: sioTok }, query: {},
+      })), '[Socket.IO 远端 auth.token 应放行]');
+
+      const badSock = ioClient(base, {
+        path: '/api/socket.io', reconnection: false, auth: { token: 'wrong-tok' }, query: { token: sioTok },
+      });
+      const rejected = await new Promise<boolean>((resolve) => {
+        const tm = setTimeout(() => resolve(false), 3000);
+        badSock.once('connect', () => { clearTimeout(tm); resolve(false); });
+        badSock.once('connect_error', () => { clearTimeout(tm); resolve(true); });
+      });
+      badSock.disconnect();
+      ok(rejected, '[Socket.IO 错令牌携带 ?token= 未被拒绝]');
+
+      const uiSock = ioClient(base, { path: '/api/socket.io', reconnection: false, auth: { token: sioTok } });
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const tm = setTimeout(() => reject(new Error('ui_sock_timeout')), 3000);
+          uiSock.once('connect', () => { clearTimeout(tm); resolve(); });
+          uiSock.once('connect_error', (err) => { clearTimeout(tm); reject(err); });
+        });
+        uiSock.on('ui:cmd', (_cmd: unknown, ack?: (res: Record<string, unknown>) => void) => {
+          ack?.({ ok: true, result: { title: 'ProbeUI' } });
+        });
+        uiSock.emit('ui:sync', {
+          clientId: 'probe_pc', platform: 'pc', title: 'ProbeUI', urlPath: '/', viewport: { width: 1280, height: 800 },
+        });
+        const postUi = async (payload: Record<string, unknown>) => {
+          const resp = await fetch(`${base}/api/ui/action`, {
+            method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${sioTok}` },
+            body: JSON.stringify(payload),
+          });
+          return (await resp.json()) as Record<string, unknown>;
+        };
+        let listCount = 0;
+        await h.waitUntil(async () => {
+          const res = await postUi({ action: 'clients' });
+          listCount = typeof res.count === 'number' ? res.count : 0;
+          return listCount === 1;
+        }, 3000);
+        const inspected = await postUi({ action: 'inspect' });
+        ok(listCount === 1 && inspected.ok === true && inspected.title === 'ProbeUI',
+          `[Socket.IO ui:sync/ui:cmd 校验失败] count=${String(listCount)} title=${String(inspected.title)}`);
+      } finally { uiSock.disconnect(); }
+    });
 
     const aLoc = await api.get('/api/approvals');
     ok(aLoc.status === 200 && aLoc.body.ok === true && Array.isArray(aLoc.body.items), '[GET /api/approvals 异常]');

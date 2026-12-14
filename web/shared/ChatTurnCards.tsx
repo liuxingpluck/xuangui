@@ -87,36 +87,27 @@ function SingleToolExecCard(props: {
       <button type="button" className="jb-tool-exec__head" aria-expanded={expanded}
         onClick={() => setExpanded((prev) => !prev)}>
         <span className="jb-tool-exec__caret" aria-hidden="true">
-          {expanded ? <antdIcons.DownOutlined /> : <antdIcons.RightOutlined />}
-        </span>
+          {expanded ? <antdIcons.DownOutlined /> : <antdIcons.RightOutlined />}</span>
         <antdIcons.ToolOutlined className="jb-tool-exec__icon" />
         <span className="jb-tool-exec__name">{tool.name}</span>
         <antd.Tag color={statusColor} className="jb-tool-exec__status">{statusText}</antd.Tag>
-        <span className="jb-tool-exec__args-preview" title={compactArgs}>{compactArgs}</span>
-      </button>
+        <span className="jb-tool-exec__args-preview" title={compactArgs}>{compactArgs}</span></button>
       {expanded && (
         <div className="jb-tool-exec__body">
           <div className="jb-tool-exec__section">
             <div className="jb-tool-exec__section-head">
               <span>请求入参（JSON）</span>
               <antd.Button type="text" size="small" icon={<antdIcons.CopyOutlined />}
-                onClick={() => handleCopy(prettyArgs, '工具入参')}>复制</antd.Button>
-            </div>
-            <pre className="jb-tool-exec__pre">{prettyArgs}</pre>
-          </div>
+                onClick={() => handleCopy(prettyArgs, '工具入参')}>复制</antd.Button></div>
+            <pre className="jb-tool-exec__pre">{prettyArgs}</pre></div>
           <div className="jb-tool-exec__section">
             <div className="jb-tool-exec__section-head">
               <span>返回结果</span>
               {tool.hasResult && (
                 <antd.Button type="text" size="small" icon={<antdIcons.CopyOutlined />}
-                  onClick={() => handleCopy(formattedResult, '工具返回结果')}>复制</antd.Button>
-              )}
-            </div>
+                  onClick={() => handleCopy(formattedResult, '工具返回结果')}>复制</antd.Button>)}</div>
             {tool.hasResult && <pre className="jb-tool-exec__pre jb-tool-exec__pre--result">{formattedResult}</pre>}
-            {!tool.hasResult && <div className="jb-tool-exec__empty">尚未收到该工具调用的返回结果</div>}
-          </div>
-        </div>
-      )}
+            {!tool.hasResult && <div className="jb-tool-exec__empty">尚未收到该工具调用的返回结果</div>}</div></div>)}
     </div>
   );
 }
@@ -193,19 +184,13 @@ export function UserTurnCard(props: BaseTurnCardProps & {
   const longPressHandlers = useLongPressGesture(props.onLongPress);
   const rawBubble = (
     <div className="jb-user-bubble" {...longPressHandlers}>
-      {props.quoteLine}
-      {props.mentionHeader}
-      {props.markdownText && <markdownBody.MarkdownBody markdownText={props.markdownText} />}
-    </div>
+      {props.quoteLine}{props.mentionHeader}
+      {props.markdownText && <markdownBody.MarkdownBody markdownText={props.markdownText} />}</div>
   );
   return (
     <TurnShell {...props} defaultClass="jb-turn jb-turn--user">
-      {props.wrapBubble ? props.wrapBubble(rawBubble) : rawBubble}
-      {props.typingIndicator}
-      <div className="jb-turn__foot">
-        {props.clockStr && <span>{props.clockStr}</span>}
-        {props.footerExtra}
-      </div>
+      {props.wrapBubble ? props.wrapBubble(rawBubble) : rawBubble}{props.typingIndicator}
+      <div className="jb-turn__foot">{props.clockStr && <span>{props.clockStr}</span>}{props.footerExtra}</div>
     </TurnShell>
   );
 }
@@ -232,8 +217,7 @@ export function AssistantTurnCard(props: BaseTurnCardProps & {
     <div className="jb-assistant-card" {...longPressHandlers}>
       {props.quoteLine}
       {hasTools && props.tools && <ToolExecutionList tools={props.tools} compact={props.compactTools} />}
-      {hasBody && <markdownBody.MarkdownBody markdownText={props.markdownText} />}
-    </div>
+      {hasBody && <markdownBody.MarkdownBody markdownText={props.markdownText} />}</div>
   );
   return (
     <TurnShell {...props} defaultClass="jb-turn jb-turn--assistant">
@@ -243,15 +227,11 @@ export function AssistantTurnCard(props: BaseTurnCardProps & {
           {cleanClock && <span>{cleanClock}</span>}
           {modelName && <span className="jb-turn__foot-model" title={modelTitle}>{modelName}</span>}
           <thinkingEffortSelect.ThinkingEffortBadge effort={props.thinkingEffort} showMutedIconWhenNone compact />
-          {props.statusTagLabel && (
-            <antd.Tag color={props.statusTagColor || 'default'} className="jb-tag-tight">
-              {props.statusTagLabel}
-            </antd.Tag>
-          )}
+          {props.statusTagLabel && <antd.Tag color={props.statusTagColor || 'default'} className="jb-tag-tight">
+            {props.statusTagLabel}</antd.Tag>}
           {props.footerContent}
           {props.headActions !== undefined && <span className="jb-turn__foot-actions">{props.headActions}</span>}
-        </div>
-      )}
+        </div>)}
     </TurnShell>
   );
 }
@@ -271,22 +251,12 @@ export function ToolResultTurnCard(props: BaseTurnCardProps & {
           <span className="jb-assistant-card__who">
             <antdIcons.ToolOutlined />
             {props.statusTagColor && (
-              <>
-                <antd.Tag color={props.statusTagColor} className="jb-tag-tight">{props.statusLabel}</antd.Tag>
-                {cleanCall && <span className="jb-mono-chip">{cleanCall}</span>}
-              </>
-            )}
-            {!props.statusTagColor && <span>{props.statusLabel}{cleanCall && ` ${cleanCall}`}</span>}
-          </span>
-          {hasMeta && (
-            <span className="jb-assistant-card__meta">
-              {props.metaExtra}
-              {props.clockStr && <span>{props.clockStr}</span>}
-            </span>
-          )}
-        </div>
-        <pre className={toolClass}>{props.text}</pre>
-      </div>
+              <><antd.Tag color={props.statusTagColor} className="jb-tag-tight">{props.statusLabel}</antd.Tag>
+                {cleanCall && <span className="jb-mono-chip">{cleanCall}</span>}</>)}
+            {!props.statusTagColor && <span>{props.statusLabel}{cleanCall && ` ${cleanCall}`}</span>}</span>
+          {hasMeta && <span className="jb-assistant-card__meta">
+            {props.metaExtra}{props.clockStr && <span>{props.clockStr}</span>}</span>}</div>
+        <pre className={toolClass}>{props.text}</pre></div>
     </TurnShell>
   );
 }

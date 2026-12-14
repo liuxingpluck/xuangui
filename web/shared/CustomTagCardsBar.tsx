@@ -179,9 +179,7 @@ export function CustomTagCardsBar(props: CustomTagCardsBarProps): react.JSX.Elem
   return (
     <div className="jb-custom-tag-cards" role="region" aria-label="自定义标签筛选卡片栏">
       <button type="button" className="jb-custom-tag-cards__item" data-active={isAllActive}
-        onClick={() => props.onApplyFilter({ tags: [], category: '' })}>
-        <span>全部</span>
-      </button>
+        onClick={() => props.onApplyFilter({ tags: [], category: '' })}><span>全部</span></button>
       {visibleCards.map((card) => {
         const active = isCardMatched(card, props.activeTags, props.activeTagMode, props.activeCategory);
         const cardMode: CustomTagMatchMode = card.tagMode === 'or' ? 'or' : 'and';
@@ -195,32 +193,23 @@ export function CustomTagCardsBar(props: CustomTagCardsBarProps): react.JSX.Elem
                 else props.onApplyFilter({ tags: card.tags, tagMode: cardMode, category: card.category });
               }}>
               <span className="jb-custom-tag-cards__name">{card.name}</span>
-              {card.tags.length > 1 && (
-                <>
-                  <span className="jb-custom-tag-cards__mode" data-mode={cardMode}>{modeLabel}</span>
-                  <span className="jb-custom-tag-cards__badge">{String(card.tags.length)}</span>
-                </>
-              )}
-            </button>
-            {!showPresets && (
-              <button type="button" className="jb-custom-tag-cards__del" aria-label={`删除卡片 ${card.name}`}
-                disabled={removingId === card.id} title="移除此筛选卡片"
-                onClick={() => void handleRemoveCard(card.id)}>×</button>
-            )}
-          </div>
+              {card.tags.length > 1 && (<>
+                <span className="jb-custom-tag-cards__mode" data-mode={cardMode}>{modeLabel}</span>
+                <span className="jb-custom-tag-cards__badge">{String(card.tags.length)}</span></>)}</button>
+            {!showPresets && <button type="button" className="jb-custom-tag-cards__del" aria-label={`删除卡片 ${card.name}`}
+              disabled={removingId === card.id} title="移除此筛选卡片"
+              onClick={() => void handleRemoveCard(card.id)}>×</button>}</div>
         );
       })}
       <button type="button" className="jb-custom-tag-cards__add" onClick={() => setModalOpen(true)}>
-        <antdIcons.PlusOutlined /><span>自定义标签卡片</span>
-      </button>
+        <antdIcons.PlusOutlined /><span>自定义标签卡片</span></button>
       <antd.Modal title="新建自定义标签筛选卡片" open={modalOpen} confirmLoading={saving} okText="保存卡片" cancelText="取消"
         onCancel={() => { if (!saving) setModalOpen(false); }} onOk={() => void handleSaveCard()}
         okButtonProps={{ disabled: saveDisabled }}>
         <div className="jb-modal-form">
           <ModalField label="卡片名称（如：商业变现 / 核心规范 / 待拍板）">
             <antd.Input maxLength={32} value={draft.name} placeholder="输入快捷筛选卡片名称…"
-              onChange={(ev) => setDraft((p) => ({ ...p, name: ev.target.value }))} />
-          </ModalField>
+              onChange={(ev) => setDraft((p) => ({ ...p, name: ev.target.value }))} /></ModalField>
           <ModalField label="包含 #标签（可多选或输入新标签回车）">
             <antd.Select<string[]> mode="tags" className="jb-full-width" value={[...draft.tags]}
               options={props.availableTags.map((t) => ({ value: t, label: `#${t}` }))} placeholder="选择或输入 #标签…"
@@ -232,19 +221,11 @@ export function CustomTagCardsBar(props: CustomTagCardsBarProps): react.JSX.Elem
               if (rawVal === 'and' || rawVal === 'or') setDraft((p) => ({ ...p, tagMode: rawVal }));
             }}>
               <antd.Radio value="and">同时包含全部标签（且 AND）</antd.Radio>
-              <antd.Radio value="or">包含任一标签（或 OR）</antd.Radio>
-            </antd.Radio.Group>
-          </ModalField>
-          {props.availableCategories !== undefined && (
-            <ModalField label="可选绑定分类">
-              <antd.AutoComplete allowClear className="jb-full-width" value={draft.category}
-                options={props.availableCategories.map((c) => ({ value: c, label: c }))}
-                placeholder="不限分类（或选择/输入自定义分类）…"
-                onChange={(category) => setDraft((p) => ({ ...p, category }))} />
-            </ModalField>
-          )}
-        </div>
-      </antd.Modal>
-    </div>
+              <antd.Radio value="or">包含任一标签（或 OR）</antd.Radio></antd.Radio.Group></ModalField>
+          {props.availableCategories !== undefined && <ModalField label="可选绑定分类">
+            <antd.AutoComplete allowClear className="jb-full-width" value={draft.category}
+              options={props.availableCategories.map((c) => ({ value: c, label: c }))}
+              placeholder="不限分类（或选择/输入自定义分类）…"
+              onChange={(category) => setDraft((p) => ({ ...p, category }))} /></ModalField>}</div></antd.Modal></div>
   );
 }

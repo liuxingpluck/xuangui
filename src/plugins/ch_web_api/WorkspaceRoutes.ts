@@ -2,10 +2,11 @@
  * 积木 AI HTTP 渠道多工作区、工作清单与聚焦画布路由（归属 `ch_web_api` 插件目录）：
  * 1. 工作区路由（`/api/workspaces*`）：列表、安全新建、受控文件清单、会话树形地图与任意节点分叉；
  * 2. 工作清单路由（`/api/checklist/*`）：轻量修订元数据、任务与记录块全套增删改查；
- * 3. 聚焦画布路由（`/api/focus/*`）：零 CPU SSE 实时变更推送与 6 种卡片交互持久化；
+ * 3. 聚焦画布路由（`/api/focus/*`）：Socket.IO 实时变更推送与 6 种卡片交互持久化；
  * 4. 核心导出：`registerWorkspaceAndBoardRoutes`。
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { Server as SocketIOServer } from 'socket.io';
 import type { Bus } from '../../Bus.ts';
 import { handleWorkspaceAgentReply } from '../../flow/E2_AgentReply.ts';
 import * as tracer from '../../trace/Tracer.ts';
@@ -111,8 +112,10 @@ function readOptionalSeedBlocks(rawBlocks: unknown): ChecklistSeedBlockInput[] |
 
 /** 注册多工作区、工作清单与聚焦画布全部 HTTP 路由。 */
 export function registerWorkspaceAndBoardRoutes(deps: {
-  readonly app: FastifyInstance;    /** Fastify 实例 */
-  readonly bus: Bus;                /** 强类型总线门面 */
+  readonly app: FastifyInstance;                                                           /** Fastify 实例 */
+  readonly bus: Bus;                                                                       /** 强类型总线门面 */
+  readonly io: SocketIOServer;                                                             /** 共享 Socket.IO 实例 */
+  readonly registerTopic: (topic: string, init: () => Record<string, unknown>) => void;    /** 登记主题首帧推送 */
 }): void {
   const { app, bus } = deps;
   const auth = httpCore.createAuthRouter(app, bus);
@@ -317,10 +320,10 @@ export function registerWorkspaceAndBoardRoutes(deps: {
   }));
 
 
-  // 3. 注册聚焦画布 SSE 推送与卡片交互路由（/api/focus/*）
-  const broadcast = httpCore.注册事件流({ app, bus, path: '/api/focus/events', initial: () => ({ ready: { ok: true } }) });
-  const unsub1 = focusBoardUtils.subscribeFocusChanges((payload) => broadcast({ event: 'focus_changed', payload }));
-  const unsub2 = focusBoardUtils.subscribeFocusViewport((payload) => broadcast({ event: 'focus_viewport', payload }));
+  // 3. 注册聚焦画布 Socket.IO 推送与卡片交互路由（/api/focus/*）
+  deps.registerTopic('focus', () => ({ 'focus:ready': { ok: true } }));
+  const unsub1 = focusBoardUtils.subscribeFocusChanges((p) => { deps.io.to('focus').emit('focus:changed', p); });
+  const unsub2 = focusBoardUtils.subscribeFocusViewport((p) => { deps.io.to('focus').emit('focus:viewport', p); });
   app.addHook('onClose', async () => { unsub1(); unsub2(); });
 
   auth.get('/api/focus/:botId', (req) => {

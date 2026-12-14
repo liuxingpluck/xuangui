@@ -6,12 +6,15 @@
  * 上游调用方：`src/flow/A1_Main.ts`、`scripts/checks/`；
  * 下游依赖：`HttpCore.ts`、`StaticServe.ts` 及全部 7 组 `*Routes.ts` 路由模块。
  */
+import * as fs from 'node:fs';
+import * as https from 'node:https';
 import * as cordis from 'cordis';
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import * as fastify from 'fastify';
 import type { Bus } from '../../Bus.ts';
 import type { ModuleManifest } from '../../types/Types.ts';
 import * as configParser from '../../utils/ConfigUtils.ts';
+import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as apiRoutes from './ApiRoutes.ts';
 import * as featureRoutes from './FeatureRoutes.ts';
 import * as groupAndAttachmentRoutes from './GroupAndAttachmentRoutes.ts';
@@ -55,7 +58,7 @@ export class WebApiChannel extends cordis.Service {
     emits: [],
     listens: [
       { event: 'relay/inbox-created', handler: 'wakeRelayWaiters', description: '收到中继新消息事件后立即唤醒对应长轮询等待器' },
-      { event: 'resources/config-reloaded', handler: 'onConfigReloaded', description: '磁盘或界面配置热重载后通过零 CPU SSE 推送前端刷新' },
+      { event: 'resources/config-reloaded', handler: 'onConfigReloaded', description: '配置热重载后经 Socket.IO 推送前端刷新' },
       { event: 'session/before-tool', handler: '检查客户工具权限', description: '外部客户沙箱会话工具白名单与单次交卷幂等门禁' },
       { event: 'session/after-model', handler: '检查客户答复是否提交', description: '拦截外部会话未调 submit_reply 的停跑并提醒' },
     ],
@@ -71,6 +74,7 @@ export class WebApiChannel extends cordis.Service {
   port: number;
   baseUrl: string;
   private readonly app: fastify.FastifyInstance;
+  private httpsServer: https.Server | undefined;
 
   /** 构造 HTTP 渠道插件：按 Drizzle 单源注册偏好表、装配 Fastify 路由并绑定卸载清理。 */
   constructor(
@@ -97,21 +101,22 @@ export class WebApiChannel extends cordis.Service {
       args: [{ plugin: 'ch_web_api', table: webPreferencesTable }], reason: '初始化：按 Drizzle Schema 单源注册前端引导与界面偏好持久化表',
     });
 
-    this.app = fastify.fastify({ logger: false, bodyLimit: MAX_HTTP_BODY_BYTES });
+    this.app = fastify.fastify({ logger: false, bodyLimit: MAX_HTTP_BODY_BYTES, forceCloseConnections: true });
+    const { io, registerTopic } = httpCore.创建实时网关({ app: this.app, bus: this.bus });
     httpCore.挂载请求日志钩子({ app: this.app, bus: this.bus });
     staticServe.挂载前端静态路由({ app: this.app, webDistDir, mobileWebDistDir });
     const configSyncHandle = apiRoutes.registerApiAndSystemRoutes({
-      app: this.app, bus: this.bus, getPort: () => this.port, appVersion,
+      app: this.app, bus: this.bus, io, registerTopic, getPort: () => this.port, appVersion,
     });
     this.bus.On({
       module: 'ch_web_api', event: 'resources/config-reloaded', handlerName: 'onConfigReloaded',
-      reason: '监听配置热重载并经 SSE 通知已打开的设置页同步',
+      reason: '监听配置热重载并经 Socket.IO 通知已打开的设置页同步',
       handler: () => { configSyncHandle.notifyConfigReloaded(); },
     });
     const disposeExternalGuard = workspaceAgentReply.mountExternalReplyGuard(this.bus);
     this.ctx.effect(() => () => { disposeExternalGuard(); });
 
-    const routeDeps = { app: this.app, bus: this.bus };
+    const routeDeps = { app: this.app, bus: this.bus, io, registerTopic };
     workspaceRoutes.registerWorkspaceAndBoardRoutes(routeDeps);
     sessionRoutes.registerSessionRoutes(routeDeps);
     featureRoutes.registerFeatureRoutes(routeDeps);
@@ -124,16 +129,41 @@ export class WebApiChannel extends cordis.Service {
     shareRoutes.registerShareRoutes(routeDeps);
     modelTreeRoutes.registerModelTreeRoutes(routeDeps);
     uiBridgeRoutes.registerUiBridgeRoutes(routeDeps);
-    this.ctx.effect(() => async () => { await this.app.close(); });
+    this.ctx.effect(() => async () => {
+      if (this.httpsServer) {
+        const srv = this.httpsServer;
+        this.httpsServer = undefined;
+        await new Promise<void>((resolve) => { srv.close(() => { resolve(); }); });
+      }
+      await this.app.close();
+    });
   }
 
-  /** 启动监听：绑定并启动 Fastify TCP 端口监听，兼容 port=0 临时端口并更新实际端口号。 */
+  /** 启动监听：绑定并启动 Fastify TCP 端口监听，并按配置可选开启同进程局域网 HTTPS 端口。 */
   async startListening(): Promise<void> {
     await this.app.listen({ host: this.host, port: this.port });
     const addr = this.app.server.address();
     if (addr !== null && typeof addr !== 'string') {
       this.port = addr.port;
       this.baseUrl = `http://${this.host}:${String(this.port)}`;
+    }
+    const cfg = httpCore.readConfig(this.bus, '读取可选局域网 HTTPS TLS 端口与证书路径');
+    const srvCfg = recordUtils.toPlainObject(cfg.raw.server);
+    let httpsPort = 0;
+    if (typeof srvCfg.https_port === 'number' && Number.isInteger(srvCfg.https_port)) httpsPort = srvCfg.https_port;
+    const certPath = recordUtils.readStringField({ record: srvCfg, keys: ['tls_cert', 'tlsCert'] });
+    const keyPath = recordUtils.readStringField({ record: srvCfg, keys: ['tls_key', 'tlsKey'] });
+    if (httpsPort > 0 && certPath && keyPath && fs.existsSync(certPath) && fs.existsSync(keyPath)) {
+      const tlsSrv = https.createServer(
+        { cert: fs.readFileSync(certPath), key: fs.readFileSync(keyPath) },
+        (req, res) => { this.app.server.emit('request', req, res); },
+      );
+      tlsSrv.on('upgrade', (req, socket, head) => { this.app.server.emit('upgrade', req, socket, head); });
+      await new Promise<void>((resolve, reject) => {
+        tlsSrv.once('error', reject);
+        tlsSrv.listen(httpsPort, this.host, () => { tlsSrv.off('error', reject); resolve(); });
+      });
+      this.httpsServer = tlsSrv;
     }
   }
 

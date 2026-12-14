@@ -1,6 +1,6 @@
 /**
  * 积木 AI 对话区共享 Hook 与聚焦画布数据/HTTP/辅助模块（FocusStageHelpers）：
- * 1. useChatLiveAndUnread：单例 SSE 维护未读红点与任务栏闪烁；
+ * 1. useChatLiveAndUnread：共享 Socket.IO 维护未读红点与任务栏闪烁；
  * 2. FocusBoardState 客户端与摘要/标签/徽章/引用知识纯函数；
  * 3. useFocusBoardState：聚焦舞台与翼展画布共用实时同步 Hook。
  */
@@ -99,14 +99,12 @@ export function resolveBotAvatarUrl(bot?: {
 }
 
 
-// ======================================= 1. 单例实时聊天 SSE、未读红点与任务栏闪烁提醒 Hook =======================================
+// ======================================= 1. 单例实时聊天推送、未读红点与任务栏闪烁提醒 Hook =======================================
 
 const unreadSubscribers = new Set<() => void>();
 let sharedUnreadMap: Record<string, number> = readSavedUnreadMap();
-let sharedEventSource: EventSource | null = null;
-let sharedEventSourceUrl = '';
+let sharedChatUnsub: (() => void) | null = null;
 let sharedListenersBound = false;
-let sharedTokenUnsub: (() => void) | null = null;
 let latestLoadBotsFn: ((opts?: { readonly silent?: boolean }) => Promise<string>) | null = null;
 
 function readSavedUnreadMap(): Record<string, number> {
@@ -175,10 +173,14 @@ function dispatchUiControlCommand(cmd: UiControlCommandPayload): void {
   }
 }
 
-function handleChatSseEvent(kind: 'message' | 'snapshot' | 'changed' | 'ui_command', ev: Event): void {
-  let parsed: unknown;
-  try { parsed = JSON.parse((ev as MessageEvent<string>).data); } catch { parsed = null; }
-  const rec = parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+function parseSocketRec(raw: unknown): Record<string, unknown> | null {
+  let val = raw;
+  if (typeof val === 'string') { try { val = JSON.parse(val); } catch { val = null; } }
+  return val !== null && typeof val === 'object' ? (val as Record<string, unknown>) : null;
+}
+
+function handleChatSocketEvent(kind: 'message' | 'snapshot' | 'changed' | 'ui_command', rawData: unknown): void {
+  const rec = parseSocketRec(rawData);
   if (kind === 'ui_command') { if (rec) dispatchUiControlCommand(rec); return; }
   if (kind === 'message') {
     const targetBotId = rec ? httpBase.asTrim(rec.botId) : '';
@@ -206,38 +208,12 @@ function handleChatSseEvent(kind: 'message' | 'snapshot' | 'changed' | 'ui_comma
   }
 }
 
-const SSE_HANDLERS: readonly (readonly [string, EventListener])[] = [
-  ['message_created', (ev) => handleChatSseEvent('message', ev)],
-  ['typing_snapshot', (ev) => handleChatSseEvent('snapshot', ev)],
-  ['typing_changed', (ev) => handleChatSseEvent('changed', ev)],
-  ['ui_command', (ev) => handleChatSseEvent('ui_command', ev)],
-];
-
 function handleWindowFocusOrVisible(): void {
   if (document.hidden) return;
   domainUtils.clearTitleAttentionFlash();
   const curId = botStoreMod.useBotStore.getState().selectedBotId;
   if (curId) markReadShared(curId);
   syncDocumentTitle();
-}
-
-function closeSharedEventSource(): void {
-  if (!sharedEventSource) return;
-  SSE_HANDLERS.forEach(([ev, fn]) => sharedEventSource?.removeEventListener(ev, fn));
-  sharedEventSource.close();
-  sharedEventSource = null;
-  sharedEventSourceUrl = '';
-}
-
-function syncSharedEventSource(): void {
-  if (typeof window === 'undefined' || typeof window.EventSource !== 'function') return;
-  if (!httpBase.canOpenAuthenticatedStream()) { closeSharedEventSource(); return; }
-  const nextUrl = httpBase.buildAuthenticatedStreamUrl('./api/chat/events');
-  if (sharedEventSource && sharedEventSourceUrl === nextUrl) return;
-  closeSharedEventSource();
-  sharedEventSourceUrl = nextUrl;
-  sharedEventSource = new window.EventSource(nextUrl);
-  SSE_HANDLERS.forEach(([ev, fn]) => sharedEventSource?.addEventListener(ev, fn));
 }
 
 function subscribeSharedUnread(listener: () => void): () => void {
@@ -247,16 +223,24 @@ function subscribeSharedUnread(listener: () => void): () => void {
       sharedListenersBound = true;
       window.addEventListener('focus', handleWindowFocusOrVisible);
       document.addEventListener('visibilitychange', handleWindowFocusOrVisible);
-      sharedTokenUnsub = httpBase.onAuthTokenChanged(() => syncSharedEventSource());
     }
-    syncSharedEventSource();
+    if (!sharedChatUnsub) {
+      sharedChatUnsub = httpBase.subscribeSocketTopic({
+        topic: 'chat',
+        events: {
+          'chat:message_created': (d) => handleChatSocketEvent('message', d),
+          'chat:typing_snapshot': (d) => handleChatSocketEvent('snapshot', d),
+          'chat:typing_changed': (d) => handleChatSocketEvent('changed', d),
+          'chat:ui_command': (d) => handleChatSocketEvent('ui_command', d),
+        },
+      });
+    }
   }
   return () => {
     unreadSubscribers.delete(listener);
     if (unreadSubscribers.size > 0) return;
-    closeSharedEventSource();
-    sharedTokenUnsub?.();
-    sharedTokenUnsub = null;
+    sharedChatUnsub?.();
+    sharedChatUnsub = null;
     if (sharedListenersBound && typeof window !== 'undefined' && typeof document !== 'undefined') {
       window.removeEventListener('focus', handleWindowFocusOrVisible);
       document.removeEventListener('visibilitychange', handleWindowFocusOrVisible);
@@ -265,7 +249,7 @@ function subscribeSharedUnread(listener: () => void): () => void {
   };
 }
 
-/** 挂载实时消息 SSE、未读红点计数、自动已读与任务栏闪烁提醒 Hook。 */
+/** 挂载实时消息 Socket.IO、未读红点计数、自动已读与任务栏闪烁提醒 Hook。 */
 export function useChatLiveAndUnread(
   loadBots: (opts?: { readonly silent?: boolean }) => Promise<string>, selectedBotId: string,
 ): { readonly unreadByBotId: Record<string, number>; readonly markRead: (botId: string) => void } {
@@ -371,14 +355,14 @@ export function buildFocusedCardPromptPrefix(input: { readonly card: FocusedCard
 }
 
 
-// ======================================= 3. 聚焦画布共享状态与实时 SSE 同步 Hook =======================================
+// ======================================= 3. 聚焦画布共享状态与实时推送同步 Hook =======================================
 
 export interface FocusViewportEvent {
   readonly scopeId: string; readonly zoom?: number; readonly zoomAction?: 'in' | 'out' | 'fit' | 'reset';
   readonly centerCardId?: string; readonly centerTitle?: string; readonly at: number;
 }
 
-/** 统一管理聚焦画布数据拉取、SSE 实时同步、忙碌锁、卡片操作与右侧抽屉选中状态。 */
+/** 统一管理聚焦画布数据拉取、Socket.IO 实时同步、忙碌锁、卡片操作与右侧抽屉选中状态。 */
 export function useFocusBoardState(input: {
   readonly botId: string; readonly focusedCardId?: string;
   readonly silentErrors?: boolean; readonly notifyToast?: boolean;
@@ -393,8 +377,6 @@ export function useFocusBoardState(input: {
   const [loadError, setLoadError] = react.useState<string>('');
   const [busyKeys, setBusyKeys] = react.useState<ReadonlySet<string>>(() => new Set());
   const [drawerSel, setDrawerSel] = react.useState({ cardId: '', knowledgeId: '' });
-  const [authRev, setAuthRev] = react.useState(0);
-  react.useEffect(() => httpBase.onAuthTokenChanged(() => setAuthRev((v) => v + 1)), []);
   const loadSeqRef = react.useRef<number>(0);
   const activeBotIdRef = react.useRef<string>(input.botId);
   activeBotIdRef.current = input.botId;
@@ -431,41 +413,35 @@ export function useFocusBoardState(input: {
 
   react.useEffect(() => {
     const cleanId = input.botId.trim();
-    if (!cleanId || typeof EventSource === 'undefined' || !httpBase.canOpenAuthenticatedStream()) return undefined;
-    const es = new EventSource(httpBase.buildAuthenticatedStreamUrl('./api/focus/events'));
-    const onChanged = (ev: MessageEvent): void => {
-      if (typeof ev.data !== 'string') return;
-      try {
-        const parsed = JSON.parse(ev.data) as { readonly scopeId?: unknown; readonly botId?: unknown };
-        const target = httpBase.asTrim(parsed.scopeId) || httpBase.asTrim(parsed.botId);
-        if (target && target !== cleanId) return;
-      } catch { /* 兜底刷新 */ }
-      void loadStageData({ silent: true });
-    };
-    const onViewport = (ev: MessageEvent): void => {
-      if (typeof ev.data !== 'string' || !onViewportRef.current) return;
-      try {
-        const parsed = JSON.parse(ev.data) as Partial<FocusViewportEvent>;
-        const target = httpBase.asTrim(parsed.scopeId);
-        if (target && target !== cleanId) return;
-        let zoom: number | undefined;
-        if (typeof parsed.zoom === 'number' && Number.isFinite(parsed.zoom)) zoom = parsed.zoom;
-        onViewportRef.current({
-          scopeId: target || cleanId, zoom, zoomAction: parsed.zoomAction,
-          centerCardId: httpBase.asTrim(parsed.centerCardId) || undefined,
-          centerTitle: httpBase.asTrim(parsed.centerTitle) || undefined,
-          at: httpBase.asNum(parsed.at) || Date.now(),
-        });
-      } catch { /* 忽略格式异常指令 */ }
-    };
-    es.addEventListener('focus_changed', onChanged);
-    es.addEventListener('focus_viewport', onViewport);
-    return () => {
-      es.removeEventListener('focus_changed', onChanged);
-      es.removeEventListener('focus_viewport', onViewport);
-      es.close();
-    };
-  }, [input.botId, loadStageData, authRev]);
+    if (!cleanId) return undefined;
+    return httpBase.subscribeSocketTopic({
+      topic: 'focus',
+      events: {
+        'focus:changed': (raw) => {
+          const parsed = parseSocketRec(raw);
+          let target = '';
+          if (parsed) target = httpBase.asTrim(parsed.scopeId) || httpBase.asTrim(parsed.botId);
+          if (target && target !== cleanId) return;
+          void loadStageData({ silent: true });
+        },
+        'focus:viewport': (raw) => {
+          if (!onViewportRef.current) return;
+          const parsed = parseSocketRec(raw) as Partial<FocusViewportEvent> | null;
+          if (!parsed) return;
+          const target = httpBase.asTrim(parsed.scopeId);
+          if (target && target !== cleanId) return;
+          let zoom: number | undefined;
+          if (typeof parsed.zoom === 'number' && Number.isFinite(parsed.zoom)) zoom = parsed.zoom;
+          onViewportRef.current({
+            scopeId: target || cleanId, zoom, zoomAction: parsed.zoomAction,
+            centerCardId: httpBase.asTrim(parsed.centerCardId) || undefined,
+            centerTitle: httpBase.asTrim(parsed.centerTitle) || undefined,
+            at: httpBase.asNum(parsed.at) || Date.now(),
+          });
+        },
+      },
+    });
+  }, [input.botId, loadStageData]);
 
   const knowledgeById = react.useMemo(() => new Map(knowledgeNodes.map((n) => [n.id, n])), [knowledgeNodes]);
   const checklistById = react.useMemo(() => new Map(checklistItems.map((c) => [c.id, c])), [checklistItems]);

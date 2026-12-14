@@ -31,14 +31,11 @@ function ChatCanvasNodeView(props: xyflow.NodeProps<ChatCanvasFlowNode>): react.
   return (
     <div className={cls} style={{ width: item.width, minHeight: item.height, fontSize: item.fontSize }}
       title={item.label}>
-      <xyflow.Handle
-        type="target" position={xyflow.Position.Top} style={jimuFlow.HIDDEN_HANDLE_STYLE} isConnectable={false}
-      />
+      <xyflow.Handle type="target" position={xyflow.Position.Top} style={jimuFlow.HIDDEN_HANDLE_STYLE}
+        isConnectable={false} />
       <span>{item.lines.join('\n')}</span>
-      <xyflow.Handle
-        type="source" position={xyflow.Position.Bottom} style={jimuFlow.HIDDEN_HANDLE_STYLE} isConnectable={false}
-      />
-    </div>
+      <xyflow.Handle type="source" position={xyflow.Position.Bottom} style={jimuFlow.HIDDEN_HANDLE_STYLE}
+        isConnectable={false} /></div>
   );
 }
 
@@ -50,23 +47,18 @@ function CanvasFallbackCodeBlock(props: { readonly rawCode: string; readonly rea
   const handleCopy = async (): Promise<void> => {
     const ok = await commonUtils.copyTextSafe({ text: props.rawCode });
     if (!ok) return;
-    setCopied(true);
-    void antdMsg.success('代码已复制到剪贴板');
+    setCopied(true); void antdMsg.success('代码已复制到剪贴板');
     window.setTimeout(() => setCopied(false), 1500);
   };
   return (
     <div className="jb-canvas-fallback" onClick={(ev) => ev.stopPropagation()}>
-      <div className="jb-canvas-fallback__notice">
-        <antdIcons.InfoCircleOutlined />
-        <span>画布数据未满足完整 JSON 协议（{props.reason}），已自动回退为代码视图。</span>
-      </div>
+      <div className="jb-canvas-fallback__notice"><antdIcons.InfoCircleOutlined />
+        <span>画布数据未满足完整 JSON 协议（{props.reason}），已自动回退为代码视图。</span></div>
       <div className="jb-pre-wrap">
         <antd.Button size="small" type="text" className="jb-pre-copy" aria-label="复制代码块"
           icon={copied ? <antdIcons.CheckOutlined /> : <antdIcons.CopyOutlined />}
           onClick={(ev) => { ev.stopPropagation(); void handleCopy(); }} />
-        <pre><code>{props.rawCode}</code></pre>
-      </div>
-    </div>
+        <pre><code>{props.rawCode}</code></pre></div></div>
   );
 }
 
@@ -75,10 +67,9 @@ function CanvasFallbackCodeBlock(props: { readonly rawCode: string; readonly rea
 
 /** 渲染聊天内嵌交互画布卡片（基于 @xyflow/react：自动居中、缩放、源码切换与全网页 Portal 放大）。 */
 export function ChatCanvasCard(props: ChatCanvasCardProps): react.JSX.Element {
-  const parseResult = react.useMemo(
-    () => canvasEngine.parseChatCanvasSpec({ rawCode: props.rawCode, lang: props.lang }),
-    [props.rawCode, props.lang],
-  );
+  const parseResult = react.useMemo(() => canvasEngine.parseChatCanvasSpec({
+    rawCode: props.rawCode, lang: props.lang,
+  }), [props.rawCode, props.lang]);
   if (!parseResult.ok) return <CanvasFallbackCodeBlock rawCode={props.rawCode} reason={parseResult.reason} />;
   return <ChatCanvasInteractiveBody spec={parseResult.spec} rawCode={props.rawCode} />;
 }
@@ -166,8 +157,7 @@ function ChatCanvasInteractiveBody(props: {
   const handleCopySource = async (): Promise<void> => {
     const ok = await commonUtils.copyTextSafe({ text: formattedSource });
     if (!ok) return;
-    setCopiedSource(true);
-    void antdMsg.success('画布 JSON 已复制');
+    setCopiedSource(true); void antdMsg.success('画布 JSON 已复制');
     window.setTimeout(() => setCopiedSource(false), 1500);
   };
 
@@ -195,105 +185,70 @@ function ChatCanvasInteractiveBody(props: {
           <div className="jb-canvas-card__meta">
             <span className={badgeCls}>{isFlow ? '🔀 流程图' : '🧠 思维导图'}</span>
             <span className="jb-canvas-card__title" title={layout.title}>{layout.title}</span>
-            <span className="jb-canvas-card__stats">{statsText} · 已在主画布展开</span>
-          </div>
+            <span className="jb-canvas-card__stats">{statsText} · 已在主画布展开</span></div>
           <div className="jb-canvas-card__tools">
-            <antd.Button size="small" type="primary" ghost icon={<antdIcons.AimOutlined />} onClick={openOnMainCanvas}>
-              定位画布
-            </antd.Button>
+            <antd.Button size="small" type="primary" ghost icon={<antdIcons.AimOutlined />}
+              onClick={openOnMainCanvas}>定位画布</antd.Button>
             <antd.Button size="small" type="text" icon={srcIcon} onClick={() => setViewMode('source')}>源码</antd.Button>
             <antd.Button size="small" type="text" icon={fsIcon} onClick={() => setIsFullscreen(true)}>全屏</antd.Button>
-          </div>
-        </div>
+          </div></div>
       );
     }
 
     return (
-      <div ref={cardRef} className={cardCls}
-        style={cardStyle} onClick={(ev) => ev.stopPropagation()}>
+      <div ref={cardRef} className={cardCls} style={cardStyle} onClick={(ev) => ev.stopPropagation()}>
         <header className="jb-canvas-card__head">
           <div className="jb-canvas-card__meta">
             <span className={badgeCls}>{isFlow ? '🔀 流程图' : '🧠 思维导图'}</span>
             <span className="jb-canvas-card__title" title={layout.title}>{layout.title}</span>
-            <span className="jb-canvas-card__stats">{statsText}</span>
-          </div>
+            <span className="jb-canvas-card__stats">{statsText}</span></div>
           <div className="jb-canvas-card__tools">
-            {!fullscreen && (
-              <antd.Tooltip title="切到主画布直接展开并居中查看">
-                <antd.Button size="small" type="text" icon={<antdIcons.NodeIndexOutlined />} onClick={openOnMainCanvas}>
-                  画布展开
-                </antd.Button>
-              </antd.Tooltip>
-            )}
-            {viewMode === 'canvas' && (
-              <>
-                <div className="jb-canvas-card__zoom-group">
-                  <antd.Tooltip title="缩小">
-                    <antd.Button size="small" type="text" icon={<antdIcons.MinusOutlined />} aria-label="缩小画布"
-                      onClick={() => flowHandleRef.current?.zoomOut()} />
-                  </antd.Tooltip>
-                  <span className="jb-canvas-card__zoom-val" title="当前缩放比例">{String(Math.round(zoom * 100))}%</span>
-                  <antd.Tooltip title="放大">
-                    <antd.Button size="small" type="text" icon={<antdIcons.PlusOutlined />} aria-label="放大画布"
-                      onClick={() => flowHandleRef.current?.zoomIn()} />
-                  </antd.Tooltip>
-                </div>
-                <antd.Tooltip title="自动居中适应全部图形">
-                  <antd.Button size="small" type="text" icon={<antdIcons.AimOutlined />}
-                    onClick={() => flowHandleRef.current?.fitView()}>居中适应</antd.Button>
-                </antd.Tooltip>
-              </>
-            )}
-            {viewMode === 'source' && (
-              <antd.Tooltip title="复制画布 JSON 源码">
-                <antd.Button size="small" type="text" onClick={() => void handleCopySource()}
-                  icon={copyIcon}>复制</antd.Button>
-              </antd.Tooltip>
-            )}
+            {!fullscreen && <antd.Tooltip title="切到主画布直接展开并居中查看">
+              <antd.Button size="small" type="text" icon={<antdIcons.NodeIndexOutlined />}
+                onClick={openOnMainCanvas}>画布展开</antd.Button></antd.Tooltip>}
+            {viewMode === 'canvas' && (<>
+              <div className="jb-canvas-card__zoom-group">
+                <antd.Tooltip title="缩小"><antd.Button size="small" type="text" icon={<antdIcons.MinusOutlined />}
+                  aria-label="缩小画布" onClick={() => flowHandleRef.current?.zoomOut()} /></antd.Tooltip>
+                <span className="jb-canvas-card__zoom-val" title="当前缩放比例">{String(Math.round(zoom * 100))}%</span>
+                <antd.Tooltip title="放大"><antd.Button size="small" type="text" icon={<antdIcons.PlusOutlined />}
+                  aria-label="放大画布" onClick={() => flowHandleRef.current?.zoomIn()} /></antd.Tooltip></div>
+              <antd.Tooltip title="自动居中适应全部图形"><antd.Button size="small" type="text"
+                icon={<antdIcons.AimOutlined />} onClick={() => flowHandleRef.current?.fitView()}>居中适应</antd.Button>
+              </antd.Tooltip></>)}
+            {viewMode === 'source' && <antd.Tooltip title="复制画布 JSON 源码">
+              <antd.Button size="small" type="text" onClick={() => void handleCopySource()}
+                icon={copyIcon}>复制</antd.Button></antd.Tooltip>}
             <antd.Tooltip title="在交互画布与原始 JSON 源码之间切换">
               <antd.Button size="small" type="text" icon={srcIcon}
                 onClick={() => setViewMode((m) => (m === 'canvas' ? 'source' : 'canvas'))}>
-                {viewMode === 'source' ? '画布' : '源码'}
-              </antd.Button>
-            </antd.Tooltip>
+                {viewMode === 'source' ? '画布' : '源码'}</antd.Button></antd.Tooltip>
             <antd.Tooltip title={fsTooltip}>
               <antd.Button size="small" type="primary" ghost={!fullscreen} className="jb-canvas-card__fs-btn"
                 icon={fsIcon} onClick={() => setIsFullscreen((f) => !f)}>
-                {fullscreen ? '退出全屏' : '全屏放大'}
-              </antd.Button>
-            </antd.Tooltip>
-          </div>
-        </header>
+                {fullscreen ? '退出全屏' : '全屏放大'}</antd.Button></antd.Tooltip>
+          </div></header>
 
         {viewMode === 'source' && <div className="jb-canvas-source"><pre><code>{formattedSource}</code></pre></div>}
-        {viewMode === 'canvas' && (
-          <div className="jb-canvas-stage" style={{ flex: '1 1 auto', minHeight: 0 }}>
-            <jimuFlow.JimuFlowCanvas<ChatCanvasFlowNode> nodes={rfNodes} edges={rfEdges}
-              nodeTypes={CHAT_CANVAS_NODE_TYPES} zoomOnScroll={fullscreen} preventScrolling={fullscreen}
-              minZoom={canvasEngine.CANVAS_MIN_SCALE} maxZoom={canvasEngine.CANVAS_MAX_SCALE}
-              autoFitKey={fitKey} onZoomChange={setZoom}
-              onPaneDoubleClick={() => flowHandleRef.current?.fitView()} onReady={handleReady} />
-          </div>
-        )}
+        {viewMode === 'canvas' && <div className="jb-canvas-stage" style={{ flex: '1 1 auto', minHeight: 0 }}>
+          <jimuFlow.JimuFlowCanvas<ChatCanvasFlowNode> nodes={rfNodes} edges={rfEdges}
+            nodeTypes={CHAT_CANVAS_NODE_TYPES} zoomOnScroll={fullscreen} preventScrolling={fullscreen}
+            minZoom={canvasEngine.CANVAS_MIN_SCALE} maxZoom={canvasEngine.CANVAS_MAX_SCALE}
+            autoFitKey={fitKey} onZoomChange={setZoom}
+            onPaneDoubleClick={() => flowHandleRef.current?.fitView()} onReady={handleReady} /></div>}
       </div>
     );
   };
 
   if (isFullscreen && typeof document !== 'undefined') {
-    return (
-      <>
-        <div className="jb-canvas-card jb-canvas-card--inline"
-          style={{ height: 56, alignItems: 'center', justifyContent: 'center' }}>
-          <span>画布正在全屏查看中…（按 Esc 退出）</span>
-        </div>
-        {reactDom.createPortal(
-          <div className="jb-canvas-fullscreen-portal" role="dialog" aria-modal="true" aria-label={layout.title}>
-            {renderCard(true)}
-          </div>,
-          document.body,
-        )}
-      </>
-    );
+    return (<>
+      <div className="jb-canvas-card jb-canvas-card--inline"
+        style={{ height: 56, alignItems: 'center', justifyContent: 'center' }}>
+        <span>画布正在全屏查看中…（按 Esc 退出）</span></div>
+      {reactDom.createPortal(
+        <div className="jb-canvas-fullscreen-portal" role="dialog" aria-modal="true" aria-label={layout.title}>
+          {renderCard(true)}</div>, document.body,
+      )}</>);
   }
   return renderCard(false);
 }

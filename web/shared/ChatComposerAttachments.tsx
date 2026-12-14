@@ -62,9 +62,7 @@ export function ChatComposerPanel(props: ChatComposerPanelProps): react.JSX.Elem
   const { message: antdMsg } = antd.App.useApp();
   const [uploading, setUploading] = react.useState(false);
   const [dragOver, setDragOver] = react.useState(false);
-  const [lightboxTarget, setLightboxTarget] = react.useState<
-    attachmentLightbox.LightboxImageTarget | undefined
-  >(undefined);
+  const [lightboxTarget, setLightboxTarget] = react.useState<attachmentLightbox.LightboxImageTarget | undefined>();
   const [mentionTrigger, setMentionTrigger] = react.useState<MentionTrigger | null>(null);
   const [mentionIdx, setMentionIdx] = react.useState(0);
 
@@ -178,9 +176,7 @@ export function ChatComposerPanel(props: ChatComposerPanelProps): react.JSX.Elem
           return;
         }
         if (ev.key === 'ArrowDown') {
-          ev.preventDefault();
-          setMentionIdx((p) => (p + 1) % filteredMentions.length);
-          return;
+          ev.preventDefault(); setMentionIdx((p) => (p + 1) % filteredMentions.length); return;
         }
         if (ev.key === 'ArrowUp') {
           ev.preventDefault();
@@ -201,9 +197,7 @@ export function ChatComposerPanel(props: ChatComposerPanelProps): react.JSX.Elem
     <div className={wrapperClass} data-drag-over={dragOver}
       onDragEnter={(ev) => {
         if (!props.disabled && ev.dataTransfer.types.includes('Files')) {
-          ev.preventDefault();
-          dragDepthRef.current += 1;
-          setDragOver(true);
+          ev.preventDefault(); dragDepthRef.current += 1; setDragOver(true);
         }
       }}
       onDragOver={(ev) => { if (!props.disabled && ev.dataTransfer.types.includes('Files')) ev.preventDefault(); }}
@@ -212,114 +206,83 @@ export function ChatComposerPanel(props: ChatComposerPanelProps): react.JSX.Elem
         if (dragDepthRef.current === 0) setDragOver(false);
       }}
       onDrop={(ev) => {
-        dragDepthRef.current = 0;
-        setDragOver(false);
+        dragDepthRef.current = 0; setDragOver(false);
         if (props.disabled) return;
         const files = extractTransferFiles(ev.dataTransfer);
         if (files.length === 0) return;
-        ev.preventDefault();
-        void uploadFilesToPending(files);
+        ev.preventDefault(); void uploadFilesToPending(files);
       }}>
-      {mentionOpen && (
-        <div className="jb-mention-menu" role="listbox" aria-label="选择要 @ 提及的成员">
-          <div className="jb-mention-menu__head">选择 @ 提及对象</div>
-          {filteredMentions.map((item, idx) => (
-            <button key={item.id} type="button" role="option" aria-selected={idx === mentionIdx}
-              className="jb-mention-menu__item" data-active={idx === mentionIdx}
-              onMouseDown={(ev) => { ev.preventDefault(); insertMentionItem(item); }}>
-              <span className="jb-mention-menu__label">@{item.label}</span>
-              {item.subtitle && <span className="jb-mention-menu__sub">{item.subtitle}</span>}
-            </button>
-          ))}
-        </div>
-      )}
+      {mentionOpen && <div className="jb-mention-menu" role="listbox" aria-label="选择要 @ 提及的成员">
+        <div className="jb-mention-menu__head">选择 @ 提及对象</div>
+        {filteredMentions.map((item, idx) => (
+          <button key={item.id} type="button" role="option" aria-selected={idx === mentionIdx}
+            className="jb-mention-menu__item" data-active={idx === mentionIdx}
+            onMouseDown={(ev) => { ev.preventDefault(); insertMentionItem(item); }}>
+            <span className="jb-mention-menu__label">@{item.label}</span>
+            {item.subtitle && <span className="jb-mention-menu__sub">{item.subtitle}</span>}</button>))}</div>}
       <input ref={fileInputRef} type="file" multiple className="jb-rt-hidden-input"
         aria-hidden="true" tabIndex={-1} onChange={handleFileInputChange} />
       {dragOver && <div className="jb-rt-drop-overlay" aria-hidden="true"><span>松开即可添加到待发送附件</span></div>}
       {props.topControls}
 
-      {props.attachments.length > 0 && (
-        <div className="jb-composer-attachments" aria-label="待发送附件列表">
-          {props.attachments.map((att) => {
-            const removeBtn = (title: string) => (
-              <button type="button" className="jb-composer-att-remove" title={title}
-                aria-label={`移除 ${att.fileName}`} onClick={() => handleRemovePending(att.id)}>
-                <antdIcons.CloseOutlined />
-              </button>
-            );
-            if (att.isImage) {
-              const thumbSrc = apiClient.resolveAttachmentHref({ rawUrl: att.url, download: false });
-              return (
-                <div key={att.id} className="jb-composer-att-thumb">
-                  <button type="button" className="jb-composer-att-thumb__preview" title={`预览图片：${att.fileName}`}
-                    onClick={() => setLightboxTarget({ rawSrc: att.url, alt: att.fileName })}>
-                    <img src={thumbSrc} alt={att.fileName} />
-                  </button>
-                  <span className="jb-composer-att-thumb__name" title={att.fileName}>{att.fileName}</span>
-                  {removeBtn('移除图片')}
-                </div>
-              );
-            }
+      {props.attachments.length > 0 && <div className="jb-composer-attachments" aria-label="待发送附件列表">
+        {props.attachments.map((att) => {
+          const removeBtn = (title: string) => (
+            <button type="button" className="jb-composer-att-remove" title={title}
+              aria-label={`移除 ${att.fileName}`} onClick={() => handleRemovePending(att.id)}>
+              <antdIcons.CloseOutlined /></button>
+          );
+          if (att.isImage) {
+            const thumbSrc = apiClient.resolveAttachmentHref({ rawUrl: att.url, download: false });
             return (
-              <div key={att.id} className="jb-composer-att-pill">
-                <span className="jb-composer-att-pill__icon" aria-hidden="true">
-                  {markdownBody.renderFileTypeIcon({ fileName: att.fileName })}
-                </span>
-                <span className="jb-composer-att-pill__name" title={att.fileName}>{att.fileName}</span>
-                <span className="jb-composer-att-pill__size">{commonUtils.formatFileSize({ bytes: att.size })}</span>
-                {removeBtn('移除附件')}
-              </div>
+              <div key={att.id} className="jb-composer-att-thumb">
+                <button type="button" className="jb-composer-att-thumb__preview" title={`预览图片：${att.fileName}`}
+                  onClick={() => setLightboxTarget({ rawSrc: att.url, alt: att.fileName })}>
+                  <img src={thumbSrc} alt={att.fileName} /></button>
+                <span className="jb-composer-att-thumb__name" title={att.fileName}>{att.fileName}</span>
+                {removeBtn('移除图片')}</div>
             );
-          })}
-        </div>
-      )}
+          }
+          return (
+            <div key={att.id} className="jb-composer-att-pill">
+              <span className="jb-composer-att-pill__icon" aria-hidden="true">
+                {markdownBody.renderFileTypeIcon({ fileName: att.fileName })}</span>
+              <span className="jb-composer-att-pill__name" title={att.fileName}>{att.fileName}</span>
+              <span className="jb-composer-att-pill__size">{commonUtils.formatFileSize({ bytes: att.size })}</span>
+              {removeBtn('移除附件')}</div>
+          );
+        })}</div>}
 
-      {isCompactBar && (
-        <div className="jb-composer__single-row">
-          <antd.Tooltip title="添加图片或文件（支持 Ctrl+V 贴图或拖拽）">
-            <button type="button" className="jb-composer-icon-btn" aria-label="添加图片或文件附件"
-              disabled={props.disabled || uploading} onClick={() => fileInputRef.current?.click()}>
-              {uploading ? <antd.Spin size="small" /> : <antdIcons.PaperClipOutlined />}
-            </button>
-          </antd.Tooltip>
-          <div className="jb-composer__single-input">{textAreaEl}</div>
-          <div className="jb-composer__single-right">
-            {props.voiceSlot}
-            <antd.Tooltip title="发送（Enter）">
-              <button type="button" className="jb-composer-circle-send" aria-label="发送消息"
-                disabled={!canSend} onClick={props.onSubmit}>
-                {props.sending === true ? <antd.Spin size="small" /> : <antdIcons.ArrowUpOutlined />}
-              </button>
-            </antd.Tooltip>
-          </div>
-        </div>
-      )}
+      {isCompactBar && <div className="jb-composer__single-row">
+        <antd.Tooltip title="添加图片或文件（支持 Ctrl+V 贴图或拖拽）">
+          <button type="button" className="jb-composer-icon-btn" aria-label="添加图片或文件附件"
+            disabled={props.disabled || uploading} onClick={() => fileInputRef.current?.click()}>
+            {uploading ? <antd.Spin size="small" /> : <antdIcons.PaperClipOutlined />}
+          </button></antd.Tooltip>
+        <div className="jb-composer__single-input">{textAreaEl}</div>
+        <div className="jb-composer__single-right">{props.voiceSlot}
+          <antd.Tooltip title="发送（Enter）">
+            <button type="button" className="jb-composer-circle-send" aria-label="发送消息"
+              disabled={!canSend} onClick={props.onSubmit}>
+              {props.sending === true ? <antd.Spin size="small" /> : <antdIcons.ArrowUpOutlined />}
+            </button></antd.Tooltip></div></div>}
 
-      {!isCompactBar && (
-        <>
-          {textAreaEl}
-          <div className="jb-composer__foot">
-            <div className="jb-composer__tools-left">
-              <antd.Tooltip title="添加图片或文件（亦支持 Ctrl+V 粘贴或拖拽上传）">
-                <button type="button" className="jb-composer-tool-btn jb-composer-tool-btn--add"
-                  aria-label="添加图片或文件附件" disabled={props.disabled || uploading}
-                  onClick={() => fileInputRef.current?.click()}><antdIcons.PlusOutlined /></button>
-              </antd.Tooltip>
-              {props.voiceSlot}
-              {props.toolbarExtra}
-              {uploading && (
-                <span className="jb-composer-uploading-pill"><antd.Spin size="small" /><span>上传中…</span></span>
-              )}
-              {props.hintText !== undefined && <span className="jb-composer__hint">{props.hintText}</span>}
-            </div>
-            <span className="jb-composer__actions">
-              <antd.Button type="primary" size="small" className="jb-composer__send-btn"
-                icon={<antdIcons.SendOutlined />} loading={props.sending === true}
-                disabled={!canSend} onClick={props.onSubmit}>发送</antd.Button>
-            </span>
-          </div>
-        </>
-      )}
+      {!isCompactBar && (<>
+        {textAreaEl}
+        <div className="jb-composer__foot">
+          <div className="jb-composer__tools-left">
+            <antd.Tooltip title="添加图片或文件（亦支持 Ctrl+V 粘贴或拖拽上传）">
+              <button type="button" className="jb-composer-tool-btn jb-composer-tool-btn--add"
+                aria-label="添加图片或文件附件" disabled={props.disabled || uploading}
+                onClick={() => fileInputRef.current?.click()}><antdIcons.PlusOutlined /></button></antd.Tooltip>
+            {props.voiceSlot}{props.toolbarExtra}
+            {uploading && <span className="jb-composer-uploading-pill">
+              <antd.Spin size="small" /><span>上传中…</span></span>}
+            {props.hintText !== undefined && <span className="jb-composer__hint">{props.hintText}</span>}</div>
+          <span className="jb-composer__actions">
+            <antd.Button type="primary" size="small" className="jb-composer__send-btn"
+              icon={<antdIcons.SendOutlined />} loading={props.sending === true}
+              disabled={!canSend} onClick={props.onSubmit}>发送</antd.Button></span></div></>)}
       <attachmentLightbox.AttachmentLightbox target={lightboxTarget} onClose={() => setLightboxTarget(undefined)} />
     </div>
   );

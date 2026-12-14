@@ -42,24 +42,17 @@ function ImageNodeView(props: tiptapReact.ReactNodeViewProps): react.JSX.Element
   return (
     <tiptapReact.NodeViewWrapper as="span" className="jb-rt-image-node"
       data-selected={props.selected} contentEditable={false}>
-      {!loadFailed && resolvedSrc && (
-        <img src={resolvedSrc} alt={displayAlt} className="jb-rt-image-node__img"
-          referrerPolicy="no-referrer" onClick={handleOpenZoom} onError={() => setLoadFailed(true)} />
-      )}
-      {(loadFailed || !resolvedSrc) && (
-        <span className="jb-rt-image-node__broken"><antdIcons.PictureOutlined /><span>{displayAlt}</span></span>
-      )}
+      {!loadFailed && resolvedSrc && <img src={resolvedSrc} alt={displayAlt} className="jb-rt-image-node__img"
+        referrerPolicy="no-referrer" onClick={handleOpenZoom} onError={() => setLoadFailed(true)} />}
+      {(loadFailed || !resolvedSrc) && <span className="jb-rt-image-node__broken">
+        <antdIcons.PictureOutlined /><span>{displayAlt}</span></span>}
       <span className="jb-rt-image-node__bar">
         <span className="jb-rt-image-node__name" title={displayAlt}>{displayAlt}</span>
         <span className="jb-rt-image-node__ops">
-          {resolvedSrc && (
-            <button type="button" className="jb-rt-node-btn" title="放大查看原图" aria-label="放大查看图片"
-              onClick={handleOpenZoom}><antdIcons.ZoomInOutlined /></button>
-          )}
+          {resolvedSrc && <button type="button" className="jb-rt-node-btn" title="放大查看原图" aria-label="放大查看图片"
+            onClick={handleOpenZoom}><antdIcons.ZoomInOutlined /></button>}
           <button type="button" className="jb-rt-node-btn jb-rt-node-btn--del" title="移除图片" aria-label="移除图片"
-            onClick={() => props.deleteNode()}><antdIcons.CloseOutlined /></button>
-        </span>
-      </span>
+            onClick={() => props.deleteNode()}><antdIcons.CloseOutlined /></button></span></span>
     </tiptapReact.NodeViewWrapper>
   );
 }
@@ -74,14 +67,11 @@ function AttachmentNodeView(props: tiptapReact.ReactNodeViewProps): react.JSX.El
     <tiptapReact.NodeViewWrapper as="span" className="jb-rt-attachment-node"
       data-selected={props.selected} contentEditable={false}>
       <span className="jb-rt-attachment-node__icon" aria-hidden="true">
-        {markdownBody.renderFileTypeIcon({ fileName: displayName })}
-      </span>
+        {markdownBody.renderFileTypeIcon({ fileName: displayName })}</span>
       <span className="jb-rt-attachment-node__name" title={displayName}>{displayName}</span>
       {sizeLabel && <span className="jb-rt-attachment-node__size">{sizeLabel}</span>}
-      {downloadHref && (
-        <a className="jb-rt-node-btn" href={downloadHref} download={displayName} title="下载附件"
-          aria-label={`下载 ${displayName}`}><antdIcons.DownloadOutlined /></a>
-      )}
+      {downloadHref && <a className="jb-rt-node-btn" href={downloadHref} download={displayName} title="下载附件"
+        aria-label={`下载 ${displayName}`}><antdIcons.DownloadOutlined /></a>}
       <button type="button" className="jb-rt-node-btn jb-rt-node-btn--del" title="移除附件"
         aria-label={`移除 ${displayName}`} onClick={() => props.deleteNode()}><antdIcons.CloseOutlined /></button>
     </tiptapReact.NodeViewWrapper>
@@ -276,41 +266,27 @@ export function RichTextToolbar(props: {
   const inlineBtns: readonly BtnSpec[] = [
     { key: 'b', title: '加粗', active: state.bold, icon: <antdIcons.BoldOutlined />, run: (c) => c.toggleBold() },
     { key: 'i', title: '斜体', active: state.italic, icon: <antdIcons.ItalicOutlined />, run: (c) => c.toggleItalic() },
-    {
-      key: 's', title: '删除线', active: state.strike, hideCompact: true,
-      icon: <antdIcons.StrikethroughOutlined />, run: (c) => c.toggleStrike(),
-    },
+    { key: 's', title: '删除线', active: state.strike, hideCompact: true,
+      icon: <antdIcons.StrikethroughOutlined />, run: (c) => c.toggleStrike() },
     { key: 'c', title: '行内代码', active: state.code, icon: <antdIcons.CodeOutlined />, run: (c) => c.toggleCode() },
   ];
   const blockBtns: readonly BtnSpec[] = [
-    {
-      key: 'ul', title: '无序列表', active: state.bulletList,
-      icon: <antdIcons.UnorderedListOutlined />, run: (c) => c.toggleBulletList(),
-    },
-    {
-      key: 'ol', title: '有序列表', active: state.orderedList, hideCompact: true,
-      icon: <antdIcons.OrderedListOutlined />, run: (c) => c.toggleOrderedList(),
-    },
-    {
-      key: 'bq', title: '引用块', active: state.blockquote, hideCompact: true,
-      icon: <antdIcons.MenuUnfoldOutlined />, run: (c) => c.toggleBlockquote(),
-    },
-    {
-      key: 'cb', title: '代码块', active: state.codeBlock,
-      icon: <antdIcons.FileTextOutlined />, run: (c) => c.toggleCodeBlock(),
-    },
-    {
-      key: 'hr', title: '分割线', hideCompact: true,
-      icon: <antdIcons.LineOutlined />, run: (c) => c.setHorizontalRule(),
-    },
+    { key: 'ul', title: '无序列表', active: state.bulletList,
+      icon: <antdIcons.UnorderedListOutlined />, run: (c) => c.toggleBulletList() },
+    { key: 'ol', title: '有序列表', active: state.orderedList, hideCompact: true,
+      icon: <antdIcons.OrderedListOutlined />, run: (c) => c.toggleOrderedList() },
+    { key: 'bq', title: '引用块', active: state.blockquote, hideCompact: true,
+      icon: <antdIcons.MenuUnfoldOutlined />, run: (c) => c.toggleBlockquote() },
+    { key: 'cb', title: '代码块', active: state.codeBlock,
+      icon: <antdIcons.FileTextOutlined />, run: (c) => c.toggleCodeBlock() },
+    { key: 'hr', title: '分割线', hideCompact: true,
+      icon: <antdIcons.LineOutlined />, run: (c) => c.setHorizontalRule() },
   ];
   const renderGroup = (items: readonly BtnSpec[]) => (
     <div className="jb-rt-toolbar__group">
       {items.filter((b) => !isCompact || !b.hideCompact).map((b) => (
         <ToolbarBtn key={b.key} title={b.title} active={b.active} disabled={formatDisabled}
-          onClick={() => execCmd(b.run)}>{b.icon}</ToolbarBtn>
-      ))}
-    </div>
+          onClick={() => execCmd(b.run)}>{b.icon}</ToolbarBtn>))}</div>
   );
   const headings: readonly [1 | 2 | 3, string, boolean][] = [
     [1, '一级标题 (H1)', state.h1], [2, '二级标题 (H2)', state.h2], [3, '三级标题 (H3)', state.h3],
@@ -324,18 +300,12 @@ export function RichTextToolbar(props: {
         aria-hidden="true" tabIndex={-1} onChange={handleFileInputChange} />
 
       <div className="jb-rt-toolbar__left">
-        {!isCompact && (
-          <div className="jb-rt-toolbar__group">
-            {headings.map(([lvl, label, act]) => (
-              <ToolbarBtn key={lvl} title={label} active={act} disabled={formatDisabled}
-                onClick={() => execCmd((c) => c.toggleHeading({ level: lvl }))}>
-                <span className="jb-rt-tool-btn__txt">H{String(lvl)}</span>
-              </ToolbarBtn>
-            ))}
-          </div>
-        )}
-        {renderGroup(inlineBtns)}
-        {renderGroup(blockBtns)}
+        {!isCompact && <div className="jb-rt-toolbar__group">
+          {headings.map(([lvl, label, act]) => (
+            <ToolbarBtn key={lvl} title={label} active={act} disabled={formatDisabled}
+              onClick={() => execCmd((c) => c.toggleHeading({ level: lvl }))}>
+              <span className="jb-rt-tool-btn__txt">H{String(lvl)}</span></ToolbarBtn>))}</div>}
+        {renderGroup(inlineBtns)}{renderGroup(blockBtns)}
         <div className="jb-rt-toolbar__group">
           <antd.Popover open={linkOpen} onOpenChange={handleOpenLinkPopover} trigger="click" title="插入或编辑超链接"
             content={(
@@ -343,45 +313,29 @@ export function RichTextToolbar(props: {
                 <antd.Input size="small" value={linkUrlDraft} placeholder="https://..."
                   onChange={(ev) => setLinkUrlDraft(ev.target.value)} onPressEnter={handleApplyLink} />
                 <div className="jb-rt-link-pop__actions">
-                  {state.link && (
-                    <antd.Button size="small" danger
-                      onClick={() => { execCmd((c) => c.unsetLink()); setLinkOpen(false); }}>移除</antd.Button>
-                  )}
-                  <antd.Button size="small" type="primary" onClick={handleApplyLink}>确定</antd.Button>
-                </div>
-              </div>
+                  {state.link && <antd.Button size="small" danger
+                    onClick={() => { execCmd((c) => c.unsetLink()); setLinkOpen(false); }}>移除</antd.Button>}
+                  <antd.Button size="small" type="primary" onClick={handleApplyLink}>确定</antd.Button></div></div>
             )}>
-            <span>
-              <ToolbarBtn title="插入链接" active={state.link} disabled={formatDisabled} onClick={() => undefined}>
-                <antdIcons.LinkOutlined />
-              </ToolbarBtn>
-            </span>
-          </antd.Popover>
+            <span><ToolbarBtn title="插入链接" active={state.link} disabled={formatDisabled}
+              onClick={() => undefined}><antdIcons.LinkOutlined /></ToolbarBtn></span></antd.Popover>
           <ToolbarBtn title="上传图片（支持粘贴或拖拽）" disabled={uploadDisabled}
             onClick={() => imageInputRef.current?.click()}><antdIcons.PictureOutlined /></ToolbarBtn>
           <ToolbarBtn title="挂载文件附件（支持拖拽上传）" disabled={uploadDisabled}
-            onClick={() => fileInputRef.current?.click()}><antdIcons.PaperClipOutlined /></ToolbarBtn>
-        </div>
+            onClick={() => fileInputRef.current?.click()}><antdIcons.PaperClipOutlined /></ToolbarBtn></div>
         <div className="jb-rt-toolbar__group">
           <ToolbarBtn title="撤销" disabled={formatDisabled || !state.canUndo}
             onClick={() => execCmd((c) => c.undo())}><antdIcons.UndoOutlined /></ToolbarBtn>
           <ToolbarBtn title="重做" disabled={formatDisabled || !state.canRedo}
-            onClick={() => execCmd((c) => c.redo())}><antdIcons.RedoOutlined /></ToolbarBtn>
-        </div>
-      </div>
+            onClick={() => execCmd((c) => c.redo())}><antdIcons.RedoOutlined /></ToolbarBtn></div></div>
 
       <div className="jb-rt-toolbar__right">
-        {props.uploading === true && (
-          <span className="jb-rt-toolbar__uploading"><antd.Spin size="small" /><span>上传中…</span></span>
-        )}
+        {props.uploading === true && <span className="jb-rt-toolbar__uploading">
+          <antd.Spin size="small" /><span>上传中…</span></span>}
         <antd.Tooltip title={isSourceMode ? '切换回所见即所得富文本视图' : '切换为 Markdown 源码编辑'}>
           <button type="button" className="jb-rt-mode-btn" data-active={isSourceMode}
             disabled={props.disabled === true} onClick={props.onToggleMode}>
             {isSourceMode ? <antdIcons.FormOutlined /> : <antdIcons.CodeOutlined />}
-            <span>{isSourceMode ? '可视化' : '源码'}</span>
-          </button>
-        </antd.Tooltip>
-      </div>
-    </div>
+            <span>{isSourceMode ? '可视化' : '源码'}</span></button></antd.Tooltip></div></div>
   );
 }

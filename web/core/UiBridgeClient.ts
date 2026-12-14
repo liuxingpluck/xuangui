@@ -1,36 +1,18 @@
 /**
  * 玄圭 AI 前端实时界面感知、零权限截图与真实键鼠事件执行桥接客户端（PC 与手机 /m/ 双端共用）。
- * 1. 通过带鉴权头的 `fetch` 流式订阅 `/api/ui/events`（兼容本机回环与远端反代 `/V100/` `/V100/m/`）；
- * 2. 响应后端下发的 `inspect` / `screenshot` / `click` / `mouse` / `type` / `key` 指令并经 `/api/ui/reply` 回传；
+ * 1. 复用共享 Socket.IO 连接，在建连/视口变动/路由切换时发送 `ui:sync` 元数据；
+ * 2. 监听后端下发的 `ui:cmd` 指令，执行 `inspect`/`screenshot`/`click`/`mouse`/`type`/`key` 并通过 Ack 回传；
  * 3. `screenshot` 优先用同源样式 + SVG foreignObject 光栅化当前视口为 PNG，异常时自动降级 2D Canvas 布局快照。
  */
 import * as httpBase from './HttpBase.ts';
-import * as logger from './Logger.ts';
 
 
-// ======================================= 1. 常量、引用表与轻量请求助手 =======================================
+// ======================================= 1. 常量、引用表与视口信息助手 =======================================
 
 const INSPECT_SELECTOR = 'button, a, input, textarea, select, [role="button"], [role="tab"],'
   + ' [contenteditable="true"], [data-ui-id]';
 const MAX_INSPECT_ELEMENTS = 120;
-const RECONNECT_DELAY_MS = 3_000;
 const refMap = new Map<string, HTMLElement>();
-
-function authHeaders(isJson: boolean): Record<string, string> {
-  const headers: Record<string, string> = { 'x-jimubots-ui': '1' };
-  if (isJson) headers['content-type'] = 'application/json';
-  const token = httpBase.getSavedAuthToken();
-  if (token) headers.authorization = `Bearer ${token}`;
-  return headers;
-}
-
-async function postBridge(path: string, body: Record<string, unknown>): Promise<void> {
-  try {
-    await fetch(logger.resolveApiRequestPath(path), {
-      method: 'POST', headers: authHeaders(true), body: JSON.stringify(body),
-    });
-  } catch { /* 网络闪断由重连机制兜底 */ }
-}
 
 function getViewportInfo(): { width: number; height: number; scrollX: number; scrollY: number } {
   return {
@@ -214,7 +196,7 @@ async function captureViewportPng(): Promise<{ dataUrl: string; width: number; h
 }
 
 
-// ======================================= 3. 真实键鼠事件触发与 SSE 桥接主循环 =======================================
+// ======================================= 3. 真实键鼠事件触发与 Socket.IO 桥接主循环 =======================================
 
 function executeDomInputAction(action: string, cmd: Record<string, unknown>): Record<string, unknown> {
   const el = resolveTargetEl(cmd);
@@ -288,91 +270,61 @@ function executeDomInputAction(action: string, cmd: Record<string, unknown>): Re
   return { key, tag: el.tagName.toLowerCase() };
 }
 
-async function handleBridgeCommand(platform: 'pc' | 'mobile', cmd: Record<string, unknown>): Promise<void> {
-  const requestId = httpBase.asTrim(cmd.requestId);
-  if (!requestId) return;
+async function handleBridgeCommand(
+  platform: 'pc' | 'mobile', cmd: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
   const action = httpBase.asTrim(cmd.action).toLowerCase();
   try {
-    if (action === 'inspect') {
-      await postBridge('./api/ui/reply', { requestId, ok: true, result: inspectCurrentPage(platform) });
-      return;
-    }
+    if (action === 'inspect') return { ok: true, result: inspectCurrentPage(platform) };
     if (action === 'screenshot') {
       const shot = await captureViewportPng();
-      await postBridge('./api/ui/reply', {
-        requestId, ok: true, screenshotDataUrl: shot.dataUrl,
+      return {
+        ok: true, screenshotDataUrl: shot.dataUrl,
         result: { platform, width: shot.width, height: shot.height, mode: shot.mode },
-      });
-      return;
+      };
     }
     const res = executeDomInputAction(action, cmd);
-    await postBridge('./api/ui/reply', { requestId, ok: true, result: { platform, ...res } });
+    return { ok: true, result: { platform, ...res } };
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    await postBridge('./api/ui/reply', { requestId, ok: false, error: msg });
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
-function dispatchSseFrame(platform: 'pc' | 'mobile', frame: string): void {
-  const lines = frame.split('\n');
-  const evLine = lines.find((l) => l.startsWith('event:'));
-  const dataLine = lines.find((l) => l.startsWith('data:'));
-  if (!evLine || !dataLine || evLine.slice(6).trim() !== 'ui_cmd') return;
-  try {
-    const parsed = httpBase.asRec(JSON.parse(dataLine.slice(5).trim()) as unknown);
-    void handleBridgeCommand(platform, parsed);
-  } catch { /* 忽略格式异常帧 */ }
-}
-
-/** 启动当前标签页的玄圭实时界面桥接（自动随鉴权态连接并在卸载时清理）。 */
+/** 启动当前标签页的玄圭实时界面桥接（复用共享 Socket.IO 并在卸载时清理）。 */
 export function startUiBridge(input: { readonly platform: 'pc' | 'mobile' }): () => void {
-  if (typeof window === 'undefined' || typeof fetch !== 'function') return () => { /* noop */ };
+  if (typeof window === 'undefined') return () => { /* noop */ };
   const clientId = `${input.platform}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  let stopped = false;
-  let ctrl: AbortController | null = null;
-  let retryTimer: number | undefined;
+  let activeSock: ReturnType<typeof httpBase.getRealtimeSocket> = null;
 
   const syncMeta = (): void => {
-    void postBridge('./api/ui/sync', {
-      clientId, title: document.title, urlPath: window.location.pathname + window.location.search,
-      viewport: getViewportInfo(),
+    if (!activeSock?.connected) return;
+    activeSock.emit('ui:sync', {
+      clientId, platform: input.platform, title: document.title,
+      urlPath: window.location.pathname + window.location.search, viewport: getViewportInfo(),
     });
   };
-
-  const connect = async (): Promise<void> => {
-    if (stopped) return;
-    ctrl = new AbortController();
-    const qs = `clientId=${encodeURIComponent(clientId)}&platform=${input.platform}`;
-    try {
-      const resp = await fetch(logger.resolveApiRequestPath(`./api/ui/events?${qs}`), {
-        method: 'GET', headers: authHeaders(false), signal: ctrl.signal,
-      });
-      if (!resp.ok || !resp.body) throw new Error(`HTTP ${String(resp.status)}`);
-      syncMeta();
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = '';
-      for (;;) {
-        const chunk = await reader.read();
-        if (chunk.done || stopped) break;
-        buf += decoder.decode(chunk.value, { stream: true });
-        const frames = buf.split('\n\n');
-        buf = frames.pop() ?? '';
-        for (const frame of frames) dispatchSseFrame(input.platform, frame);
-      }
-    } catch { /* 断线后静默重连 */ }
-    if (!stopped) retryTimer = window.setTimeout(() => { void connect(); }, RECONNECT_DELAY_MS);
+  const onUiCmd = (rawPayload: unknown, ack?: unknown): void => {
+    const sendAck = (res: Record<string, unknown>): void => {
+      if (typeof ack === 'function') (ack as (r: Record<string, unknown>) => void)(res);
+    };
+    void handleBridgeCommand(input.platform, httpBase.asRec(rawPayload)).then(sendAck);
   };
+  const unsubConn = httpBase.onRealtimeSocketConnect((sock) => {
+    if (activeSock && activeSock !== sock) activeSock.off('ui:cmd', onUiCmd);
+    activeSock = sock;
+    sock.off('ui:cmd', onUiCmd);
+    sock.on('ui:cmd', onUiCmd);
+    syncMeta();
+  });
 
   window.addEventListener('resize', syncMeta);
   window.addEventListener('popstate', syncMeta);
-  void connect();
   return () => {
-    stopped = true;
     window.removeEventListener('resize', syncMeta);
     window.removeEventListener('popstate', syncMeta);
-    if (retryTimer !== undefined) window.clearTimeout(retryTimer);
-    ctrl?.abort();
+    unsubConn();
+    activeSock?.off('ui:cmd', onUiCmd);
+    activeSock = null;
     refMap.clear();
   };
 }

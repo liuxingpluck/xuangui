@@ -224,70 +224,50 @@ function BotSidebar(props: { readonly onAfterSelect?: () => void }): JSX.Element
     if (depth >= 1) childWrapCls += ' jb-chatrow-children--l3';
     return (
       <Fragment key={entry.rowKey}>
-        <Dropdown trigger={menuItems.length > 0 ? ['contextMenu'] : []}
-          menu={{
-            items: menuItems,
-            onClick: ({ key }) => {
-              if (key === 'pin') togglePin(entry.id);
-              else if (key === 'edit-group' && entry.groupRef) openGroup(entry.groupRef);
-            },
-          }}>
+        <Dropdown trigger={menuItems.length > 0 ? ['contextMenu'] : []} menu={{
+          items: menuItems,
+          onClick: ({ key }) => {
+            if (key === 'pin') togglePin(entry.id);
+            else if (key === 'edit-group' && entry.groupRef) openGroup(entry.groupRef);
+          },
+        }}>
           <div className={rowCls} data-active={isActive} data-pinned={entry.pinned}>
             <button type="button" role="option" aria-selected={isActive} className="jb-chatrow__main"
               onClick={() => { markRead(entry.id); switchActiveBot({ botId: entry.id }); props.onAfterSelect?.(); }}>
               <span className="jb-chatrow__avatar" data-group={entry.isGroup} aria-hidden="true">
                 <img className="jb-avatar-gif" src={entry.avatarUrl} alt="" />
-                {unreadBadge.length > 0 && <span className="jb-chatrow__unread">{unreadBadge}</span>}
-              </span>
+                {unreadBadge.length > 0 && <span className="jb-chatrow__unread">{unreadBadge}</span>}</span>
               <span className="jb-chatrow__body">
                 <span className="jb-chatrow__top">
                   <span className="jb-chatrow__name" title={entry.name}>
                     {entry.pinned && <PushpinFilled className="jb-chatrow__pin-mark" aria-hidden="true" />}
                     {entry.isLinked && <span aria-hidden="true">🔗</span>}
                     <span className="jb-chatrow__label">{entry.name}</span>
-                    {entry.badgeText.length > 0 && <span className="jb-chatrow__badge">{entry.badgeText}</span>}
-                  </span>
-                  {timeText.length > 0 && <span className="jb-chatrow__time">{timeText}</span>}
-                </span>
+                    {entry.badgeText.length > 0 && <span className="jb-chatrow__badge">{entry.badgeText}</span>}</span>
+                  {timeText.length > 0 && <span className="jb-chatrow__time">{timeText}</span>}</span>
                 {entry.preview.length > 0 && (
-                  <span className="jb-chatrow__preview" title={entry.preview}>{entry.preview}</span>
-                )}
-              </span>
-            </button>
+                  <span className="jb-chatrow__preview" title={entry.preview}>{entry.preview}</span>)}</span></button>
             <span className="jb-chatrow__actions">
               {hasChildren && (
                 <Tooltip title={isCollapsed ? '展开下级会话' : '收起下级会话'}>
                   <button type="button" className="jb-chatrow__tree-btn"
                     aria-label={isCollapsed ? '展开子会话' : '收起子会话'}
                     onClick={(ev) => { ev.stopPropagation(); toggleParentCollapse(entry.id); }}>
-                    {isCollapsed ? `▸ ${String(children.length)}` : `▾ ${String(children.length)}`}
-                  </button>
-                </Tooltip>
-              )}
+                    {`${isCollapsed ? '▸' : '▾'} ${String(children.length)}`}</button></Tooltip>)}
               {!entry.isLinked && (
                 <Tooltip title={pinLabel}>
                   <button type="button" className="jb-chatrow__act-btn" data-pinned={entry.pinned}
                     aria-label={pinLabel} onClick={(ev) => { ev.stopPropagation(); togglePin(entry.id); }}>
-                    {entry.pinned ? <PushpinFilled /> : <PushpinOutlined />}
-                  </button>
-                </Tooltip>
-              )}
+                    {entry.pinned ? <PushpinFilled /> : <PushpinOutlined />}</button></Tooltip>)}
               {entry.isGroup && entry.groupRef && (
                 <Tooltip title="群聊成员与代理设置">
                   <button type="button" className="jb-chatrow__act-btn" aria-label={`配置群聊 ${entry.name}`}
                     onClick={(ev) => { ev.stopPropagation(); if (entry.groupRef) openGroup(entry.groupRef); }}>
-                    <SettingOutlined />
-                  </button>
-                </Tooltip>
-              )}
-            </span>
-          </div>
+                    <SettingOutlined /></button></Tooltip>)}</span></div>
         </Dropdown>
         {hasChildren && !isCollapsed && (
           <div className={childWrapCls} role="group" aria-label={`${entry.name} 的下级会话`}>
-            {children.map((ch) => renderNode(ch, depth + 1))}
-          </div>
-        )}
+            {children.map((ch) => renderNode(ch, depth + 1))}</div>)}
       </Fragment>
     );
   };
@@ -298,22 +278,19 @@ function BotSidebar(props: { readonly onAfterSelect?: () => void }): JSX.Element
         <div className="jb-chatlist-head__search">
           <SearchOutlined className="jb-chatlist-head__search-icon" />
           <input type="text" className="jb-chatlist-head__input" value={searchText} placeholder={t('common.search')}
-            aria-label={t('common.search')} onChange={(ev) => setSearchText(ev.target.value)} />
-        </div>
-        <Dropdown trigger={['click']}
-          menu={{
-            items: [
-              { key: 'new-bot', icon: <RobotOutlined />, label: '新建机器人 / 接入外部 Agent' },
-              { key: 'new-group', icon: <TeamOutlined />, label: '发起多 AI 群聊' },
-            ],
-            onClick: ({ key }) => {
-              if (key === 'new-bot') setCreateBotOpen(true);
-              else if (key === 'new-group') openGroup(null);
-            },
-          }}>
+            aria-label={t('common.search')} onChange={(ev) => setSearchText(ev.target.value)} /></div>
+        <Dropdown trigger={['click']} menu={{
+          items: [
+            { key: 'new-bot', icon: <RobotOutlined />, label: '新建机器人 / 接入外部 Agent' },
+            { key: 'new-group', icon: <TeamOutlined />, label: '发起多 AI 群聊' },
+          ],
+          onClick: ({ key }) => {
+            if (key === 'new-bot') setCreateBotOpen(true);
+            else if (key === 'new-group') openGroup(null);
+          },
+        }}>
           <Tooltip title="新建机器人 / 发起多 AI 群聊">
-            <Button type="text" size="small" icon={<PlusOutlined />} aria-label="新建机器人或发起多 AI 群聊" />
-          </Tooltip>
+            <Button type="text" size="small" icon={<PlusOutlined />} aria-label="新建机器人或发起多 AI 群聊" /></Tooltip>
         </Dropdown>
         <Tooltip title="刷新消息列表与当前会话">
           <Button type="text" size="small" loading={loadingBots} icon={<ReloadOutlined />}
@@ -322,17 +299,11 @@ function BotSidebar(props: { readonly onAfterSelect?: () => void }): JSX.Element
               if (selectedBotId.length > 0) {
                 void useChatStore.getState().loadBotMessages({ botId: selectedBotId, silent: false });
               }
-            }} />
-        </Tooltip>
-      </div>
-
+            }} /></Tooltip></div>
       <div className="jb-scroll-list jb-chatlist-scroll" role="listbox" aria-label="会话列表">
         {unifiedItems.length === 0 && (
-          <div className="jb-empty-hint">{loadingBots ? '正在加载消息列表…' : '暂无匹配的会话'}</div>
-        )}
-        {unifiedItems.map((item) => renderNode(item, 0))}
-      </div>
-
+          <div className="jb-empty-hint">{loadingBots ? '正在加载消息列表…' : '暂无匹配的会话'}</div>)}
+        {unifiedItems.map((item) => renderNode(item, 0))}</div>
       <GroupRoomModal open={modalOpen} editingGroup={editingGroup} onClose={() => setModalOpen(false)}
         onRequestCreateBot={() => setCreateBotOpen(true)}
         onSaved={({ group, isNew }) => void loadGroups({ silent: true }).then(() => {
@@ -347,8 +318,7 @@ function BotSidebar(props: { readonly onAfterSelect?: () => void }): JSX.Element
       <CreateBotModal open={createBotOpen} onClose={() => setCreateBotOpen(false)}
         onCreated={({ bot }) => void loadBots({ silent: true }).then(() => {
           switchActiveBot({ botId: bot.id }); props.onAfterSelect?.();
-        })} />
-    </section>
+        })} /></section>
   );
 }
 
@@ -393,20 +363,15 @@ export function BotsChatView(props: BotsChatViewProps): JSX.Element {
           <BotSidebar />
           <div className={resizerClass} role="separator" aria-orientation="vertical"
             aria-label="拖动调整左侧栏宽度（双击恢复默认）" title="拖动调整左侧栏宽度，双击恢复默认"
-            onPointerDown={sidebarResize.handlePointerDown} onDoubleClick={sidebarResize.handleResetWidth} />
-        </aside>
-      )}
+            onPointerDown={sidebarResize.handlePointerDown} onDoubleClick={sidebarResize.handleResetWidth} /></aside>)}
       {sidebarCollapsed && (
         <Tooltip title="展开左侧机器人列表" placement="right">
           <button type="button" className="jb-sidebar-expand-tab" aria-label="展开左侧机器人列表"
-            onClick={() => setSidebarCollapsed(false)}><MenuUnfoldOutlined /></button>
-        </Tooltip>
-      )}
+            onClick={() => setSidebarCollapsed(false)}><MenuUnfoldOutlined /></button></Tooltip>)}
       <Drawer title="机器人列表" placement="left" size={288} open={props.mobileSidebarOpen}
         onClose={props.onCloseMobileSidebar}
         styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', height: '100%' } }}>
-        <BotSidebar onAfterSelect={props.onCloseMobileSidebar} />
-      </Drawer>
+        <BotSidebar onAfterSelect={props.onCloseMobileSidebar} /></Drawer>
       <ChatPane configOpen={configOpen || groupModalOpen} onToggleConfig={handleToggleTopConfig} />
       <BotConfigDrawer open={configOpen && activeGroup === undefined} onClose={() => setConfigOpen(false)} />
       <GroupRoomModal open={groupModalOpen && activeGroup !== undefined} editingGroup={activeGroup ?? null}
@@ -414,7 +379,6 @@ export function BotsChatView(props: BotsChatViewProps): JSX.Element {
         onDeleted={({ groupId }) => void loadGroups({ silent: true }).then(() => {
           const st = useBotStore.getState();
           if (st.selectedBotId === groupId && st.bots[0]) switchActiveBot({ botId: st.bots[0].id });
-        })} />
-    </div>
+        })} /></div>
   );
 }

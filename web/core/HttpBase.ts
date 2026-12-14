@@ -4,6 +4,7 @@
  * 2. 辅助能力：提供 `buildQueryPath`、`pickDefined` 及安全类型收敛函数（`asRec`/`asStr`/`asTrim`/`asNum`/`asStrArr`）。
  * 3. 调用与协作：由 `web/core/ApiClient.ts` 统一复用，并与 `web/core/Logger.ts` 联动完成带鉴权日志落盘。
  */
+import { io, type Socket } from 'socket.io-client';
 import * as commonUtils from '../utils/CommonUtils.ts';
 import * as logger from './Logger.ts';
 
@@ -90,13 +91,13 @@ export function saveAuthToken(input: { readonly token: string; readonly remember
   notifyAuthTokenChanged();
 }
 
-/** 订阅鉴权令牌变更事件（供 SSE/WS 流在登录后自动建连或切换令牌后重连）。 */
+/** 订阅鉴权令牌变更事件（供共享 Socket.IO 在登录后自动建连或切换令牌后重连）。 */
 export function onAuthTokenChanged(listener: () => void): () => void {
   authTokenListeners.add(listener);
   return () => { authTokenListeners.delete(listener); };
 }
 
-/** 判断当前上下文是否已具备建立远端 SSE/WS 流的条件（本机回环或已有令牌，防未登录 401 红错）。 */
+/** 判断当前上下文是否已具备建立远端 Socket.IO 流的条件（本机回环或已有令牌，防未登录 401 红错）。 */
 export function canOpenAuthenticatedStream(): boolean {
   if (typeof window === 'undefined') return false;
   const host = window.location.hostname;
@@ -104,13 +105,128 @@ export function canOpenAuthenticatedStream(): boolean {
   return getSavedAuthToken().length > 0;
 }
 
-/** 构造携带当前子路径与令牌的 SSE/流式请求地址（仅用于 GET SSE / WS 流订阅）。 */
-export function buildAuthenticatedStreamUrl(relPath: string): string {
-  const resolved = logger.resolveApiRequestPath(relPath);
+export type RealtimeStatus = 'connecting' | 'connected' | 'reconnecting';
+interface TopicSub {
+  readonly topic: string;
+  readonly events: Readonly<Record<string, (data: unknown) => void>>;
+  readonly onStatusChange?: (status: RealtimeStatus) => void;
+}
+let sharedSocket: Socket | null = null;
+const topicSubs = new Set<TopicSub>();
+const socketConnectListeners = new Set<(socket: Socket) => void>();
+let realtimeStatus: RealtimeStatus = 'connecting';
+
+function resolveSocketIoEndpoint(): { readonly origin: string; readonly path: string } {
+  const custom: unknown = Reflect.get(window, '__JIMUBOTS_SERVER__');
+  let url = new URL(logger.resolveApiRequestPath('./api/socket.io'), window.location.href);
+  if (typeof custom === 'string' && custom.trim().startsWith('http')) {
+    url = new URL('/api/socket.io', custom.trim());
+  }
+  return { origin: url.origin, path: url.pathname };
+}
+
+function setRealtimeStatus(next: RealtimeStatus): void {
+  realtimeStatus = next;
+  topicSubs.forEach((sub) => sub.onStatusChange?.(next));
+}
+
+function attachTopicListeners(sock: Socket, sub: TopicSub): void {
+  for (const [ev, fn] of Object.entries(sub.events)) sock.on(ev, fn);
+}
+
+function detachTopicListeners(sock: Socket, sub: TopicSub): void {
+  for (const [ev, fn] of Object.entries(sub.events)) sock.off(ev, fn);
+}
+
+function teardownSharedSocket(): void {
+  if (!sharedSocket) return;
+  sharedSocket.removeAllListeners();
+  sharedSocket.disconnect();
+  sharedSocket = null;
+}
+
+function createSharedSocket(): Socket | null {
+  if (typeof window === 'undefined' || !canOpenAuthenticatedStream()) return null;
+  const { origin, path } = resolveSocketIoEndpoint();
   const token = getSavedAuthToken();
-  if (!token) return resolved;
-  const sep = resolved.includes('?') ? '&' : '?';
-  return `${resolved}${sep}token=${encodeURIComponent(token)}`;
+  const extraHeaders: Record<string, string> = { 'x-jimubots-ui': '1' };
+  if (isMobileRoute()) extraHeaders['x-jimubots-mobile'] = '1';
+  if (token) extraHeaders.Authorization = `Bearer ${token}`;
+  const sock = io(origin, {
+    path, transports: ['polling', 'websocket'], extraHeaders, auth: token ? { token } : {},
+  });
+  sharedSocket = sock;
+  setRealtimeStatus('connecting');
+  topicSubs.forEach((sub) => attachTopicListeners(sock, sub));
+  sock.on('connect', () => {
+    setRealtimeStatus('connected');
+    const topics = new Set<string>();
+    topicSubs.forEach((sub) => topics.add(sub.topic));
+    topics.forEach((t) => sock.emit('sub', t));
+    socketConnectListeners.forEach((fn) => fn(sock));
+  });
+  sock.on('disconnect', () => { setRealtimeStatus('reconnecting'); });
+  sock.on('connect_error', () => { setRealtimeStatus('reconnecting'); });
+  return sock;
+}
+
+function maybeTeardownIdleSocket(): void {
+  if (topicSubs.size === 0 && socketConnectListeners.size === 0) teardownSharedSocket();
+}
+
+onAuthTokenChanged(() => {
+  if (!canOpenAuthenticatedStream() || (topicSubs.size === 0 && socketConnectListeners.size === 0)) {
+    teardownSharedSocket();
+    return;
+  }
+  teardownSharedSocket();
+  createSharedSocket();
+});
+
+/** 获取或按需创建全站唯一共享 Socket.IO 客户端连接。 */
+export function getRealtimeSocket(): Socket | null {
+  if (sharedSocket) return sharedSocket;
+  return createSharedSocket();
+}
+
+/** 监听共享 Socket.IO 建连/重连事件（已在线时立即回调一次）。 */
+export function onRealtimeSocketConnect(fn: (socket: Socket) => void): () => void {
+  if (typeof window === 'undefined') return () => undefined;
+  socketConnectListeners.add(fn);
+  const sock = getRealtimeSocket();
+  if (sock?.connected) fn(sock);
+  return () => {
+    socketConnectListeners.delete(fn);
+    maybeTeardownIdleSocket();
+  };
+}
+
+/** 复用单一共享 Socket.IO 连接订阅业务主题事件（零 ?token= 暴露，断线重连自动重订）。 */
+export function subscribeSocketTopic(input: {
+  readonly topic: string;
+  readonly events: Readonly<Record<string, (data: unknown) => void>>;
+  readonly onStatusChange?: (status: RealtimeStatus) => void;
+}): () => void {
+  if (typeof window === 'undefined') return () => undefined;
+  const hadSocket = sharedSocket !== null;
+  topicSubs.add(input);
+  const sock = getRealtimeSocket();
+  if (sock) {
+    if (hadSocket) attachTopicListeners(sock, input);
+    if (sock.connected) {
+      input.onStatusChange?.('connected');
+      sock.emit('sub', input.topic);
+    } else input.onStatusChange?.(realtimeStatus);
+  }
+  return () => {
+    topicSubs.delete(input);
+    if (sharedSocket) {
+      detachTopicListeners(sharedSocket, input);
+      const hasOther = [...topicSubs].some((s) => s.topic === input.topic);
+      if (!hasOther && sharedSocket.connected) sharedSocket.emit('unsub', input.topic);
+    }
+    maybeTeardownIdleSocket();
+  };
 }
 
 /** 订阅 HTTP 401 未授权事件（供顶层登录门禁弹出或切换鉴权状态使用）。 */
