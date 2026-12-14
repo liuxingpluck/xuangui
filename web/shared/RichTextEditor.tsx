@@ -87,7 +87,8 @@ export function RichTextEditor(props: RichTextEditorProps): react.JSX.Element {
 
   const st = react.useRef({
     value: props.value, onChange: props.onChange, onBlur: props.onBlur, onSubmit: props.onSubmitShortcut,
-    mode, lastEmitted: props.value, baselineMd: null as string | null, dragDepth: 0, mounted: true,
+    mode, lastEmitted: props.value, baselineMd: null as string | null, userInteracted: false,
+    dragDepth: 0, mounted: true,
     editor: null as tiptapReact.Editor | null,
     upload: async (): Promise<void> => undefined,
   });
@@ -139,10 +140,14 @@ export function RichTextEditor(props: RichTextEditorProps): react.JSX.Element {
     extensions, content: props.value, contentType: 'markdown',
     editable: props.disabled !== true, immediatelyRender: true,
     onCreate: ({ editor: createdEd }) => { st.current.baselineMd = createdEd.getMarkdown(); },
-    onUpdate: ({ editor: activeEd }) => {
-      if (!st.current.mounted || activeEd.isDestroyed) return;
+    onUpdate: ({ editor: activeEd, transaction }) => {
+      if (!st.current.mounted || activeEd.isDestroyed || !transaction.docChanged) return;
       const nextMd = activeEd.getMarkdown();
-      if (st.current.baselineMd !== null && nextMd === st.current.baselineMd) {
+      const isSystemTx = transaction.getMeta('addToHistory') === false
+        || transaction.getMeta('preventAutolink') === true
+        || (!activeEd.isFocused && !st.current.userInteracted);
+      if (isSystemTx || (st.current.baselineMd !== null && nextMd === st.current.baselineMd)) {
+        st.current.baselineMd = nextMd;
         st.current.lastEmitted = nextMd;
         return;
       }
@@ -172,6 +177,7 @@ export function RichTextEditor(props: RichTextEditorProps): react.JSX.Element {
   }, [editor, props.disabled]);
   react.useEffect(() => {
     if (editor === null || mode !== 'wysiwyg' || props.value === st.current.lastEmitted) return;
+    st.current.userInteracted = false;
     if (props.value !== editor.getMarkdown()) {
       editor.commands.setContent(props.value, { contentType: 'markdown', emitUpdate: false });
       st.current.baselineMd = editor.getMarkdown();
@@ -186,7 +192,8 @@ export function RichTextEditor(props: RichTextEditorProps): react.JSX.Element {
       if (editor !== null) {
         const latestMd = editor.getMarkdown();
         st.current.lastEmitted = latestMd;
-        if (latestMd !== props.value) props.onChange(latestMd);
+        const baseline = st.current.baselineMd ?? props.value;
+        if (latestMd !== baseline) props.onChange(latestMd);
       }
       setMode('source');
       return;
@@ -195,6 +202,7 @@ export function RichTextEditor(props: RichTextEditorProps): react.JSX.Element {
       editor.commands.setContent(props.value, { contentType: 'markdown', emitUpdate: false });
       st.current.baselineMd = editor.getMarkdown();
       st.current.lastEmitted = props.value;
+      st.current.userInteracted = false;
     }
     setMode('wysiwyg');
   };
@@ -206,6 +214,7 @@ export function RichTextEditor(props: RichTextEditorProps): react.JSX.Element {
   return (
     <div className="jb-rt-editor" data-compact={props.compact === true} data-disabled={props.disabled === true}
       data-drag-over={dragOver} aria-label={props.ariaLabel?.trim() || '富文本编辑器'}
+      onPointerDownCapture={() => { st.current.userInteracted = true; }}
       onDragEnter={(ev) => {
         if (props.disabled !== true && ev.dataTransfer.types.includes('Files')) {
           ev.preventDefault();
