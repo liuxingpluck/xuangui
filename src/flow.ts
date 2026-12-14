@@ -7,7 +7,7 @@ export { loadChannel as loadFeishu } from './flow/A3_Feishu.ts';
 
 // ======================================= B  收件、会话、推理与模型 =======================================
 export { 接收渠道消息 } from './flow/B1_Message.ts';
-export { Session, 追加并运行, 后台运行 } from './flow/B2_Session.ts';
+export { Session, createFlowSession, 追加并运行, 后台运行 } from './flow/B2_Session.ts';
 export { runTurn } from './flow/B3_Turn.ts';
 export { 按需压缩上下文 } from './flow/B4_Summary.ts';
 export { ModelFlow } from './flow/B5_Model.ts';

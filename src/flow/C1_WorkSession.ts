@@ -1,7 +1,7 @@
 /** C1 · 前台调用 create_work_session，工作子会话复用 B2 和 B3。 */
 import * as boardRoomUtils from '../utils/BoardAndRoomUtils.ts';
 import * as harnessPrompt from '../plugins/bots/HarnessPrompt.ts';
-import { 追加并运行 } from './B2_Session.ts';
+import { createFlowSession, 追加并运行 } from './B2_Session.ts';
 import type { Bus } from '../Bus.ts';
 import type { SessionRow, SessionInstance, ToolRunInput } from '../types/Types.ts';
 import * as recordUtils from '../utils/RecordUtils.ts';
@@ -39,13 +39,9 @@ export async function 创建并等待工作子会话({ bus, input }: { bus: Bus;
 
 
   // ======================================= 3. 创建工作子会话 =======================================
-  const childSession = bus.CallFn({
-    from: 'builtin-tools', plugin: 'sessions', fn: 'create',
-    args: [{
-      kind: 'work', model: current.row.model, thinkingEffort,
-      originBotId: botId, currentBotId: botId, handledBotIds: [botId],
-      meta: { botId, botName, workspace, workspaceId: workspace, channel, forkFromSessionId: parentId, thinkingEffort },
-    }],
+  const childSession = createFlowSession({
+    bus, from: 'builtin-tools', kind: 'work', model: current.row.model, thinkingEffort,
+    botId, botName, workspace, channel, forkFromSessionId: parentId,
     reason: '前台会话派生完整 work 20 位并发工作会话并写入 forkFromSessionId 分叉血缘',
   });
   childSession.send(rawTask.trim());

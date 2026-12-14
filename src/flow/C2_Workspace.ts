@@ -2,7 +2,7 @@ import type * as busService from '../Bus.ts';
 import * as tracer from '../trace/Tracer.ts';
 import type { WorkspaceRecord, WorkspaceSessionInput, WorkspaceSessionStartResult } from '../types/Types.ts';
 import * as modelCapabilities from '../utils/ModelCapabilities.ts';
-import { 后台运行 } from './B2_Session.ts';
+import { createFlowSession, 后台运行 } from './B2_Session.ts';
 
 
 // ======================================= 创建工作区会话或分支 =======================================
@@ -27,23 +27,12 @@ export function startOrForkSession({ bus, input, workspace }: {
 
 
   // ======================================= 创建会话并提交首条消息 =======================================
-  const meta: Record<string, unknown> = {
-    botId: bot.botId, botName: bot.botName, workspace: safeWsId, workspaceId: safeWsId,
-    channel: 'workspace', sender: cleanSender, originBotId: bot.botId, currentBotId: bot.botId,
-    handledBotIds: [bot.botId], thinkingEffort,
-  };
-  if (cleanForkId) meta.forkFromSessionId = cleanForkId;
-
-  const entryTrace = tracer.NormalizeEntryTrace({
-    raw: input.entryTrace, fallbackChannel: 'workspace',
-  });
+  const entryTrace = tracer.NormalizeEntryTrace({ raw: input.entryTrace, fallbackChannel: 'workspace' });
   const createdAt = Date.now();
-  const session = bus.CallFn({
-    from: 'workspaces', plugin: 'sessions', fn: 'create',
-    args: [{
-      kind: input.kind, model: bot.model, thinkingEffort,
-      originBotId: bot.botId, currentBotId: bot.botId, handledBotIds: [bot.botId], meta, entryTrace,
-    }],
+  const session = createFlowSession({
+    bus, from: 'workspaces', kind: input.kind, model: bot.model, thinkingEffort,
+    botId: bot.botId, botName: bot.botName, workspace: safeWsId, channel: 'workspace', sender: cleanSender,
+    forkFromSessionId: cleanForkId || undefined, entryTrace,
     reason: '在工作区创建 20 位并发会话并记录归属与分叉血缘',
   });
   session.appendMessage({ content: input.text, createdAt });

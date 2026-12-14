@@ -1,5 +1,6 @@
 /** D5 · 单轮命令行问答，使用独立应用，退出时关闭。 */
 import { createApp } from './A1_Main.ts';
+import { createFlowSession } from './B2_Session.ts';
 import type { CliOptions } from '../types/Types.ts';
 
 
@@ -35,13 +36,9 @@ export async function runCliMessage({ options, argv }: {
       return 2;
     }
     const { botId, botName: botLabel, workspace: botWorkspace } = resolvedBot;
-    const session = app.bus.CallFn({
-      from: 'cli', plugin: 'sessions', fn: 'create',
-      args: [{
-        model: activeModel,
-        meta: { botId, botName: botLabel, workspace: botWorkspace, workspaceId: botWorkspace, channel: 'cli' },
-      }],
-      reason: '创建带 20 位时间有序编号的内存会话实例',
+    const session = createFlowSession({
+      bus: app.bus, from: 'cli', model: activeModel, botId, botName: botLabel, workspace: botWorkspace,
+      channel: 'cli', reason: '创建带 20 位时间有序编号的内存会话实例',
     });
     const loadedConfigPath = app.bus.ReadVal({
       from: 'cli', plugin: 'resources', key: 'configPath', reason: '读取当前生效的 config.yaml 磁盘路径用于启动摘要输出',

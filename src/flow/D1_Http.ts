@@ -1,5 +1,5 @@
 /** D1 · 路由解析参数并鉴权。本文件处理新消息、停止和恢复，追加与唤醒共用 B2。 */
-import { 追加并运行 } from './B2_Session.ts';
+import { createFlowSession, 追加并运行 } from './B2_Session.ts';
 import type { Bus } from '../Bus.ts';
 import * as tracer from '../trace/Tracer.ts';
 import type { SessionInstance, SessionState, ThinkingEffort } from '../types/Types.ts';
@@ -204,13 +204,9 @@ function resolveToolExecSession(bus: Bus, botId: string, sessionId: string): {
     });
     if (picked !== undefined && picked.workspace.trim().length > 0) workspaceId = picked.workspace.trim();
   }
-  const createdSession = bus.CallFn({
-    from: 'ch_web_api', plugin: 'sessions', fn: 'create',
-    args: [{
-      kind: 'front', originBotId: resolvedBotId, currentBotId: resolvedBotId,
-      meta: { botId: resolvedBotId, workspace: workspaceId, workspaceId, channel: 'http_tool' },
-    }],
-    reason: '为外部 HTTP 工具调用创建受控会话容器',
+  const createdSession = createFlowSession({
+    bus, from: 'ch_web_api', kind: 'front', botId: resolvedBotId, workspace: workspaceId,
+    channel: 'http_tool', reason: '为外部 HTTP 工具调用创建受控会话容器',
   });
   return { session: createdSession, created: true, prevState: createdSession.row.state };
 }

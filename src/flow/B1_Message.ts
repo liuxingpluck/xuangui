@@ -1,6 +1,7 @@
 /** B1 · 新消息从 bots.receiveMessage 进入。合并窗口只派发一次，外置中继不进入本地推理。 */
 import type * as busService from '../Bus.ts';
 import type { MergedTurn, MergeOutcome, ReceiveMessageInput } from '../types/Types.ts';
+import { createFlowSession } from './B2_Session.ts';
 import * as tracer from '../trace/Tracer.ts';
 import * as recordUtils from '../utils/RecordUtils.ts';
 import * as modelCapabilities from '../utils/ModelCapabilities.ts';
@@ -73,17 +74,11 @@ export async function 接收渠道消息(params: {
 
 
   // ======================================= 整理本批会话信息 =======================================
-  const meta: Record<string, unknown> = {};
+  const extraMeta: Record<string, unknown> = { executionMode };
   for (const [key, value] of Object.entries(rawMetadata)) {
-    if (!recordUtils.RESERVED_PROTO_KEYS.has(key) && !RESERVED_META_KEYS.has(key)) meta[key] = value;
+    if (!recordUtils.RESERVED_PROTO_KEYS.has(key) && !RESERVED_META_KEYS.has(key)) extraMeta[key] = value;
   }
-  Object.assign(meta, {
-    botId: bot.botId, botName: bot.botName, workspace: bot.workspace, workspaceId: bot.workspace,
-    channel, sender, originBotId: bot.botId, currentBotId: bot.botId, handledBotIds: [bot.botId],
-    thinkingEffort, executionMode,
-  });
-  if (scopeKey.length > 0) meta.scopeKey = scopeKey;
-  if (forkId.length > 0) meta.forkFromSessionId = forkId;
+  if (scopeKey.length > 0) extraMeta.scopeKey = scopeKey;
 
 
   const entryTrace = tracer.NormalizeEntryTrace({
@@ -103,15 +98,13 @@ export async function 接收渠道消息(params: {
     });
     let sessionModel = bot.model;
     if (resolvedRoute.workerId.length > 0) {
-      meta.relayWorker = resolvedRoute.workerId;
+      extraMeta.relayWorker = resolvedRoute.workerId;
       sessionModel = `external/${resolvedRoute.workerId}`;
     }
-    const session = bus.CallFn({
-      from: 'bots', plugin: 'sessions', fn: 'create',
-      args: [{
-        kind: sessionKind, model: sessionModel, thinkingEffort,
-        originBotId: bot.botId, currentBotId: bot.botId, handledBotIds: [bot.botId], meta, entryTrace,
-      }],
+    const session = createFlowSession({
+      bus, from: 'bots', kind: sessionKind, model: sessionModel, thinkingEffort,
+      botId: bot.botId, botName: bot.botName, workspace: bot.workspace, channel, sender,
+      forkFromSessionId: forkId || undefined, extraMeta, entryTrace,
       reason: '统一渠道收件：窗口收口后新建 20 位并发会话并开跑',
     });
 

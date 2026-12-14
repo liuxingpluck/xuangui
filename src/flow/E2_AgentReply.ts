@@ -6,6 +6,7 @@ import * as boardRoomUtils from '../utils/BoardAndRoomUtils.ts';
 import * as recordUtils from '../utils/RecordUtils.ts';
 import * as modelCapabilities from '../utils/ModelCapabilities.ts';
 import * as httpCore from '../plugins/ch_web_api/HttpCore.ts';
+import { createFlowSession } from './B2_Session.ts';
 import { resolveSessionForAppend } from './D1_Http.ts';
 import {
   prepareAgentRequest, withBoundedLock, readIdempotencyHit, writeIdempotencyHit, verifyExplicitSessionOwnership,
@@ -160,22 +161,16 @@ async function resolveWorkspaceCustomerSession(input: {
   const effectiveEffort = modelCapabilities.解析思考档位({
     bus, from: 'ch_web_api', model: target.model, requested: requestedEffort,
   });
-  const meta: Record<string, unknown> = {
-    botId: target.botId, botName: target.botName, workspace: workspaceId, workspaceId,
-    channel: 'workspace-api', sessionAudience: 'external', isOwner: false,
-    sender: scope.customerKey || scope.sender || 'external',
-    originBotId: target.botId, currentBotId: target.botId, handledBotIds: [target.botId],
-    thinkingEffort: effectiveEffort, executionMode: 'approve',
+  const extraMeta: Record<string, unknown> = {
+    sessionAudience: 'external', isOwner: false, executionMode: 'approve',
     customerKey: scope.customerKey, scopeKey: scope.customerKey,
   };
-  if (input.callerUserId.length > 0) meta.callerUserId = input.callerUserId;
-  if (scope.compactContext !== undefined) meta.externalContext = scope.compactContext;
-  const session = bus.CallFn({
-    from: 'ch_web_api', plugin: 'sessions', fn: 'create',
-    args: [{
-      kind: 'front', model: target.model, thinkingEffort: effectiveEffort,
-      originBotId: target.botId, currentBotId: target.botId, handledBotIds: [target.botId], meta,
-    }],
+  if (input.callerUserId.length > 0) extraMeta.callerUserId = input.callerUserId;
+  if (scope.compactContext !== undefined) extraMeta.externalContext = scope.compactContext;
+  const session = createFlowSession({
+    bus, from: 'ch_web_api', kind: 'front', model: target.model, thinkingEffort: effectiveEffort,
+    botId: target.botId, botName: target.botName, workspace: workspaceId, channel: 'workspace-api',
+    sender: scope.customerKey || scope.sender || 'external', extraMeta,
     reason: '在固定工作区内为外部客户新建沙箱持久化 20 位独立会话',
   });
   return { ok: true, session, reusedSession: false };

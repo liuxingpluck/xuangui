@@ -281,8 +281,15 @@ export class Scheduler extends cordis.Service {
     return { deleted: true, id: existing.id };
   }
 
-  readonly triggerJobNow = triggerJobNow;
-  readonly scanDueJobs = scanDueJobs;
+  /** 手动立即触发指定定时任务，委托 E1_Scheduler 执行。 */
+  triggerJobNow(jobId: string, nowMs?: number) {
+    return triggerJobNow({ scheduler: this, jobId, nowMs });
+  }
+
+  /** 执行一次到期扫描并触发全部到点定时任务，委托 E1_Scheduler 执行。 */
+  scanDueJobs(nowMs?: number) {
+    return scanDueJobs({ scheduler: this, nowMs });
+  }
 
 
   /** 持久化本次触发时间和会话号，供下一次扫描防重入。 */

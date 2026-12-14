@@ -228,7 +228,52 @@ export class Session implements types.SessionInstance {
 }
 
 
-// ======================================= 后台执行与追加消息 =======================================
+// ======================================= 统一创建流程会话、后台执行与追加消息 =======================================
+/** 统一归一化归属元数据并经 Bus 创建 20 位会话，消除各渠道重复拼装 botId/workspace/handledBotIds 样板。 */
+export function createFlowSession(input: {
+  readonly bus: Bus;                                      /** 总线门面 */
+  readonly from: string;                                  /** 发起插件名 */
+  readonly reason: string;                                /** 中文创建原因 */
+  readonly id?: string;                                   /** 可选复用会话编号 */
+  readonly kind?: string;                                 /** 会话类型（默认 front） */
+  readonly model?: string;                                /** 生效模型标识 */
+  readonly botId: string;                                 /** 归属机器人 ID */
+  readonly botName?: string;                              /** 机器人展示名 */
+  readonly workspace?: string;                            /** 归属工作区（默认 default） */
+  readonly channel: string;                               /** 来源渠道标识 */
+  readonly sender?: string;                               /** 可选发送者 */
+  readonly thinkingEffort?: types.ThinkingEffort;         /** 可选思考档位 */
+  readonly forkFromSessionId?: string;                    /** 可选父会话分叉血缘 */
+  readonly extraMeta?: Record<string, unknown>;           /** 可选附加扩展字段 */
+  readonly entryTrace?: types.EntryTraceSnapshot;         /** 可选入口追踪快照 */
+}): types.SessionInstance {
+  const ws = input.workspace?.trim() || 'default';
+  const meta: Record<string, unknown> = {
+    ...input.extraMeta,
+    botId: input.botId,
+    botName: input.botName ?? input.botId,
+    workspace: ws,
+    workspaceId: ws,
+    channel: input.channel,
+    originBotId: input.botId,
+    currentBotId: input.botId,
+    handledBotIds: [input.botId],
+  };
+  if (input.sender) meta.sender = input.sender;
+  if (input.thinkingEffort) meta.thinkingEffort = input.thinkingEffort;
+  if (input.forkFromSessionId) meta.forkFromSessionId = input.forkFromSessionId;
+  return input.bus.CallFn({
+    from: input.from, plugin: 'sessions', fn: 'create',
+    args: [{
+      id: input.id, kind: input.kind ?? 'front', model: input.model, thinkingEffort: input.thinkingEffort,
+      originBotId: input.botId, currentBotId: input.botId, handledBotIds: [input.botId], meta,
+      entryTrace: input.entryTrace,
+    }],
+    reason: input.reason,
+  });
+}
+
+
 /** 工作区和定时任务共用异常收尾。建议英文 runInBackground */
 export function 后台运行({ session, source }: {
   session: types.SessionInstance;        /** 目标会话 */
