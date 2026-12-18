@@ -4,16 +4,16 @@
  * 2. FocusBoardState 客户端与摘要/标签/徽章/引用知识纯函数；
  * 3. useFocusBoardState：聚焦舞台与翼展画布共用实时同步 Hook。
  */
-import * as antd from 'antd';
 import * as react from 'react';
 import * as apiClient from '../../core/ApiClient.ts';
 import * as httpBase from '../../core/HttpBase.ts';
-import * as chatStoreMod from '../../flow.ts';
+import * as chatStoreMod from '../../flow/B1_Chat.ts';
 import * as i18nStore from '../../i18n/I18nStore.ts';
 import * as botStoreMod from '../../stores/BotStore.ts';
 import * as checklistStoreMod from '../../stores/ChecklistStore.ts';
 import * as mapStoreMod from '../../stores/MapStore.ts';
 import * as uiStoreMod from '../../stores/UiStore.ts';
+import * as workspaceStoreMod from '../../stores/WorkspaceStore.ts';
 import type * as domainTypes from '../../types/DomainTypes.ts';
 import type * as types from '../../types/Types.ts';
 import * as commonUtils from '../../utils/CommonUtils.ts';
@@ -26,6 +26,13 @@ const UNREAD_STORAGE_KEY = 'jb:chat:unreadCounts:v1';
 const PINNED_CHATS_STORAGE_KEY = 'jb:chat:pinnedIds:v1';
 export const PINNED_CHANGED_EVENT = 'jb:chat:pinned-changed';
 export const UI_COMMAND_EVENT = 'jb:ui-command';
+export const TOPIC_SELECT_EVENT = 'jb:chat:topic-select';
+
+export interface TopicSelectPayload {
+  readonly sessionId: string;
+  readonly title: string;
+  readonly timestamp: number;
+}
 
 /** 预置 8 套 Q 版动态机器人 GIF 头像清单。 */
 export const PRESET_BOT_AVATARS: readonly { readonly id: string; readonly label: string; readonly url: string }[] = [
@@ -39,26 +46,77 @@ export const PRESET_BOT_AVATARS: readonly { readonly id: string; readonly label:
   { id: 'group', label: '群聊协作', url: './avatars/qbot-group.gif' },
 ];
 
+export type FloatingGuideAnchor =
+  | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'center-top' | 'center-bottom';
+
+export interface FloatingGuideBubblePayload {
+  readonly id: string;
+  readonly title: string;
+  readonly text: string;
+  readonly anchorSelector?: string;
+  readonly anchor?: FloatingGuideAnchor;
+  readonly autoDismissMs?: number;
+}
+
 export interface UiControlCommandPayload {
-  readonly nav?: types.ActiveNavTab; readonly botId?: string; readonly workspaceView?: 'chat' | 'focus';
+  readonly nav?: types.ActiveNavTab; readonly botId?: string; readonly selectBotId?: string;
+  readonly workspaceView?: 'chat' | 'focus';
   readonly sidebarCollapsed?: boolean; readonly dockCollapsed?: boolean; readonly openCardId?: string;
   readonly openKnowledgeId?: string; readonly canvasZoom?: number | 'in' | 'out' | 'fit' | 'reset';
   readonly centerCardId?: string; readonly centerTitle?: string; readonly focusDiagramTitle?: string;
   readonly settingsCategory?: string;
   readonly checklistStatus?: 'all' | 'todo' | 'done'; readonly checklistSearch?: string;
-  readonly knowledgeQuery?: string; readonly theme?: types.ThemeMode; readonly at?: number;
+  readonly checklistView?: 'quadrant' | 'grid' | 'tree';
+  readonly topicColumnOpen?: boolean; readonly topicSessionId?: string;
+  readonly knowledgeQuery?: string; readonly theme?: types.ThemeMode;
+  readonly action?: 'show_guide_bubble' | 'clear_guide_bubbles';
+  readonly guideBubble?: FloatingGuideBubblePayload;
+  readonly clearGuideBubbleId?: string;
+  readonly at?: number;
 }
-interface FocusSubtaskItem { readonly id: string; readonly title: string; readonly done: boolean; }
+export type FocusCausalRole = 'root' | 'cause_pos' | 'cause_neg' | 'axiom' | 'gap';
+export type FocusCausalRolePatch = FocusCausalRole | '';
+
+export interface FocusSubtaskItem {
+  readonly id: string;
+  readonly title: string;
+  readonly done: boolean;
+  readonly detail?: string;
+  readonly userNote?: string;
+  readonly kind?: 'task' | 'tool' | 'pivot';
+  readonly causalRole?: FocusCausalRole;
+  readonly status?: 'pending' | 'running' | 'done' | 'error';
+  readonly dispatcherSessionId?: string;
+  readonly children?: readonly FocusSubtaskItem[];
+}
 export interface FocusCardItem {
   readonly id: string; readonly title: string; readonly summary: string; readonly isOverflowBucket: boolean;
+  readonly cardKind?: 'focus' | 'trace';
+  readonly aiDetail?: string; readonly userNote?: string;
   readonly checklistItemId: string; readonly subtasks: readonly FocusSubtaskItem[];
   readonly knowledgeIds: readonly string[]; readonly tags: readonly string[];
   readonly source: 'ai' | 'user'; readonly updatedAt: number;
 }
-interface FocusBoardState {
+export interface FocusBoardState {
   readonly botId: string; readonly activeCards: readonly FocusCardItem[];
   readonly hiddenCards: readonly FocusCardItem[]; readonly overloadWarning: boolean;
   readonly overloadMessage: string; readonly updatedAt: number; readonly turnSessionId: string;
+}
+export interface FocusTurnSnapshotItem {
+  readonly turnKey: string;
+  readonly sessionId: string;
+  readonly messageId?: string;
+  readonly at: number;
+  readonly label: string;
+  readonly activeCards: readonly FocusCardItem[];
+}
+export interface InspectedTurnRef {
+  readonly entryId: string;
+  readonly sessionId: string;
+  readonly timestamp: number;
+  readonly preview: string;
+  /** 同会话两次提问之间的原始消息与时间边界。 */
+  readonly turn?: { readonly ids: ReadonlySet<string>; readonly start: number; readonly end: number };
 }
 export interface FocusedCardRef { readonly id: string; readonly title: string; readonly checklistItemId: string; }
 
@@ -137,9 +195,20 @@ function commitUnreadMap(updater: (prev: Record<string, number>) => Record<strin
   unreadSubscribers.forEach((fn) => fn());
 }
 
+function isChatVisible(botId: string): boolean {
+  if (!botId || document.hidden || !document.hasFocus()) return false;
+  if (uiStoreMod.useUiStore.getState().activeNav !== 'bots') return false;
+  if (botStoreMod.useBotStore.getState().selectedBotId !== botId) return false;
+  const stream = document.querySelector<HTMLElement>('[data-chat-stream]');
+  if (stream?.dataset.chatStream !== botId || stream.dataset.atBottom !== 'true') return false;
+  const rect = stream.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight;
+}
+
+
 function markReadShared(botId: string): void {
   const clean = botId.trim();
-  if (!clean) return;
+  if (!isChatVisible(clean)) return;
   commitUnreadMap((prev) => {
     if ((prev[clean] ?? 0) <= 0) return prev;
     const next: Record<string, number> = { ...prev };
@@ -148,6 +217,14 @@ function markReadShared(botId: string): void {
   });
 }
 
+/** 聊天流重新挂载、到达底部或关闭遮挡层后再检查未读，不靠窗口焦点推断页面。 */
+export function useVisibleChat(botId: string, atBottom: boolean): void {
+  react.useEffect(() => {
+    if (atBottom) markReadShared(botId);
+  }, [botId, atBottom]);
+}
+
+
 function dispatchUiControlCommand(cmd: UiControlCommandPayload): void {
   if (cmd.theme === 'dark-tech' || cmd.theme === 'light') {
     uiStoreMod.useUiStore.getState().setTheme({ theme: cmd.theme });
@@ -155,10 +232,16 @@ function dispatchUiControlCommand(cmd: UiControlCommandPayload): void {
   if (cmd.settingsCategory?.trim()) {
     try { window.sessionStorage.setItem('jb:settings:jumpCategory', cmd.settingsCategory.trim()); } catch { /* 忽略 */ }
   }
-  if (cmd.nav && ['bots', 'workspace', 'checklist', 'knowledge', 'settings'].includes(cmd.nav)) {
+  if (cmd.checklistView === 'quadrant' || cmd.checklistView === 'grid' || cmd.checklistView === 'tree') {
+    try { window.localStorage.setItem('jb:checklist:view-mode', cmd.checklistView); } catch { /* 忽略 */ }
+  }
+  if (typeof cmd.topicColumnOpen === 'boolean') writeStorageJson('jb:chat:topicColumnOpen:v1', cmd.topicColumnOpen);
+  const validNavs = ['bots', 'workspace', 'checklist', 'knowledge', 'model-tree', 'settings', 'downloads'];
+  if (cmd.nav && validNavs.includes(cmd.nav)) {
     uiStoreMod.useUiStore.getState().setActiveNav({ nav: cmd.nav });
   }
-  if (cmd.botId?.trim()) chatStoreMod.switchActiveBot({ botId: cmd.botId.trim() });
+  const targetBot = (cmd.selectBotId ?? cmd.botId ?? '').trim();
+  if (targetBot) chatStoreMod.switchActiveBot({ botId: targetBot });
   if (cmd.workspaceView === 'chat' || cmd.workspaceView === 'focus') {
     mapStoreMod.useMapStore.getState().setWorkspaceView({ view: cmd.workspaceView });
   }
@@ -168,12 +251,21 @@ function dispatchUiControlCommand(cmd: UiControlCommandPayload): void {
   if (typeof cmd.checklistSearch === 'string') {
     checklistStoreMod.useChecklistStore.getState().setSearchKeyword({ keyword: cmd.checklistSearch });
   }
+  const topicSid = typeof cmd.topicSessionId === 'string' ? cmd.topicSessionId.trim() : '';
+  if (topicSid.length > 0) {
+    chatStoreMod.useChatStore.getState().locateSessionInStream({ sessionId: topicSid });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent<TopicSelectPayload>(TOPIC_SELECT_EVENT, {
+        detail: { sessionId: topicSid, title: '', timestamp: Date.now() },
+      }));
+    }
+  }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent<UiControlCommandPayload>(UI_COMMAND_EVENT, { detail: cmd }));
   }
 }
 
-function parseSocketRec(raw: unknown): Record<string, unknown> | null {
+export function parseSocketRec(raw: unknown): Record<string, unknown> | null {
   let val = raw;
   if (typeof val === 'string') { try { val = JSON.parse(val); } catch { val = null; } }
   return val !== null && typeof val === 'object' ? (val as Record<string, unknown>) : null;
@@ -186,9 +278,10 @@ function handleChatSocketEvent(kind: 'message' | 'snapshot' | 'changed' | 'ui_co
     const targetBotId = rec ? httpBase.asTrim(rec.botId) : '';
     if (latestLoadBotsFn) void latestLoadBotsFn({ silent: true });
     const activeId = botStoreMod.useBotStore.getState().selectedBotId;
-    const isFocused = !document.hidden && document.hasFocus() && targetBotId === activeId;
-    if (activeId && (!targetBotId || targetBotId === activeId)) {
-      void chatStoreMod.useChatStore.getState().loadBotMessages({ botId: activeId, silent: true });
+    const isFocused = isChatVisible(targetBotId);
+    const chat = chatStoreMod.useChatStore.getState();
+    if (activeId && activeId === chat.activeBotId && (!targetBotId || targetBotId === activeId)) {
+      void chat.loadBotMessages({ botId: activeId, silent: true });
     }
     if (targetBotId && !isFocused) {
       commitUnreadMap((prev) => ({ ...prev, [targetBotId]: (prev[targetBotId] ?? 0) + 1 }));
@@ -265,49 +358,357 @@ export function useChatLiveAndUnread(
 
 // ======================================= 2. 聚焦画布 HTTP 客户端、规整函数与共享同步 Hook =======================================
 
-const createEmptyFocusBoard = (botId: string): FocusBoardState => ({
+export const createEmptyFocusBoard = (botId: string): FocusBoardState => ({
   botId: botId.trim(), activeCards: [], hiddenCards: [], overloadWarning: false, overloadMessage: '',
   updatedAt: 0, turnSessionId: '',
 });
 
+const MAX_SUBTASK_TREE_DEPTH = 4;
+
+function normalizeSubtaskKind(raw: unknown): FocusSubtaskItem['kind'] {
+  if (raw === 'task' || raw === 'tool' || raw === 'pivot') return raw;
+  return undefined;
+}
+
+function normalizeSubtaskStatus(raw: unknown): FocusSubtaskItem['status'] {
+  if (raw === 'pending' || raw === 'running' || raw === 'done' || raw === 'error') return raw;
+  return undefined;
+}
+
+function normalizeSubtaskCausalRole(raw: unknown): FocusCausalRole | undefined {
+  if (raw === 'root' || raw === 'cause_pos' || raw === 'cause_neg' || raw === 'axiom' || raw === 'gap') {
+    return raw;
+  }
+  return undefined;
+}
+
+function normalizeFocusSubtasks(
+  rawList: readonly Partial<FocusSubtaskItem>[] | undefined, depth: number,
+): readonly FocusSubtaskItem[] {
+  if (!rawList || rawList.length === 0 || depth >= MAX_SUBTASK_TREE_DEPTH) return [];
+  const out: FocusSubtaskItem[] = [];
+  for (const s of rawList) {
+    if (!s || typeof s !== 'object') continue;
+    const id = typeof s.id === 'string' ? s.id.trim() : '';
+    const rawTitle = typeof s.title === 'string' ? s.title.trim() : '';
+    const title = cleanFocusDisplayText(rawTitle) || rawTitle;
+    if (!id || !title) continue;
+    const rec = s as Record<string, unknown>;
+    let detail: string | undefined;
+    if (typeof s.detail === 'string' && s.detail.trim().length > 0) detail = s.detail;
+    let userNote: string | undefined;
+    if (typeof s.userNote === 'string' && s.userNote.trim().length > 0) userNote = s.userNote;
+    const kind = normalizeSubtaskKind(s.kind);
+    const causalRole = normalizeSubtaskCausalRole(rec.causalRole) ?? normalizeSubtaskCausalRole(rec.causal_role);
+    const status = normalizeSubtaskStatus(s.status);
+    let dispatcherSessionId: string | undefined;
+    if (typeof s.dispatcherSessionId === 'string' && s.dispatcherSessionId.trim().length > 0) {
+      dispatcherSessionId = s.dispatcherSessionId.trim();
+    }
+    const children = normalizeFocusSubtasks(s.children, depth + 1);
+    const item: FocusSubtaskItem = {
+      id, title, done: s.done === true,
+      ...(detail !== undefined ? { detail } : {}),
+      ...(userNote !== undefined ? { userNote } : {}),
+      ...(kind !== undefined ? { kind } : {}),
+      ...(causalRole !== undefined ? { causalRole } : {}),
+      ...(status !== undefined ? { status } : {}),
+      ...(dispatcherSessionId !== undefined ? { dispatcherSessionId } : {}),
+      ...(children.length > 0 ? { children } : {}),
+    };
+    out.push(item);
+  }
+  return out;
+}
+
 function normalizeFocusCards(cards: readonly Partial<FocusCardItem>[] | undefined): FocusCardItem[] {
   return (cards ?? []).flatMap((c) => {
     const id = c.id?.trim() ?? '';
-    const title = c.title?.trim() ?? '';
+    const rawTitle = c.title?.trim() ?? '';
+    const title = cleanFocusDisplayText(rawTitle) || rawTitle;
     if (!id || !title) return [];
+    let aiDetail: string | undefined;
+    if (typeof c.aiDetail === 'string' && c.aiDetail.trim().length > 0) aiDetail = c.aiDetail;
+    let userNote: string | undefined;
+    if (typeof c.userNote === 'string' && c.userNote.trim().length > 0) userNote = c.userNote;
+    let cardKind: 'focus' | 'trace' = 'focus';
+    if (c.cardKind === 'trace' || id.startsWith('exec_')) cardKind = 'trace';
     return [{
       id, title, summary: c.summary ?? '', isOverflowBucket: c.isOverflowBucket === true || title === '混杂',
-      checklistItemId: c.checklistItemId?.trim() ?? '', subtasks: c.subtasks ?? [],
+      cardKind,
+      ...(aiDetail !== undefined ? { aiDetail } : {}),
+      ...(userNote !== undefined ? { userNote } : {}),
+      checklistItemId: c.checklistItemId?.trim() ?? '', subtasks: normalizeFocusSubtasks(c.subtasks, 0),
       knowledgeIds: httpBase.asStrArr(c.knowledgeIds), tags: commonUtils.normalizeTagList({ raw: c.tags }),
       source: c.source === 'user' ? 'user' : 'ai', updatedAt: httpBase.asNum(c.updatedAt),
     }];
   });
 }
 
-async function requestFocusBoard(botId: string, opts: {
-  readonly method?: 'PATCH'; readonly body?: Readonly<Record<string, unknown>>;
-  readonly reason: string; readonly silent?: boolean;
-}): Promise<FocusBoardState> {
-  const cleanId = botId.trim();
-  if (!cleanId) return createEmptyFocusBoard('');
-  const res = await httpBase.requestJson<{ readonly board?: Partial<FocusBoardState> }>({
-    path: `./api/focus/${encodeURIComponent(cleanId)}`, method: opts.method, body: opts.body,
-    reason: opts.reason, silent: opts.silent === true,
+function normalizeFocusSnapshots(
+  rawList: readonly Partial<FocusTurnSnapshotItem>[] | undefined,
+): readonly FocusTurnSnapshotItem[] {
+  if (!rawList || rawList.length === 0) return [];
+  const out: FocusTurnSnapshotItem[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const turnKey = typeof item.turnKey === 'string' ? item.turnKey.trim() : '';
+    const sessionId = typeof item.sessionId === 'string' ? item.sessionId.trim() : '';
+    if (!turnKey && !sessionId) continue;
+    let messageId: string | undefined;
+    if (typeof item.messageId === 'string' && item.messageId.trim().length > 0) {
+      messageId = item.messageId.trim();
+    }
+    out.push({
+      turnKey: turnKey || `${sessionId}:${String(httpBase.asNum(item.at))}`,
+      sessionId,
+      ...(messageId !== undefined ? { messageId } : {}),
+      at: httpBase.asNum(item.at),
+      label: typeof item.label === 'string' ? item.label.trim() : '',
+      activeCards: normalizeFocusCards(item.activeCards),
+    });
+  }
+  return out;
+}
+
+/** 递归统计 N 层子任务树中的总节点数与已完成节点数。 */
+export function countSubtaskTree(
+  items: readonly FocusSubtaskItem[],
+): { readonly total: number; readonly done: number } {
+  let total = 0;
+  let done = 0;
+  for (const item of items) {
+    total += 1;
+    if (item.done) done += 1;
+    if (item.children && item.children.length > 0) {
+      const sub = countSubtaskTree(item.children);
+      total += sub.total;
+      done += sub.done;
+    }
+  }
+  return { total, done };
+}
+
+/** 在 N 层子任务树中递归查找指定 subtaskId 对应的最新节点对象。 */
+export function findSubtaskInTree(
+  items: readonly FocusSubtaskItem[], subtaskId: string,
+): FocusSubtaskItem | undefined {
+  for (const item of items) {
+    if (item.id === subtaskId) return item;
+    if (item.children && item.children.length > 0) {
+      const hit = findSubtaskInTree(item.children, subtaskId);
+      if (hit !== undefined) return hit;
+    }
+  }
+  return undefined;
+}
+
+/** 在 N 层子任务树中递归切换指定 subtaskId 的完成状态（供乐观更新使用）。 */
+export function toggleSubtaskInTree(
+  items: readonly FocusSubtaskItem[], subtaskId: string,
+): { readonly items: readonly FocusSubtaskItem[]; readonly changed: boolean } {
+  let changed = false;
+  const next = items.map((item) => {
+    if (item.id === subtaskId) {
+      changed = true;
+      const nextDone = !item.done;
+      const nextStatus: FocusSubtaskItem['status'] = nextDone ? 'done' : 'pending';
+      return { ...item, done: nextDone, ...(item.status !== undefined ? { status: nextStatus } : {}) };
+    }
+    if (item.children && item.children.length > 0) {
+      const childRes = toggleSubtaskInTree(item.children, subtaskId);
+      if (childRes.changed) { changed = true; return { ...item, children: childRes.items }; }
+    }
+    return item;
   });
-  const b = res.board;
-  if (!b) return createEmptyFocusBoard(cleanId);
+  return { items: changed ? next : items, changed };
+}
+
+/** 在 N 层子任务树中递归删除指定 subtaskId（供乐观更新使用）。 */
+export function removeSubtaskInTree(
+  items: readonly FocusSubtaskItem[], subtaskId: string,
+): { readonly items: readonly FocusSubtaskItem[]; readonly changed: boolean } {
+  let changed = false;
+  const next: FocusSubtaskItem[] = [];
+  for (const item of items) {
+    if (item.id === subtaskId) { changed = true; continue; }
+    if (item.children && item.children.length > 0) {
+      const childRes = removeSubtaskInTree(item.children, subtaskId);
+      if (childRes.changed) {
+        changed = true;
+        next.push({ ...item, children: childRes.items });
+        continue;
+      }
+    }
+    next.push(item);
+  }
+  return { items: changed ? next : items, changed };
+}
+
+/** 在 N 层子任务树中递归更新指定 subtaskId 的因果极性（供乐观更新使用）。 */
+export function patchSubtaskRoleInTree(
+  items: readonly FocusSubtaskItem[], subtaskId: string, causalRole: FocusCausalRolePatch,
+): { readonly items: readonly FocusSubtaskItem[]; readonly changed: boolean } {
+  let changed = false;
+  const next = items.map((item) => {
+    if (item.id === subtaskId) {
+      changed = true;
+      const cloned: Record<string, unknown> = { ...item };
+      if (causalRole === '') delete cloned.causalRole;
+      else cloned.causalRole = causalRole;
+      return cloned as unknown as FocusSubtaskItem;
+    }
+    if (item.children && item.children.length > 0) {
+      const childRes = patchSubtaskRoleInTree(item.children, subtaskId, causalRole);
+      if (childRes.changed) { changed = true; return { ...item, children: childRes.items }; }
+    }
+    return item;
+  });
+  return { items: changed ? next : items, changed };
+}
+
+/** 由同一会话相邻提问划分轮次，历史窗口不全时只认明确命中的消息。 */
+export function getInspectedTurn(
+  entries: readonly types.ChatStreamEntry[], selected: InspectedTurnRef | null,
+): InspectedTurnRef | null {
+  if (!selected || !selected.sessionId) return selected;
+  const session = entries.filter((entry) => entry.sessionId === selected.sessionId);
+  const index = session.findIndex((entry) => entry.id === selected.entryId);
+  if (index < 0) return selected;
+  let start = index;
+  while (start > 0 && session[start]?.role !== 'user') start -= 1;
+  let end = index + 1;
+  while (end < session.length && session[end]?.role !== 'user') end += 1;
+  const rows = session.slice(start, end);
   return {
+    ...selected,
+    turn: {
+      ids: new Set(rows.map((row) => row.id)),
+      start: session[start]?.timestamp ?? selected.timestamp,
+      end: session[end]?.timestamp ?? Infinity,
+    },
+  };
+}
+
+
+/** 先限定会话，再优先匹配目标消息。只有缺消息编号的旧快照才能按该轮时间窗回退。 */
+export function matchFocusTurnSnapshot(
+  snapshots: readonly FocusTurnSnapshotItem[], turn: InspectedTurnRef,
+): FocusTurnSnapshotItem | null {
+  let exact: FocusTurnSnapshotItem | null = null;
+  let sameTurn: FocusTurnSnapshotItem | null = null;
+  let timed: FocusTurnSnapshotItem | null = null;
+  const start = turn.turn?.start ?? turn.timestamp - 20_000;
+  const end = turn.turn?.end ?? turn.timestamp + 1;
+  for (const item of snapshots) {
+    if (turn.sessionId && item.sessionId !== turn.sessionId) continue;
+    if (item.messageId) {
+      if (item.messageId === turn.entryId && (!exact || item.at >= exact.at)) exact = item;
+      if (turn.turn?.ids.has(item.messageId) && (!sameTurn || item.at >= sameTurn.at)) sameTurn = item;
+      continue;
+    }
+    if (!turn.sessionId || item.at < start || item.at >= end) continue;
+    if (!timed || item.at >= timed.at) timed = item;
+  }
+  return exact ?? sameTurn ?? timed;
+}
+
+interface FocusBoardApiPayload {
+  readonly board?: Partial<FocusBoardState>;
+  readonly snapshots?: readonly Partial<FocusTurnSnapshotItem>[];
+}
+
+function parseFocusBoardResponse(
+  cleanId: string, res: FocusBoardApiPayload,
+): { readonly board: FocusBoardState; readonly snapshots?: readonly FocusTurnSnapshotItem[] } {
+  const b = res.board;
+  const snapshots = Array.isArray(res.snapshots) ? normalizeFocusSnapshots(res.snapshots) : undefined;
+  if (!b) return { board: createEmptyFocusBoard(cleanId), snapshots };
+  const board: FocusBoardState = {
     botId: b.botId?.trim() || cleanId, activeCards: normalizeFocusCards(b.activeCards),
     hiddenCards: normalizeFocusCards(b.hiddenCards), overloadWarning: b.overloadWarning === true,
     overloadMessage: b.overloadMessage?.trim() ?? '', updatedAt: httpBase.asNum(b.updatedAt),
     turnSessionId: b.turnSessionId?.trim() ?? '',
   };
+  return { board, snapshots };
+}
+
+export async function requestFocusBoard(botId: string, opts: {
+  readonly method?: 'PATCH'; readonly body?: Readonly<Record<string, unknown>>;
+  readonly reason: string; readonly silent?: boolean;
+}): Promise<{ readonly board: FocusBoardState; readonly snapshots?: readonly FocusTurnSnapshotItem[] }> {
+  const cleanId = botId.trim();
+  if (!cleanId) return { board: createEmptyFocusBoard(''), snapshots: [] };
+  const res = await httpBase.requestJson<FocusBoardApiPayload>({
+    path: `./api/focus/${encodeURIComponent(cleanId)}`, method: opts.method, body: opts.body,
+    reason: opts.reason, silent: opts.silent === true,
+  });
+  return parseFocusBoardResponse(cleanId, res);
+}
+
+/** 通过 POST ./api/focus 执行聚焦子节点局部更新（含 causalRole 变更）。 */
+export async function updateFocusSubtaskNote(input: {
+  readonly botId: string;
+  readonly cardId: string;
+  readonly subtaskId: string;
+  readonly title?: string;
+  readonly detail?: string;
+  readonly userNote?: string;
+  readonly done?: boolean;
+  readonly status?: FocusSubtaskItem['status'];
+  readonly kind?: FocusSubtaskItem['kind'];
+  readonly causalRole?: FocusCausalRolePatch;
+}): Promise<{ readonly board: FocusBoardState; readonly snapshots?: readonly FocusTurnSnapshotItem[] }> {
+  const cleanId = input.botId.trim();
+  if (!cleanId) return { board: createEmptyFocusBoard(''), snapshots: [] };
+  const body: Record<string, unknown> = {
+    botId: cleanId, action: 'update_subtask', cardId: input.cardId, subtaskId: input.subtaskId,
+  };
+  if (input.title !== undefined) body.title = input.title;
+  if (input.detail !== undefined) body.detail = input.detail;
+  if (input.userNote !== undefined) body.userNote = input.userNote;
+  if (input.done !== undefined) body.done = input.done;
+  if (input.status !== undefined) body.status = input.status;
+  if (input.kind !== undefined) body.kind = input.kind;
+  if (input.causalRole !== undefined) body.causalRole = input.causalRole;
+  const res = await httpBase.requestJson<FocusBoardApiPayload>({
+    path: './api/focus', method: 'POST', body, reason: `更新聚焦子节点 ${input.subtaskId}`,
+  });
+  return parseFocusBoardResponse(cleanId, res);
+}
+
+/** 通过 POST ./api/focus 单独更新聚焦子节点的因果极性。 */
+export async function patchFocusSubtaskRole(input: {
+  readonly botId: string;
+  readonly cardId: string;
+  readonly subtaskId: string;
+  readonly causalRole: FocusCausalRolePatch;
+}): Promise<{ readonly board: FocusBoardState; readonly snapshots?: readonly FocusTurnSnapshotItem[] }> {
+  return updateFocusSubtaskNote({
+    botId: input.botId, cardId: input.cardId, subtaskId: input.subtaskId, causalRole: input.causalRole,
+  });
+}
+
+/** 通过 POST ./api/focus 删除聚焦卡下指定的子叶/因素节点。 */
+export async function deleteFocusSubtask(input: {
+  readonly botId: string; readonly cardId: string; readonly subtaskId: string;
+}): Promise<{ readonly board: FocusBoardState; readonly snapshots?: readonly FocusTurnSnapshotItem[] }> {
+  const cleanId = input.botId.trim();
+  if (!cleanId) return { board: createEmptyFocusBoard(''), snapshots: [] };
+  const res = await httpBase.requestJson<FocusBoardApiPayload>({
+    path: './api/focus', method: 'POST',
+    body: { botId: cleanId, action: 'delete_subtask', cardId: input.cardId, subtaskId: input.subtaskId },
+    reason: `删除聚焦子节点 ${input.subtaskId}`,
+  });
+  return parseFocusBoardResponse(cleanId, res);
 }
 
 export const parseTagInputText = (raw: string): readonly string[] =>
   commonUtils.normalizeTagList({ raw: raw.split(/[,，、\s]+/u) });
 
-const replaceItemById = <T extends { readonly id: string }>(list: readonly T[], id: string, next: T): readonly T[] =>
+export const replaceItemById = <T extends { readonly id: string }>(
+  list: readonly T[], id: string, next: T,
+): readonly T[] =>
   list.map((item) => (item.id === id ? next : item));
 
 export function resolveReferencedKnowledgeNodes(
@@ -316,11 +717,18 @@ export function resolveReferencedKnowledgeNodes(
   return knowledgeIds.map((id) => knowledgeById.get(id)).filter((n): n is domainTypes.ThinkingNodeItem => Boolean(n));
 }
 
+/** 判断聚焦卡片是否属于「本轮执行步骤」轨迹过程卡。 */
+export function isTraceFocusCard(card: Pick<FocusCardItem, 'id' | 'cardKind' | 'tags'>): boolean {
+  return card.cardKind === 'trace' || card.id.startsWith('exec_') || card.tags.includes('执行轨迹');
+}
+
 export function getFocusCardBadge(
   card: FocusCardItem,
 ): { readonly label: string; readonly tone: 'accent' | 'cyan' | 'warn' } {
   if (card.isOverflowBucket) return { label: '混杂收口', tone: 'warn' };
-  return card.source === 'user' ? { label: '手动聚焦', tone: 'cyan' } : { label: 'AI 聚焦', tone: 'accent' };
+  if (isTraceFocusCard(card)) return { label: '本轮执行步骤', tone: 'cyan' };
+  if (card.source === 'user') return { label: '手动聚焦', tone: 'cyan' };
+  return { label: '重点聚焦', tone: 'accent' };
 }
 
 export function getFocusNodeBadgeMeta(
@@ -333,16 +741,50 @@ export function getFocusNodeBadgeMeta(
   return { label: '核心主题', tone: 'accent' };
 }
 
+const FOCUS_CARD_PREFIX_RE = /^\[当前画布聚焦工作卡：[^\n\]]*\]\s*/u;
+const REPLY_QUOTE_BRACKET_RE = /^【回复的消息：[^】]{0,1200}】\s*/u;
+const REPLY_QUOTE_LINE_RE = /^【?回复的消息[：:][^\n]*(?:\r?\n|$)/u;
+const REPLY_BARE_PREFIX_RE = /^【?回复的消息[：:]\s*/u;
+const LEADING_MD_PREFIX_RE = /^(?:#+\s*|>\s*|[-*+]\s+|\d+\.\s+)+/u;
+
+function stripLeadingQuoteHeaders(raw: string): string {
+  let rest = raw.trimStart();
+  for (let i = 0; i < 6 && rest.length > 0; i += 1) {
+    let next = rest.replace(FOCUS_CARD_PREFIX_RE, '').replace(REPLY_QUOTE_BRACKET_RE, '').trimStart();
+    if (next === rest && REPLY_QUOTE_LINE_RE.test(rest)) {
+      const afterLine = rest.replace(REPLY_QUOTE_LINE_RE, '').trimStart();
+      next = afterLine.length > 0 ? afterLine : rest.replace(REPLY_BARE_PREFIX_RE, '').trimStart();
+    }
+    if (next === rest) break;
+    rest = next;
+  }
+  return rest;
+}
+
+/** 清洗展示文本：剥离引用回复前缀、行首 `#` 与行内 Markdown 标记（`**`/`__`/`` ` ``/`~~`）。 */
+export function cleanFocusDisplayText(raw: string): string {
+  const withoutHeader = stripLeadingQuoteHeaders(raw);
+  const noCode = withoutHeader
+    .replace(/!\[[^\]]*\]\([^)]*\)/gu, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/gu, '$1');
+  const stripped = noCode
+    .replace(LEADING_MD_PREFIX_RE, '')
+    .replace(/\*\*|__|`|~~|\*/gu, '')
+    .replace(/^#+\s*/u, '')
+    .replace(/\|/gu, ' · ')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  return stripped;
+}
+
 export function extractCleanSummaryPoints(summary: string, maxLines: number): readonly string[] {
   const points: string[] = [];
-  for (const rawLine of summary.replace(/```[\s\S]*?```/gu, '\n').split(/\r?\n/u)) {
+  const base = stripLeadingQuoteHeaders(summary).replace(/```[\s\S]*?```/gu, '\n');
+  for (const rawLine of base.split(/\r?\n/u)) {
     if (points.length >= maxLines) break;
     const trimmed = rawLine.trim();
     if (!trimmed || /^[-|:\s]+$/u.test(trimmed)) continue;
-    const cleaned = trimmed
-      .replace(/^#+\s*/u, '').replace(/^>\s*/u, '').replace(/^[-*+]\s+/u, '').replace(/^\d+\.\s+/u, '')
-      .replace(/!\[[^\]]*\]\([^)]*\)/gu, '').replace(/\[([^\]]+)\]\([^)]*\)/gu, '$1')
-      .replace(/[`*_~]+/gu, '').replace(/\|/gu, ' · ').replace(/\s+/gu, ' ').trim();
+    const cleaned = cleanFocusDisplayText(trimmed);
     if (cleaned.length >= 2) points.push(cleaned.length > 92 ? `${cleaned.slice(0, 91)}…` : cleaned);
   }
   return points;
@@ -354,191 +796,72 @@ export function buildFocusedCardPromptPrefix(input: { readonly card: FocusedCard
     + '｜若本句内容与该清单偏离，请温和提醒老板是否需要切换到别的工作清单或先确认清楚]\n';
 }
 
+const DISPATCHER_20DIGIT_RE = /分配对话\s*ID[^0-9]{0,16}(\d{20})/u;
+const DISPATCHER_GENERIC_RE = /分配对话\s*ID[：:\s`'"*]*([0-9A-Za-z_-]{16,32})/u;
+
+/** 判断工作区会话节点是否属于分配总控审计会话。 */
+export function isDispatcherSessionNode(node: domainTypes.SessionMapNode): boolean {
+  if (typeof node.sessionRole === 'string' && node.sessionRole.trim().length > 0) {
+    return node.sessionRole.trim() === 'dispatcher';
+  }
+  return node.kind === 'dispatcher';
+}
+
+/** 解析聚焦子节点关联的分配总控会话 ID（优先结构化字段，其次从 route_1 detail 提取 20 位分配对话ID）。 */
+export function resolveSubtaskDispatcherSessionId(subtask: FocusSubtaskItem | undefined): string {
+  if (!subtask) return '';
+  const direct = subtask.dispatcherSessionId?.trim() ?? '';
+  if (direct.length > 0) return direct;
+  const detail = subtask.detail ?? '';
+  if (detail.length === 0) return '';
+  const hit20 = DISPATCHER_20DIGIT_RE.exec(detail);
+  if (hit20 && hit20[1]) return hit20[1].trim();
+  const hitGen = DISPATCHER_GENERIC_RE.exec(detail);
+  if (hitGen && hitGen[1]) return hitGen[1].trim();
+  return '';
+}
+
+/** 安全直跳分配总控或工作区会话：先校验目标会话是否仍存在，已清理或归档丢失时优雅提示。 */
+export async function jumpToDispatcherSessionSafe(input: {
+  readonly sessionId: string;
+  readonly fallbackWorkspaceId?: string;
+  readonly botId?: string;
+  readonly model?: string;
+  readonly isRunning?: boolean;
+  readonly missingMessage?: string;
+  readonly onMissing?: (msg: string) => void;
+}): Promise<boolean> {
+  const sid = input.sessionId.trim();
+  if (!sid) return false;
+  let detail: types.SessionDetail | undefined;
+  try {
+    detail = await apiClient.fetchSessionDetail({ sessionId: sid, silent: true });
+  } catch {
+    detail = undefined;
+  }
+  if (!detail || !detail.id) {
+    input.onMissing?.(input.missingMessage ?? '该分配对话记录已清理或归档');
+    return false;
+  }
+  const mWsId = typeof detail.meta.workspaceId === 'string' ? detail.meta.workspaceId.trim() : '';
+  const mWs = typeof detail.meta.workspace === 'string' ? detail.meta.workspace.trim() : '';
+  const resolvedWs = mWsId || mWs || detail.workspace.trim() || input.fallbackWorkspaceId;
+  await workspaceStoreMod.jumpToWorkspaceSessionTrace({
+    sessionId: sid,
+    workspaceId: resolvedWs,
+    fallbackWorkspaceId: input.fallbackWorkspaceId,
+    botId: input.botId,
+    model: input.model || detail.model,
+    isRunning: input.isRunning ?? detail.state === 'running',
+    viewMode: 'timeline',
+  });
+  return true;
+}
+
 
 // ======================================= 3. 聚焦画布共享状态与实时推送同步 Hook =======================================
 
 export interface FocusViewportEvent {
   readonly scopeId: string; readonly zoom?: number; readonly zoomAction?: 'in' | 'out' | 'fit' | 'reset';
   readonly centerCardId?: string; readonly centerTitle?: string; readonly at: number;
-}
-
-/** 统一管理聚焦画布数据拉取、Socket.IO 实时同步、忙碌锁、卡片操作与右侧抽屉选中状态。 */
-export function useFocusBoardState(input: {
-  readonly botId: string; readonly focusedCardId?: string;
-  readonly silentErrors?: boolean; readonly notifyToast?: boolean;
-  readonly onSelectFocusedCard?: (card: FocusedCardRef | null) => void;
-  readonly onViewportCommand?: (cmd: FocusViewportEvent) => void;
-}) {
-  const { message: antdMsg } = antd.App.useApp();
-  const [board, setBoard] = react.useState<FocusBoardState>(() => createEmptyFocusBoard(input.botId));
-  const [knowledgeNodes, setKnowledgeNodes] = react.useState<readonly domainTypes.ThinkingNodeItem[]>([]);
-  const [checklistItems, setChecklistItems] = react.useState<readonly domainTypes.ChecklistItem[]>([]);
-  const [loading, setLoading] = react.useState<boolean>(false);
-  const [loadError, setLoadError] = react.useState<string>('');
-  const [busyKeys, setBusyKeys] = react.useState<ReadonlySet<string>>(() => new Set());
-  const [drawerSel, setDrawerSel] = react.useState({ cardId: '', knowledgeId: '' });
-  const loadSeqRef = react.useRef<number>(0);
-  const activeBotIdRef = react.useRef<string>(input.botId);
-  activeBotIdRef.current = input.botId;
-  const onViewportRef = react.useRef(input.onViewportCommand);
-  onViewportRef.current = input.onViewportCommand;
-
-  const loadStageData = react.useCallback(async (opts?: { readonly silent?: boolean }): Promise<void> => {
-    const cleanId = input.botId.trim();
-    if (!cleanId) { setBoard(createEmptyFocusBoard('')); setKnowledgeNodes([]); setChecklistItems([]); return; }
-    const mySeq = ++loadSeqRef.current;
-    const isSilent = opts?.silent === true || input.silentErrors === true;
-    if (!isSilent) setLoading(true);
-    setLoadError('');
-    try {
-      const [nextBoard, checklistRes, graphRes] = await Promise.all([
-        requestFocusBoard(cleanId, { reason: '拉取机器人聚焦画布状态', silent: isSilent }),
-        apiClient.fetchChecklistItems({ status: 'all', silent: isSilent }),
-        apiClient.fetchThinkingGraph({ botId: cleanId, silent: true }),
-      ]);
-      if (mySeq !== loadSeqRef.current) return;
-      setBoard(nextBoard);
-      setChecklistItems(checklistRes.items);
-      setKnowledgeNodes(graphRes.nodes);
-    } catch (err: unknown) {
-      if (mySeq !== loadSeqRef.current || input.silentErrors) return;
-      setLoadError(commonUtils.extractErrorMessage({ err, fallback: '拉取聚焦画布状态失败' }));
-    } finally { if (mySeq === loadSeqRef.current) setLoading(false); }
-  }, [input.botId, input.silentErrors]);
-
-  react.useEffect(() => {
-    setDrawerSel({ cardId: '', knowledgeId: '' });
-    void loadStageData({ silent: input.silentErrors });
-  }, [loadStageData, input.silentErrors]);
-
-  react.useEffect(() => {
-    const cleanId = input.botId.trim();
-    if (!cleanId) return undefined;
-    return httpBase.subscribeSocketTopic({
-      topic: 'focus',
-      events: {
-        'focus:changed': (raw) => {
-          const parsed = parseSocketRec(raw);
-          let target = '';
-          if (parsed) target = httpBase.asTrim(parsed.scopeId) || httpBase.asTrim(parsed.botId);
-          if (target && target !== cleanId) return;
-          void loadStageData({ silent: true });
-        },
-        'focus:viewport': (raw) => {
-          if (!onViewportRef.current) return;
-          const parsed = parseSocketRec(raw) as Partial<FocusViewportEvent> | null;
-          if (!parsed) return;
-          const target = httpBase.asTrim(parsed.scopeId);
-          if (target && target !== cleanId) return;
-          let zoom: number | undefined;
-          if (typeof parsed.zoom === 'number' && Number.isFinite(parsed.zoom)) zoom = parsed.zoom;
-          onViewportRef.current({
-            scopeId: target || cleanId, zoom, zoomAction: parsed.zoomAction,
-            centerCardId: httpBase.asTrim(parsed.centerCardId) || undefined,
-            centerTitle: httpBase.asTrim(parsed.centerTitle) || undefined,
-            at: httpBase.asNum(parsed.at) || Date.now(),
-          });
-        },
-      },
-    });
-  }, [input.botId, loadStageData]);
-
-  const knowledgeById = react.useMemo(() => new Map(knowledgeNodes.map((n) => [n.id, n])), [knowledgeNodes]);
-  const checklistById = react.useMemo(() => new Map(checklistItems.map((c) => [c.id, c])), [checklistItems]);
-
-  const runBusy = react.useCallback(async (busyKey: string, task: () => Promise<void>): Promise<void> => {
-    setBusyKeys((prev) => new Set(prev).add(busyKey));
-    try { await task(); }
-    finally { setBusyKeys((prev) => { const n = new Set(prev); n.delete(busyKey); return n; }); }
-  }, []);
-
-  const notifyFocusedCard = react.useCallback((card: FocusCardItem | null): void => {
-    const cb = input.onSelectFocusedCard;
-    if (!cb) return;
-    if (card) cb({ id: card.id, title: card.title, checklistItemId: card.checklistItemId });
-    else cb(null);
-  }, [input.onSelectFocusedCard]);
-
-  const patchBoardAction = react.useCallback(async (opts: {
-    readonly busyKey: string; readonly body: Readonly<Record<string, unknown>>;
-    readonly reason: string; readonly errorFallback: string; readonly onSuccess?: () => void;
-  }): Promise<boolean> => {
-    const targetBotId = input.botId.trim();
-    let ok = false;
-    await runBusy(opts.busyKey, async () => {
-      try {
-        const nextBoard = await requestFocusBoard(targetBotId, {
-          method: 'PATCH', body: opts.body, reason: opts.reason,
-        });
-        if (targetBotId !== activeBotIdRef.current.trim()) return;
-        setBoard(nextBoard);
-        ok = true;
-        opts.onSuccess?.();
-      } catch (err: unknown) {
-        if (targetBotId === activeBotIdRef.current.trim() && !input.silentErrors) {
-          void antdMsg.error(commonUtils.extractErrorMessage({ err, fallback: opts.errorFallback }));
-        }
-      }
-    });
-    return ok;
-  }, [input.botId, input.silentErrors, runBusy, antdMsg]);
-
-  const handleHideCard = react.useCallback(async (cardId: string): Promise<void> => {
-    await patchBoardAction({
-      busyKey: `hide:${cardId}`, body: { action: 'hide', cardId },
-      reason: `取消聚焦并隐藏工作卡 ${cardId}`, errorFallback: '隐藏聚焦卡失败',
-      onSuccess: () => {
-        setDrawerSel((prev) => (prev.cardId === cardId ? { cardId: '', knowledgeId: '' } : prev));
-        if (input.focusedCardId === cardId) notifyFocusedCard(null);
-        if (input.notifyToast) void antdMsg.success('已隐藏至左侧未聚焦池（随时可点回）');
-      },
-    });
-  }, [patchBoardAction, input.focusedCardId, input.notifyToast, notifyFocusedCard, antdMsg]);
-
-  const handleToggleSubtask = react.useCallback(async (args: {
-    readonly cardId: string; readonly subtaskId: string;
-  }): Promise<void> => {
-    await patchBoardAction({
-      busyKey: `sub:${args.cardId}:${args.subtaskId}`,
-      body: { action: 'toggle_subtask', cardId: args.cardId, subtaskId: args.subtaskId },
-      reason: `切换聚焦卡子任务状态 ${args.subtaskId}`, errorFallback: '更新子任务状态失败',
-    });
-  }, [patchBoardAction]);
-
-  const handleToggleChecklistDone = react.useCallback(async (item: domainTypes.ChecklistItem): Promise<void> => {
-    await runBusy(`chk:${item.id}`, async () => {
-      const nextDone = !item.done;
-      setChecklistItems((p) => replaceItemById(p, item.id, { ...item, done: nextDone }));
-      try {
-        const u = await apiClient.updateChecklistItem({ id: item.id, done: nextDone });
-        setChecklistItems((p) => replaceItemById(p, item.id, u));
-      } catch (err: unknown) {
-        setChecklistItems((p) => replaceItemById(p, item.id, item));
-        void antdMsg.error(commonUtils.extractErrorMessage({ err, fallback: '更新工作清单状态失败' }));
-      }
-    });
-  }, [runBusy, antdMsg]);
-
-  const selectedCard = board.activeCards.find((c) => c.id === drawerSel.cardId);
-  const selectedCardRefs = react.useMemo(() => {
-    if (!selectedCard) return [];
-    return resolveReferencedKnowledgeNodes(selectedCard.knowledgeIds, knowledgeById);
-  }, [selectedCard, knowledgeById]);
-  const chkId = selectedCard?.checklistItemId ?? '';
-
-  return {
-    board, checklistItems, knowledgeById, checklistById, loading, loadError, busyKeys, drawerSel, setDrawerSel,
-    loadStageData, notifyFocusedCard, patchBoardAction, handleHideCard, handleToggleSubtask, handleToggleChecklistDone,
-    drawerProps: {
-      card: selectedCard, referencedNodes: selectedCardRefs,
-      linkedChecklistItem: chkId ? checklistById.get(chkId) : undefined,
-      knowledgeNode: knowledgeById.get(drawerSel.knowledgeId), busyKeys,
-      onClose: () => setDrawerSel({ cardId: '', knowledgeId: '' }),
-      onBackToCard: () => setDrawerSel((prev) => ({ ...prev, knowledgeId: '' })),
-      onOpenKnowledgeNode: (nodeId: string) => setDrawerSel((prev) => ({ ...prev, knowledgeId: nodeId })),
-      onHideCard: handleHideCard, onToggleSubtask: handleToggleSubtask,
-      onToggleChecklistDone: handleToggleChecklistDone,
-      onKnowledgeUpdated: (u: domainTypes.ThinkingNodeItem) => setKnowledgeNodes((p) => replaceItemById(p, u.id, u)),
-    },
-  };
 }

@@ -5,6 +5,10 @@
  * 3. 两级追踪日志：静默高频只读轮询、输出顶层 `[HTTP]` 竖线入口并开启会话调用树根，及前端日志行格式化；
  * 4. 本机伴生微服务 800ms 并发探活与共享 Socket.IO 实时网关。
  */
+import proxyAddr from '@fastify/proxy-addr';
+import { createReadStream } from 'node:fs';
+import { isIP } from 'node:net';
+import * as crypto from 'node:crypto';
 import { Server as SocketIOServer, type Socket } from 'socket.io';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Bus } from '../../Bus.ts';
@@ -54,11 +58,27 @@ const ROUTE_REASON_TABLE: readonly (readonly [string, string, string])[] = [
   ['GET', '/api/shares', '局域网客户端查询已开放共享目录与文件'], ['POST', '/api/shares/', '局域网客户端搜索或写入共享目录'],
   ['PUT', '/api/shares/', '局域网客户端流式上传文件至共享目录'], ['DELETE', '/api/shares/', '局域网客户端删除共享目录内受控条目'],
   ['GET', '/api/settings', '前端打开系统设置页'], ['POST', '/api/settings/reload', '前端重载磁盘系统设置'],
+  ['PATCH', '/api/settings/general', '前端更新通用设置与分配模型并热重载'],
   ['PATCH', '/api/settings/dev', '前端更新本地源码与编辑器配置'], ['POST', '/api/dev/open-in-vscode', '本机在 VSCode 打开轨迹源码位置'],
+  ['GET', '/api/ext/overview', '外部持续 AI 查询玄圭全局概览与待办快照'],
+  ['GET', '/api/ext/pull', '外部持续 AI 拉取待处理中继消息与画布清单快照'],
+  ['POST', '/api/ext/push', '外部持续 AI 统一回写消息、工作清单与聚焦画布'],
+  ['GET', '/api/voice/ping', '移动端探测语音与 AI 网关连通状态'],
+  ['POST', '/api/voice/transcribe', '移动端公网安全转发语音转写与 CAM++ 声纹识别'],
+  ['POST', '/api/voice/chat', '移动端公网安全转发对话总结与 AI 建议生成'],
+  ['GET', '/api/app/', '移动端查询或公网下载应用 OTA 安装包'],
+  ['GET', '/api/releases/manifest', '查询客户端软件分发中心发布清单'],
+  ['GET', '/releases/', '公网流式下载客户端安装包'],
+  ['GET', '/api/fs/inspect', '受鉴权查看本地文件或目录预览'],
+  ['POST', '/api/fs/open-local', '本机静默唤起系统资源管理器定位文件或目录'],
+  ['GET', '/api/ear/', '管理玄圭随听多对接码配置或播放压缩录音'],
+  ['PUT', '/api/ear/', '更新玄圭随听多对接码配置与录音配额'],
+  ['POST', '/api/ear/', '接收玄圭随听历史文字/压缩录音或触发清单扫描'],
   ['GET', '/api/kb/docs', '检索层次化知识库文档列表与详情'], ['POST', '/api/kb/docs', '保存知识库文档并同步 Obsidian 仓库'],
   ['POST', '/api/kb/import', '批量幂等导入知识库树形文档'], ['POST', '/api/kb/sync-disk', '同步知识库全量节点到磁盘 Markdown 仓库'],
   ['DELETE', '/api/kb/docs/', '级联删除知识库文档与磁盘镜像'], ['POST', '/api/model-tree/nodes', '新建或更新独立模型树因果节点'],
   ['DELETE', '/api/model-tree/nodes/', '级联删除模型树节点或整棵树'], ['POST', '/api/model-tree/clips', '操作模型树中转台碎片或一键提炼入树'],
+  ['GET', '/api/model-tree/yucang-opened', '只读探测本机语舱 AI 已打开对话线程'],
   ['POST', '/api/model-tree/import-kb', '从现有知识库只读复制导入模型树'], ['GET', '/vgr/api/health', '查询 VGR 记忆库运行健康状态与统计计数'],
   ['POST', '/vgr/api/ingest', '向 VGR 记忆库写入知识或对话片段'], ['POST', '/vgr/api/search', '检索 VGR 记忆库语义与图谱记忆'],
   ['POST', '/vgr/api/remove', '按来源删除 VGR 记忆库文档片段'], ['POST', '/vgr/api/embed', '调用 VGR 本地模型计算文本嵌入向量'],
@@ -125,6 +145,8 @@ export function 脱敏配置对象(input: {
 }): unknown {
   const parentKey = input.parentKey ?? '';
   const value = input.value;
+  // 节点绑定可以把令牌作为键名，配置快照不可原样返回键名。
+  if (parentKey === 'worker_bindings' && recordUtils.isPlainObject(value)) return '***';
   if (typeof value === 'string') {
     if (parentKey.length > 0 && SECRET_KEY_RE.test(parentKey) && value.length > 0) return '***';
     return recordUtils.scrubSecretText({ text: value });
@@ -149,23 +171,262 @@ export function 是否本机回环地址(rawIp: string | undefined): boolean {
   return cleanIp === '127.0.0.1' || cleanIp === '::1' || cleanIp === '::ffff:127.0.0.1';
 }
 
-/** 核验请求鉴权：未配 server.token 时仅放行本机回环 IP；配置后本机空头放行，远端比对 Bearer 令牌。 */
-export function checkHttpAuth(input: {
-  readonly req: FastifyRequest;       /** Fastify 请求对象 */
-  readonly config: ConfigSnapshot;    /** 全局配置快照 */
-}): { readonly verified: boolean; readonly isLocal: boolean } {
-  const isLocal = 是否本机回环地址(input.req.ip);
-  const expectedToken = recordUtils.readStringField({
-    record: recordUtils.toPlainObject(input.config.raw.server), keys: ['token'],
-  });
-  const authHeader = input.req.headers.authorization;
-  let suppliedToken = '';
-  if (typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
-    suppliedToken = authHeader.slice(7).trim();
+/** 使用 HMAC-SHA256 + timingSafeEqual 执行常数时间令牌比对，杜绝长度与逐字节时序侧信道。 */
+export function safeTokenMatch(supplied: string, expected: string): boolean {
+  if (supplied.length === 0 || expected.length === 0) return false;
+  const left = crypto.createHmac('sha256', 'xgai-auth').update(supplied, 'utf8').digest();
+  const right = crypto.createHmac('sha256', 'xgai-auth').update(expected, 'utf8').digest();
+  return crypto.timingSafeEqual(left, right);
+}
+
+const FORWARD_HEADERS = [
+  'x-forwarded-for', 'x-real-ip', 'forwarded', 'x-forwarded-host', 'x-forwarded-proto', 'cf-connecting-ip',
+  'x-xgai-proxy-secret',
+];
+
+type ClientRequest = Pick<FastifyRequest, 'ip' | 'headers'>;
+type Role = 'boss_admin' | 'worker' | 'invited_user';
+
+function strings(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim());
+}
+
+function field(record: Record<string, unknown>, ...keys: string[]): string {
+  return recordUtils.readStringField({ record, keys });
+}
+
+/** 可信代理只提供日志来源，永不参与本机授权。 */
+export function resolveClientOrigin(req: ClientRequest, config: ConfigSnapshot) {
+  const server = recordUtils.toPlainObject(config.raw.server);
+  const peer = req.ip;
+  const isLocal = 是否本机回环地址(peer) && server.loopback_no_token !== false
+    && !FORWARD_HEADERS.some((name) => Object.hasOwn(req.headers, name));
+  let clientIp = peer;
+  const secret = req.headers['x-xgai-proxy-secret'];
+  const cidrs = strings(server.trusted_proxy_cidrs);
+  if (cidrs.length && typeof secret === 'string' && safeTokenMatch(secret, field(server, 'proxy_secret'))) {
+    const forwarded = req.headers['x-forwarded-for'] ?? req.headers['x-real-ip'] ?? req.headers['cf-connecting-ip'];
+    const candidate = typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : '';
+    try {
+      if (isIP(candidate) && proxyAddr.compile(cidrs)(peer, 0)) clientIp = candidate;
+    } catch { /* 非法网段不采信转发来源 */ }
   }
-  if (expectedToken.length === 0) return { verified: isLocal, isLocal };
-  if (isLocal && suppliedToken.length === 0) return { verified: true, isLocal: true };
-  return { verified: suppliedToken === expectedToken, isLocal };
+  return { isLocal, viaProxy: !isLocal, clientIp };
+}
+
+/** 统一提取显式鉴权头，空值同样保留用于拒绝错误凭据。 */
+export function headerCredentials(headers: ClientRequest['headers']): string[] {
+  const values: string[] = [];
+  if (Object.hasOwn(headers, 'authorization')) {
+    const auth = headers.authorization ?? '';
+    values.push(/^Bearer\s+(.+)$/iu.exec(auth)?.[1].trim() ?? '');
+  }
+  if (Object.hasOwn(headers, 'x-api-key')) {
+    const key = headers['x-api-key'];
+    values.push(typeof key === 'string' ? key.trim() : '');
+  }
+  return values;
+}
+
+function resolvePrincipal(server: Record<string, unknown>, token: string, local: boolean) {
+  if (local || safeTokenMatch(token, field(server, 'token'))) {
+    return {
+      role: 'boss_admin' as const, subjectId: 'local-boss', username: 'boss', displayName: '本机老板',
+      workerId: '', allowedWorkspaces: ['*'], allowedBots: ['*'],
+    };
+  }
+  const workerToken = field(server, 'worker_token', 'workerToken');
+  const raw = server.worker_bindings;
+  const bindings = recordUtils.toPlainObject(raw);
+  let workers: Record<string, unknown>[];
+  if (Array.isArray(raw)) workers = raw.map(recordUtils.toPlainObject);
+  else if (field(bindings, 'workerId', 'worker_id')) workers = [bindings];
+  else {
+    workers = Object.entries(bindings).map(([key, value]) => {
+      const item = recordUtils.toPlainObject(value);
+      const id = field(item, 'workerId', 'worker_id');
+      return { token: id ? key : '', ...item, workerId: id || key };
+    });
+  }
+  const bound = workers.find((item) => safeTokenMatch(token, field(item, 'token', 'worker_token')));
+  if (bound || safeTokenMatch(token, workerToken)) {
+    const binding = bound ?? workers.find((item) => !field(item, 'token', 'worker_token'));
+    const workerId = field(binding ?? {}, 'workerId', 'worker_id', 'id');
+    const workspaces = binding?.allowedWorkspaces ?? binding?.allowed_workspaces;
+    const bots = binding?.allowedBots ?? binding?.allowed_bots;
+    return {
+      role: 'worker' as const, subjectId: workerId || 'worker', username: workerId || 'worker',
+      displayName: workerId || '外置程序', workerId,
+      allowedWorkspaces: workspaces === undefined ? ['*'] : strings(workspaces),
+      allowedBots: bots === undefined ? ['*'] : strings(bots),
+    };
+  }
+  if (!Array.isArray(server.invited_users)) return undefined;
+  const user = server.invited_users.map(recordUtils.toPlainObject)
+    .find((item) => safeTokenMatch(token, field(item, 'token')));
+  if (!user || !field(user, 'id') || user.enabled === false) return undefined;
+  const subjectId = field(user, 'id');
+  const username = field(user, 'username') || subjectId;
+  return {
+    role: 'invited_user' as const, subjectId, username, displayName: field(user, 'displayName') || username,
+    workerId: '', allowedWorkspaces: strings(user.allowedWorkspaces), allowedBots: strings(user.allowedBots),
+  };
+}
+
+function authenticate(req: ClientRequest, config: ConfigSnapshot, credentials: string[]) {
+  const origin = resolveClientOrigin(req, config);
+  const server = recordUtils.toPlainObject(config.raw.server);
+  const hasCredentials = credentials.length > 0;
+  const token = credentials[0] ?? '';
+  const consistent = !hasCredentials || credentials.every((v) => safeTokenMatch(v, token));
+  const principal = consistent && resolvePrincipal(server, token, !hasCredentials && origin.isLocal);
+  const verified = Boolean(principal);
+  const identity = principal || {
+    role: 'anonymous' as const, subjectId: '', username: '', displayName: '',
+    workerId: '', allowedWorkspaces: [] as string[], allowedBots: [] as string[],
+  };
+  return { ...origin, ...identity, verified, hasCredentials };
+}
+
+/** 合并鉴权头和查询串。空值、冲突值和错误凭据一律拒绝。 */
+export function resolveHttpAuthContext(req: FastifyRequest, config: ConfigSnapshot) {
+  const credentials = headerCredentials(req.headers);
+  const query = recordUtils.toPlainObject(req.query);
+  if (Object.hasOwn(query, 'token')) {
+    credentials.push(typeof query.token === 'string' ? query.token.trim() : '');
+  } else if (req.url.includes('?')) {
+    const params = new URLSearchParams(req.url.slice(req.url.indexOf('?') + 1));
+    credentials.push(...params.getAll('token'));
+  }
+  return authenticate(req, config, credentials);
+}
+
+export type HttpAuthContext = ReturnType<typeof resolveHttpAuthContext>;
+
+/** 兼容原有对象入参并返回完整鉴权主体。 */
+export function checkHttpAuth(input: {
+  readonly req: FastifyRequest;       /** 请求对象 */
+  readonly config: ConfigSnapshot;    /** 配置快照 */
+}): HttpAuthContext {
+  return resolveHttpAuthContext(input.req, input.config);
+}
+
+/** 统一按请求主体核验角色。 */
+export function requireRoles(auth: HttpAuthContext, roles: readonly Role[]): void {
+  if (!auth.verified || auth.role === 'anonymous') {
+    throw createRouteError({ statusCode: 401, message: '未授权的远端请求' });
+  }
+  if (!roles.includes(auth.role)) throw createRouteError({ statusCode: 403, message: '无权访问该资源' });
+}
+
+/** 校验单个资源是否落在授权集合内。 */
+export function allows(ids: readonly string[], id: string): boolean {
+  return ids.includes('*') || ids.includes(id);
+}
+
+/** 受限主体必须同时拥有机器人和所属工作区。 */
+export function canUseBot(auth: HttpAuthContext, config: ConfigSnapshot, botId: string): boolean {
+  if (auth.role === 'boss_admin') return true;
+  if (!allows(auth.allowedBots, botId)) return false;
+  const bot = config.bots.find((entry) => entry.id === botId);
+  if (!bot && auth.role === 'invited_user') return false;
+  if (!bot && !auth.allowedWorkspaces.includes('*')) return false;
+  return allows(auth.allowedWorkspaces, bot?.workspace || 'default');
+}
+
+/** 明确受邀会话的机器人，防止隐式使用未经授权的默认机器人。 */
+export function authorizedBotId(bus: Bus, auth: HttpAuthContext, requested?: string): string | undefined {
+  if (auth.role === 'boss_admin') return requested;
+  const cfg = readConfig(bus, '核验机器人和工作区授权');
+  const botId = requested?.trim() || cfg.bots.find((bot) => canUseBot(auth, cfg, bot.id))?.id;
+  if (!botId || !canUseBot(auth, cfg, botId)) {
+    throw createRouteError({ statusCode: 403, message: '无权使用目标机器人' });
+  }
+  return botId;
+}
+
+/** 列表和点查共用归属条件，受邀主体只能读取自己的会话。 */
+export function canUseSession(auth: HttpAuthContext, subject: unknown, bot: string, workspace: string): boolean {
+  if (auth.role === 'boss_admin') return true;
+  if (auth.role === 'invited_user' && subject !== auth.subjectId) return false;
+  return allows(auth.allowedBots, bot) && allows(auth.allowedWorkspaces, workspace || 'default');
+}
+
+/** 优先从活动会话读取归属，冷会话只取归属校验需要的快照。 */
+export async function assertSessionScope(bus: Bus, auth: HttpAuthContext, sessionId: string): Promise<void> {
+  if (!sessionId || auth.role === 'boss_admin') return;
+  const live = bus.CallFn({
+    from: 'ch_web_api', plugin: 'sessions', fn: 'peek', args: [sessionId], reason: '核验活跃会话归属',
+  });
+  if (live) {
+    if (canUseSession(auth, live.row.meta.subjectId, live.row.currentBotId, live.getWorkspaceId())) return;
+  } else {
+    const stored = await bus.CallFn({
+      from: 'ch_web_api', plugin: 'sessionStore', fn: 'getSessionDetail',
+      args: [{ sessionId, limit: 1 }], reason: '核验持久化会话归属',
+    });
+    if (stored && canUseSession(auth, stored.meta.subjectId, stored.currentBotId, stored.workspace)) return;
+  }
+  throw createRouteError({ statusCode: 403, message: '无权访问目标会话' });
+}
+
+/** 跨路由复用同一次请求的身份快照，避免热重载改变请求中途的权限。 */
+export function requestAuth(bus: Bus, req: FastifyRequest): HttpAuthContext {
+  const cached = requestIdentities.get(req);
+  if (cached) return cached;
+  const auth = resolveHttpAuthContext(req, readConfig(bus, '鉴别请求来源和授权范围'));
+  requestIdentities.set(req, auth);
+  return auth;
+}
+
+const requestIdentities = new WeakMap<FastifyRequest, HttpAuthContext>();
+const COMMON_READS = ['/api/auth/me', '/api/bots', '/api/models'];
+const INVITED_READS = [
+  '/api/workspaces', '/api/workspaces/:workspaceId/files', '/api/sessions', '/api/sessions/:id',
+  '/api/sessions/:id/messages', '/api/bots/:botId/messages',
+];
+const INVITED_POSTS = [
+  '/api/message/async', '/api/message', '/api/chat', '/api/agent/reply', '/api/sessions/:id/messages',
+  '/api/sessions/:id/stop', '/api/workspaces/:workspaceId/sessions', '/api/workspaces/:workspaceId/agent/reply',
+];
+
+function allowRestrictedRoute(auth: HttpAuthContext, method: string, route: string): boolean {
+  const reading = method === 'GET' || method === 'HEAD';
+  if (reading && COMMON_READS.includes(route)) return true;
+  if (route.startsWith('/api/attachments')) return true;
+  if (auth.role === 'worker') return /^\/api\/(?:relay|ext|app)\//u.test(route);
+  if (reading) return INVITED_READS.includes(route);
+  return method === 'POST' && INVITED_POSTS.includes(route);
+}
+
+/** 按已匹配的路由模板校验，未知管理接口默认只允许主人。 */
+export function installRoleGuard(app: FastifyInstance, bus: Bus): void {
+  app.setErrorHandler(async (err, _req, reply) => {
+    const status = readErrorStatusCode(err);
+    if (status === 415) return fail(reply, 415, '不支持的请求内容类型');
+    const mapped = mapPluginRouteError({ err, fallbackMessage: '请求处理失败，请稍后重试' });
+    await fail(reply, mapped.statusCode, mapped.errorText);
+  });
+  app.addHook('onRequest', async (req) => {
+    const route = req.routeOptions.url ?? '';
+    if (!route.startsWith('/api/') || route === '/api/groups/:groupId/member-reply') return;
+    const auth = requestAuth(bus, req);
+    if (auth.hasCredentials && !auth.verified) requireRoles(auth, []);
+    if (route === '/api/health' || route === '/api/releases/manifest') return;
+    if (route.startsWith('/api/dev/') && !auth.isLocal) {
+      throw createRouteError({ statusCode: 403, message: '仅允许本机操作' });
+    }
+    // 配对码、短效下载票据与共享目录在各自的路由内继续验证。
+    if (!auth.verified && /^\/api\/(?:ear\/(?:ingest|audio\/)|app\/|shares(?:\/|$))/u.test(route)) return;
+    if (auth.role === 'boss_admin') return;
+    requireRoles(auth, ['worker', 'invited_user']);
+    if (!allowRestrictedRoute(auth, req.method, route)) requireRoles(auth, ['boss_admin']);
+    const workspace = readParam(req, 'workspaceId');
+    const bot = readParam(req, 'botId');
+    if (workspace && !allows(auth.allowedWorkspaces, workspace)) requireRoles(auth, ['boss_admin']);
+    if (bot && !allows(auth.allowedBots, bot)) requireRoles(auth, ['boss_admin']);
+  });
 }
 
 /** 核验请求鉴权状态，未授权时抛带 401 状态码的错误。 */
@@ -173,8 +434,7 @@ export function assertSessionRequestAuthorized(input: {
   readonly bus: Bus;               /** 强类型总线门面 */
   readonly req: FastifyRequest;    /** Fastify 请求对象 */
 }): void {
-  const config = readConfig(input.bus, '读取配置快照校验请求鉴权边界');
-  if (!checkHttpAuth({ req: input.req, config }).verified) {
+  if (!requestAuth(input.bus, input.req).verified) {
     throw createRouteError({ statusCode: 401, message: '未授权的远端请求' });
   }
 }
@@ -205,10 +465,15 @@ export function mapPluginRouteError(input: {
   readonly fallbackMessage: string;                     /** 500 兜底文案 */
   readonly extraBadRequestHints?: readonly string[];    /** 可选附加 400 关键词 */
 }): { readonly statusCode: number; readonly errorText: string } {
-  const rawMsg = recordUtils.getErrorMessage(input.err);
+  const message = recordUtils.getErrorMessage(input.err);
+  const unsafe = message.search(ABS_PATH_SANITIZE_RE) !== -1
+    || /[\r\n]|(?:^|[\s'":：])(?:[a-z]:[\\/]|\\\\|\/)[^\s]+/iu.test(message);
+  const rawMsg = unsafe ? '请求处理失败' : recordUtils.scrubSecretText({ text: message });
   const explicitStatus = readErrorStatusCode(input.err);
   if (explicitStatus === 401) return { statusCode: 401, errorText: '未授权的远端请求' };
-  if (explicitStatus === 400 || explicitStatus === 404) return { statusCode: explicitStatus, errorText: rawMsg };
+  if ([400, 403, 404, 409, 413, 416, 429, 502, 503, 504].includes(explicitStatus)) {
+    return { statusCode: explicitStatus, errorText: rawMsg };
+  }
   if (rawMsg.includes('不存在') || rawMsg.includes('未找到')) return { statusCode: 404, errorText: rawMsg };
   let hints: readonly string[] = DEFAULT_BAD_REQUEST_HINTS;
   if (input.extraBadRequestHints !== undefined && input.extraBadRequestHints.length > 0) {
@@ -274,10 +539,47 @@ export async function requireJsonBody(
   return undefined;
 }
 
+/** 缺少 Range 返回 undefined，无解或多段返回 null，合法区间含首尾。 */
+export function parseSingleByteRange(rangeHeader: string | undefined, totalSize: number) {
+  if (rangeHeader === undefined) return undefined;
+  const match = /^bytes=(\d*)-(\d*)$/iu.exec(rangeHeader.trim());
+  if (!match || !totalSize || (!match[1] && !match[2])) return null;
+  const left = Number(match[1]);
+  const right = Number(match[2]);
+  if (!Number.isSafeInteger(left) || !Number.isSafeInteger(right)) return null;
+  if (!match[1]) {
+    if (right === 0) return null;
+    return { start: Math.max(0, totalSize - right), end: totalSize - 1 };
+  }
+  const end = match[2] ? Math.min(right, totalSize - 1) : totalSize - 1;
+  if (left > end) return null;
+  return { start: left, end };
+}
+
+/** 路由完成授权和实路径验证后，由 Fastify 托管文件流与断连清理。 */
+export function sendControlledFileStream(
+  req: FastifyRequest, reply: FastifyReply, filePath: string, totalSize: number,
+): FastifyReply {
+  const range = parseSingleByteRange(req.headers.range, totalSize);
+  reply.header('Accept-Ranges', 'bytes').header('X-Content-Type-Options', 'nosniff');
+  if (range === null) {
+    return reply.code(416).header('Content-Range', 'bytes */' + String(totalSize)).header('Content-Length', 0).send();
+  }
+  if (range) {
+    const contentRange = [range.start, range.end].join('-') + '/' + String(totalSize);
+    reply.code(206).header('Content-Range', 'bytes ' + contentRange);
+  }
+  const length = range ? range.end - range.start + 1 : totalSize;
+  reply.header('Content-Length', length);
+  if (!length || req.method === 'HEAD') return reply.send();
+  const stream = createReadStream(filePath, range ?? { start: 0, end: totalSize - 1 });
+  return reply.send(stream);
+}
+
 type RouteHandler = (req: FastifyRequest, reply: FastifyReply) => unknown;
 
 /** 构造自动执行会话鉴权的 Fastify 轻量路由注册器，消除各路由重复鉴权样板。 */
-export function createAuthRouter(app: FastifyInstance, bus: Bus): {
+export function createRoleAuthRouter(app: FastifyInstance, bus: Bus, roles: readonly Role[]): {
   readonly get: (url: string, handler: RouteHandler) => void;       /** 注册已鉴权 GET 路由 */
   readonly post: (url: string, handler: RouteHandler) => void;      /** 注册已鉴权 POST 路由 */
   readonly put: (url: string, handler: RouteHandler) => void;       /** 注册已鉴权 PUT 路由 */
@@ -285,7 +587,7 @@ export function createAuthRouter(app: FastifyInstance, bus: Bus): {
   readonly delete: (url: string, handler: RouteHandler) => void;    /** 注册已鉴权 DELETE 路由 */
 } {
   const wrap = (fn: RouteHandler): RouteHandler => (req, reply) => {
-    assertSessionRequestAuthorized({ bus, req });
+    requireRoles(requestAuth(bus, req), roles);
     return fn(req, reply);
   };
   return {
@@ -295,6 +597,11 @@ export function createAuthRouter(app: FastifyInstance, bus: Bus): {
     patch: (u, fn) => { app.patch(u, wrap(fn)); },
     delete: (u, fn) => { app.delete(u, wrap(fn)); },
   };
+}
+
+/** 注册已鉴权的路由，具体访问范围由全局守卫进一步限制。 */
+export function createAuthRouter(app: FastifyInstance, bus: Bus) {
+  return createRoleAuthRouter(app, bus, ['boss_admin', 'worker', 'invited_user']);
 }
 
 /** 校验字符串参数长度不超过上限，超限时抛出 400。 */
@@ -362,7 +669,8 @@ export function readScalarQueryString(input: {
 /** 脱敏 HTTP 请求 URL 中的敏感 token 查询参数（将 ?token=... 与 &token=... 替换为 token=***）。 */
 export function 脱敏请求网址(rawUrl: string): string {
   if (typeof rawUrl !== 'string' || rawUrl.length === 0) return '';
-  return rawUrl.replace(/[\r\n]+/gu, '').replace(/([?&]token=)[^&#\s]*/giu, '$1***');
+  return rawUrl.replace(/(\/api\/ear\/audio\/)[^/?]+/gu, '$1***')
+    .replace(/[\r\n]+/gu, '').replace(/([?&](?:token|code|ticket)=)[^&#\s]*/giu, '$1***');
 }
 
 /** 剥离查询串提取规范请求路径。 */
@@ -384,7 +692,7 @@ export function 是否静默轮询请求(input: {
   if (pathname.startsWith('/assets/') || pathname.startsWith('/m/assets/')) return true;
   if (pathname.startsWith('/api/logs/payload/') || pathname.startsWith('/api/sessions/')) return true;
   if (pathname.startsWith('/api/bots/') && pathname.endsWith('/messages')) return true;
-  return pathname.startsWith('/api/workspaces/') && pathname.endsWith('/sessions/map');
+  return pathname.startsWith('/api/workspaces/') && (pathname.endsWith('/sessions/map') || pathname.endsWith('/map'));
 }
 
 /** 按请求方法与路径提炼简洁中文业务理由。 */
@@ -558,23 +866,15 @@ export interface RealtimeGateway {
 /** 校验 Socket.IO 握手鉴权：仅允许 Authorization 请求头、握手 auth.token 或本机回环（严禁 URL ?token=）。 */
 export function isSocketIoAuthorized(bus: Bus, socket: Socket): boolean {
   const config = readConfig(bus, '读取配置快照校验 Socket.IO 鉴权边界');
-  const expectedToken = recordUtils.readStringField({
-    record: recordUtils.toPlainObject(config.raw.server), keys: ['token'],
-  });
-  const isLocal = 是否本机回环地址(socket.handshake.address);
-  const authHeader = socket.handshake.headers.authorization;
-  let supplied = '';
-  if (typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
-    supplied = authHeader.slice(7).trim();
-  }
-  if (supplied.length === 0) {
-    supplied = recordUtils.readStringField({
-      record: recordUtils.toPlainObject(socket.handshake.auth), keys: ['token'],
-    });
-  }
-  if (expectedToken.length === 0) return isLocal;
-  if (isLocal && supplied.length === 0) return true;
-  return supplied === expectedToken;
+  const { headers, address, query } = socket.handshake;
+  if (Object.hasOwn(query, 'token')) return false;
+  const credentials = headerCredentials(headers);
+  const data = recordUtils.toPlainObject(socket.handshake.auth);
+  if (Object.hasOwn(data, 'token')) credentials.push(field(data, 'token'));
+  const auth = authenticate({ headers, ip: address }, config, credentials);
+  if (!auth.verified) return false;
+  socket.data = { ...recordUtils.toPlainObject(socket.data), auth, role: auth.role, subjectId: auth.subjectId };
+  return true;
 }
 
 /** 创建全站唯一共享 Socket.IO 实时网关（`/api/socket.io`），统一鉴权、主题首帧下发与停机快关。 */
@@ -595,9 +895,13 @@ export function 创建实时网关(deps: {
     socket.on('sub', (rawTopic: unknown) => {
       if (typeof rawTopic !== 'string' || !rawTopic.trim()) return;
       const topic = rawTopic.trim();
-      void socket.join(topic);
       const init = topicInits.get(topic);
-      if (!init) return;
+      // 当前三个主题均广播全局快照，受限主体不能订阅。
+      if (!init || recordUtils.toPlainObject(socket.data).role !== 'boss_admin') {
+        socket.emit('sub:error', { status: 403 });
+        return;
+      }
+      void socket.join(topic);
       for (const [ev, payload] of Object.entries(init())) socket.emit(ev, payload);
     });
     socket.on('unsub', (rawTopic: unknown) => {

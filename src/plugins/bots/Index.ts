@@ -102,6 +102,7 @@ export class Bots extends cordis.Service {
 
   private readonly bus: Bus;
   private readonly batches = new Map<string, messageFlow.MergeBatchSlot>();
+  private readonly stopGeneration = new Map<string, messageFlow.BatchState>();
   private readonly activeFrontByScope = new Map<string, string>();
   private readonly titleAbortController = new AbortController();
   private disposed = false;
@@ -162,6 +163,8 @@ export class Bots extends cordis.Service {
         item.reject(new Error('服务已关闭，消息尚未派发'));
       }
       this.batches.clear();
+      for (const state of this.stopGeneration.values()) state.generation += 1;
+      this.stopGeneration.clear();
       this.activeFrontByScope.clear();
       await this.readableDoc.close();
     });
@@ -170,6 +173,7 @@ export class Bots extends cordis.Service {
   /** 统一渠道收件入口：1 秒合并并开跑 20 位并发会话或投递至外置中继队列。 */
   receiveMessage(input: ReceiveMessageInput): Promise<MergeOutcome> {
     return messageFlow.接收渠道消息({
+      stopGeneration: this.stopGeneration,
       bus: this.bus, batches: this.batches, activeFrontByScope: this.activeFrontByScope, input,
     });
   }
@@ -360,6 +364,15 @@ export class Bots extends cordis.Service {
         ].join('\n');
         pushSystemSegment(request, segments, 'child_bots_audit', 'runtime:child_bots', auditNote);
       }
+      try {
+        const board = boardRoomUtils.readFocusBoardState({
+          bus: this.bus, from: 'bots', botId: targetAuditBot,
+        });
+        const canvasSection = harnessPrompt.构造聚焦画布上下文段(board);
+        if (canvasSection.length > 0) {
+          pushSystemSegment(request, segments, 'focus_canvas', 'runtime:focus_canvas', canvasSection);
+        }
+      } catch { /* 聚焦画布读取失败时不阻断主对话 */ }
       const others = queryRunningSessions(this.bus, session).filter(
         (item) => !boardRoomUtils.isExternalCustomerSession(item),
       );

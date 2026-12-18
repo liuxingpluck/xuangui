@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import type { Bus } from '../../Bus.ts';
 import * as tracer from '../../trace/Tracer.ts';
 import type { ConfigSnapshot, PromptSegmentRecord, SessionInstance } from '../../types/Types.ts';
+import * as boardUtils from '../../utils/BoardAndRoomUtils.ts';
 import * as pathGuard from '../../utils/PathGuard.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 
@@ -16,15 +17,14 @@ export const DSH_BASE_FILE_NAME = '01_dsh_base.md';
 export const JIMU_OVERRIDE_FILE_NAME = '02_jimu_override.md';
 const BOTS_SUBDIR_NAME = 'bots';
 const SAFE_BOT_ID_RE = /^[\p{L}\p{N}_-]{1,64}$/u;
-const MAX_AUTO_TITLE_CHARS = 24;
-const PROVISIONAL_TITLE_MAX_CHARS = 20;
+const MAX_AUTO_TITLE_CORE_CHARS = 10;
 const FALLBACK_SESSION_TITLE = '新对话任务';
 const TITLE_SNIPPET_CHARS = 350;
 const TITLE_MAX_TOKENS = 512;
 const NON_DIRECT_TITLE_APIS = new Set<string>(['external-relay', 'agy-cli', 'agy-acp']);
 
-const TITLE_SYSTEM_PROMPT = '你是对话标题提炼器。请结合最近指令、助手回复与已有标题，提炼一个 8~16 个字的简短目的标题'
-  + '（准确说明用户想完成什么目标或任务）。只输出纯文本标题本身，不要输出引号、书名号、标点符号、序号或 Markdown。';
+const TITLE_SYSTEM_PROMPT = '你是对话标题提炼器。请结合最近指令、助手回复与已有标题，提炼一个简洁的目的标题'
+  + '（不含标点最多 10 个字，准确说明用户想完成什么目标或任务）。只输出纯文本标题本身，不要输出引号、书名号、标点符号、序号或 Markdown。';
 
 export const HARNESS_BASE_PROMPT = [
   'You are an AI agent powered by DeepSeek Harness.',
@@ -47,6 +47,16 @@ export const JIMU_CANVAS_PROMPT = [
     + '{"id":"n4","label":"结束","kind":"end"}],'
     + '"edges":[{"from":"n1","to":"n2"},{"from":"n2","to":"n3","label":"是"},{"from":"n3","to":"n4"}]}',
   '要求：jimu-canvas 代码块内 JSON 必须严格合法（双引号、无尾逗号、无注释）。',
+  '【商业因果因素与拼图思考闭环】',
+  '1. 当在搜索调研、商业推演或复杂方案思考中提炼出关键因素/线索拼图时，主动调用 focus_set'
+    + '（tags: ["因果模型", "拼图思考"]）将核心目标与因素拼图'
+    + '（标明 causalRole：cause_pos +促进/增强、cause_neg -阻碍/调节、axiom 公理、gap ?待验拼图）'
+    + '呈现在聚焦画布上供用户增删改；涉及正负反馈闭环回路（刘润式商业因果回路图）时，可输出 ```jimu-canvas 代码块：',
+  '{"type":"causal","title":"...","nodes":[{"id":"n1","label":"核心变量","kind":"start"}],'
+    + '"edges":[{"from":"n1","to":"n2","label":"+ 促进"},{"from":"n2","to":"n1","label":"- 调节"}]}',
+  '2. 画布所有标题、摘要、标签与因素名严禁带 ** / # / ` 等 Markdown 符号。',
+  '3. 上下文附带的《当前聚焦画布与商业因果/拼图因素》中，用户的增删改与批注为最新权威决策，'
+    + '用户保留未删改的因素即代表默认认可。',
 ].join('\n');
 
 export const JIMU_WORK_DELEGATION_PROMPT = [
@@ -54,7 +64,7 @@ export const JIMU_WORK_DELEGATION_PROMPT = [
   '日常连续对话默认复用同一个持续前台会话（front，单会话上下文承载上限 256K Token，逼近上限时系统自动平滑滚动新建并保留衔接）；',
   '前台会话负责快速承接与最终汇总；当任务涉及拆解创建多条工作清单、多文件检索修改、'
     + '知识库沉淀整理或复杂分析时，优先调用 `create_work_session` 派生后台 work 子会话执行。',
-  '每次调用 `create_work_session` 时，务必显式传入清晰具体的 `title` 参数（8~18 字，准确说明该子会话要完成的目标），'
+  '每次调用 `create_work_session` 时，务必显式传入清晰具体的 `title` 参数（8~10 字，准确说明该子会话要完成的目标），'
     + '确保工作区与会话树中的每条子会话均具备一目了然的标题。',
   '所有支持思考档位的模型（前台与后台）默认均自动采用最高档之下的第二档（次高档）；'
     + '简单机械任务可显式指定 `low`，极难架构任务可指定最高档（如 `max` / `ultra`），'
@@ -83,6 +93,82 @@ export const JIMU_OVERRIDE_PROMPT = [
 export function 读取机器人编号(input: { readonly session: SessionInstance /** 目标会话实例 */ }): string {
   const rawBotId = input.session.读取扩展数据('botId');
   return typeof rawBotId === 'string' && rawBotId.length > 0 ? rawBotId : 'default';
+}
+
+const MAX_FOCUS_CANVAS_SECTION_CHARS = 3_200;
+
+const CAUSAL_ROLE_LABELS: Record<NonNullable<boardUtils.FocusSubtask['causalRole']>, string> = {
+  root: '[果]',
+  cause_pos: '[+促进因]',
+  cause_neg: '[-阻碍因]',
+  axiom: '[公理]',
+  gap: '[?待验拼图]',
+};
+
+/** 递归检测子因素树是否包含人类批注或显式因果极性标注。 */
+function hasSubtaskUserEditsOrCausal(subtasks: readonly boardUtils.FocusSubtask[]): boolean {
+  for (const sub of subtasks) {
+    if (typeof sub.userNote === 'string' && sub.userNote.trim().length > 0) return true;
+    if (sub.causalRole !== undefined) return true;
+    if (sub.children !== undefined && sub.children.length > 0 && hasSubtaskUserEditsOrCausal(sub.children)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 判断聚焦卡是否具备人类编辑批注或因果因素结构（用于过滤纯无批注轨迹卡）。 */
+function hasUserEditsOrCausalFactors(card: boardUtils.FocusCard): boolean {
+  if (card.source === 'user') return true;
+  if (typeof card.userNote === 'string' && card.userNote.trim().length > 0) return true;
+  return hasSubtaskUserEditsOrCausal(card.subtasks);
+}
+
+/** 递归渲染子因素树行列表（附带完成态、因果极性标签与人类批注）。 */
+function appendFocusSubtaskLines(
+  lines: string[], subtasks: readonly boardUtils.FocusSubtask[], depth: number,
+): void {
+  const indent = '  '.repeat(depth);
+  for (const sub of subtasks) {
+    const mark = sub.done ? '[x]' : '[ ]';
+    let rolePrefix = '';
+    if (sub.causalRole !== undefined) rolePrefix = `${CAUSAL_ROLE_LABELS[sub.causalRole]} `;
+    let noteSuffix = '';
+    if (typeof sub.userNote === 'string' && sub.userNote.trim().length > 0) {
+      noteSuffix = `（✍️ 用户批注：${sub.userNote.trim()}）`;
+    }
+    lines.push(`${indent}- ${mark} ${rolePrefix}${sub.title}${noteSuffix}`);
+    if (sub.children !== undefined && sub.children.length > 0) {
+      appendFocusSubtaskLines(lines, sub.children, depth + 1);
+    }
+  }
+}
+
+/** 构造聚焦画布上下文段（仅含有效聚焦/因果/拼图卡，空画布或仅无批注轨迹卡返回空串，总长 <= 3200）。 */
+export function 构造聚焦画布上下文段(board: boardUtils.FocusBoardState): string {
+  const effectiveCards = board.activeCards.filter(
+    (c) => !c.isOverflowBucket && (!boardUtils.isTraceFocusCard(c) || hasUserEditsOrCausalFactors(c)),
+  );
+  if (effectiveCards.length === 0) return '';
+
+  const lines: string[] = [
+    '## 当前聚焦画布与商业因果/拼图因素',
+    '（以下为用户画布最新状态：用户的增删改与批注为最新权威决策；用户保留未删改的因素即代表默认认可。）',
+  ];
+  for (const card of effectiveCards) {
+    const tagSuffix = card.tags.length > 0 ? ` [${card.tags.join('、')}]` : '';
+    lines.push(`### ${card.title}${tagSuffix}`);
+    const cleanSummary = card.summary.trim();
+    if (cleanSummary.length > 0) lines.push(`摘要：${cleanSummary}`);
+    if (typeof card.userNote === 'string' && card.userNote.trim().length > 0) {
+      lines.push(`✍️ 用户批注：${card.userNote.trim()}`);
+    }
+    if (card.subtasks.length > 0) appendFocusSubtaskLines(lines, card.subtasks, 0);
+  }
+  const joined = lines.join('\n').trim();
+  if (joined.length <= MAX_FOCUS_CANVAS_SECTION_CHARS) return joined;
+  const suffix = '\n…（画布内容过长已截断，完整内容请调用 focus_set get 查看）';
+  return `${joined.slice(0, MAX_FOCUS_CANVAS_SECTION_CHARS - suffix.length).trimEnd()}${suffix}`;
 }
 
 /** 构造同机器人运行中会话段（没有其他运行中会话时返回空串）。 */
@@ -263,10 +349,12 @@ export function 解析外置中继路由(input: {
 
 // ======================================= 3. 会话简短目的标题异步提炼（原 SessionTitleHelper） =======================================
 
-/** 从首条原始用户消息快速提取可读临时标题（剥离说话人标签、@提及、代码块与口语填充词，最长 20 字）。 */
+/** 从首条原始用户消息快速提取可读临时标题（剥离合成前缀、说话人标签、@提及、Markdown、代码块与口语填充词）。 */
 export function deriveProvisionalTitle(rawText: string): string {
   if (typeof rawText !== 'string') return FALLBACK_SESSION_TITLE;
-  const withoutFences = rawText
+  const withoutHeaders = boardUtils.stripLeadingSyntheticHeaders(rawText);
+  if (withoutHeaders.length === 0) return FALLBACK_SESSION_TITLE;
+  const withoutFences = withoutHeaders
     .replace(/```[\s\S]*?```/gu, ' ')
     .replace(/```[^\n]*/gu, ' ');
   const lines = withoutFences.split(/\r?\n/u);
@@ -274,7 +362,8 @@ export function deriveProvisionalTitle(rawText: string): string {
   for (const rawLine of lines) {
     let line = rawLine.replace(/\[说话人\d+\]\s*[:：]?\s*/gu, ' ').trim();
     line = line.replace(/^(?:@\S+\s*)+/gu, '').trim();
-    line = line.replace(/^(?:(?:嗯+|呃+|额+|啊+|那个|就是说|就是|然后呢|然后)[，,、。\s]*)+/gu, '').trim();
+    line = line.replace(/[*_`~#]+/gu, '').replace(/\s{2,}/gu, ' ').trim();
+    line = boardUtils.stripLeadingOralFillers(line);
     if (line.length > 0) {
       meaningfulLine = line;
       break;
@@ -292,11 +381,10 @@ export function deriveProvisionalTitle(rawText: string): string {
   }
   const cleaned = cleanSessionTitleText(candidate);
   if (cleaned.length === 0) return FALLBACK_SESSION_TITLE;
-  if (cleaned.length <= PROVISIONAL_TITLE_MAX_CHARS) return cleaned;
-  return cleaned.slice(0, PROVISIONAL_TITLE_MAX_CHARS).trim() || FALLBACK_SESSION_TITLE;
+  return boardUtils.clampTopicTitleNoPunct(cleaned, MAX_AUTO_TITLE_CORE_CHARS) || FALLBACK_SESSION_TITLE;
 }
 
-/** 清洗模型返回的候选标题文本：去除引号、书名号、Markdown/列表前缀与换行，截断至最多 24 字符。 */
+/** 清洗模型返回的候选标题文本：去除引号、书名号、Markdown/列表前缀与换行，按去标点 <= 10 核心字裁剪。 */
 export function cleanSessionTitleText(rawText: string): string {
   if (typeof rawText !== 'string') return '';
   const firstLine = rawText.split(/\r?\n/u).map((l) => l.trim()).find((l) => l.length > 0);
@@ -306,8 +394,7 @@ export function cleanSessionTitleText(rawText: string): string {
     cleaned = cleaned.replace(/^["'“”‘’《》「」【】`*#\s]+/gu, '')
       .replace(/["'“”‘’《》「」【】`*。.,，！!？?:：;；\s]+$/gu, '').trim();
   }
-  if (cleaned.length <= MAX_AUTO_TITLE_CHARS) return cleaned;
-  return cleaned.slice(0, MAX_AUTO_TITLE_CHARS).trim();
+  return boardUtils.clampTopicTitleNoPunct(cleaned, MAX_AUTO_TITLE_CORE_CHARS);
 }
 
 /** 从会话最近消息与已有标题构造轻量单轮标题提炼提问文本。 */
@@ -318,7 +405,8 @@ function buildTitleUserPrompt(session: SessionInstance): string {
   for (let i = session.messages.length - 1; i >= 0; i -= 1) {
     const msg = session.messages[i];
     if (msg !== undefined && msg.role === 'user' && msg.text.trim().length > 0) {
-      parts.push(`最近用户提问：${msg.text.trim().slice(0, TITLE_SNIPPET_CHARS)}`);
+      const cleanUserText = boardUtils.stripLeadingSyntheticHeaders(msg.text) || msg.text.trim();
+      parts.push(`最近用户提问：${cleanUserText.slice(0, TITLE_SNIPPET_CHARS)}`);
       break;
     }
   }
@@ -372,6 +460,7 @@ export function scheduleSessionTitleUpdate(input: {
   const { bus, session, signal, isDisposed } = input;
   if (isDisposed() || signal.aborted || session.row.state !== 'done' || session.row.reply.trim().length === 0) return;
   if (session.row.archived === true || session.读取扩展数据('archived') === true) return;
+  if (session.读取扩展数据('sessionRole') === 'dispatcher') return;
   if (session.读取扩展数据('titleSource') === 'manual' || session.读取扩展数据('channel') === 'cli') return;
   const modelName = session.row.model.trim();
   if (modelName.length === 0) return;
@@ -403,4 +492,51 @@ export function scheduleSessionTitleUpdate(input: {
       });
     })().catch(() => { /* 标题提炼异常静默消化 */ });
   });
+}
+
+
+// ======================================= 群协作的提示词与回传协议 =======================================
+
+type GroupHistory = readonly { readonly role: string; readonly sender: string; readonly text: string }[];
+
+/** 组装群成员所见的本轮协作指令与历史。 */
+export function groupMemberPrompt(input: {
+  room: { name: string; maxAiHops: number };    /** 群名称与轮数上限 */
+  senderName: string;                           /** 发言人名称 */
+  text: string;                                 /** 消息正文 */
+  hop: number;                                  /** 当前轮数 */
+  recentMessages: GroupHistory;                 /** 近期发言 */
+}): string {
+  const recentText = input.recentMessages.map((m) => `[${m.sender}]: ${m.text}`).join('\n');
+  const headerLine = `【多AI群聊 · ${input.room.name} | 第 ${String(input.hop)}/${String(input.room.maxAiHops)} 轮`
+    + ` | 发言人：${input.senderName}】`;
+  return [
+    headerLine,
+    input.text, '',
+    recentText.length > 0 ? `--- 近期群聊记录 ---\n${recentText}` : '',
+    '--- 群协作规则 ---',
+    '1. 如你有新观点、执行结果或对其他 AI 的补充指导，请直接回复；',
+    '2. 若无新补充请只回复 [PASS] 保持安静，避免群内刷屏；',
+    '3. 如需把讨论收敛到聚焦画布，可调用 focus_set 点亮本群 1~5 张工作卡。',
+  ].filter((line) => line.length > 0).join('\n');
+}
+
+
+/** 组装群消息通知协议，回执只接受发往当前群的相对路径。 */
+export function groupWebhookPayload(input: {
+  groupId: string;                 /** 群编号 */
+  sessionId: string;               /** 本次群消息的原始会话编号 */
+  groupName: string;               /** 群名称 */
+  memberId: string;                /** 成员编号 */
+  memberName: string;              /** 成员名 */
+  hop: number;                     /** 当前轮数 */
+  maxAiHops: number;               /** 最大轮数 */
+  sender: string;                  /** 发言人 */
+  text: string;                    /** 消息正文 */
+  recentMessages: GroupHistory;    /** 近期发言 */
+}) {
+  return {
+    event: 'group.message', ...input,
+    replyEndpoint: '/api/groups/' + encodeURIComponent(input.groupId) + '/member-reply',
+  };
 }

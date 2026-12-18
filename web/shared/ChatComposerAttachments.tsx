@@ -16,6 +16,8 @@ import * as markdownBody from './MarkdownBody.tsx';
 
 export interface MentionCandidateItem { readonly id: string; readonly label: string; readonly subtitle?: string; }
 interface ChatComposerPanelProps {
+  readonly scope: string;
+  readonly uploadCounter: readonly [number, react.Dispatch<react.SetStateAction<number>>];
   readonly draft: string; readonly onChangeDraft: (nextText: string) => void;
   readonly attachments: readonly types.UploadedAttachment[];
   readonly onChangeAttachments: (
@@ -31,8 +33,17 @@ interface ChatComposerPanelProps {
 }
 type MentionTrigger = { readonly start: number; readonly end: number; readonly query: string };
 
+const DRAG_OVER_RESET_MS = 180;
+const COMPOSER_CLICK_IGNORE =
+  'button, a, input, textarea, [role="listbox"], .ant-select, .ant-select-dropdown,'
+  + ' .jb-composer-attachments, .jb-reply-quote-bar';
+
 function extractTransferFiles(transfer: DataTransfer | null): File[] {
   return transfer ? Array.from(transfer.files) : [];
+}
+
+function hasFileTransfer(dt: DataTransfer | null): dt is DataTransfer {
+  return Boolean(dt && Array.from(dt.types).includes('Files'));
 }
 
 function detectMentionTrigger(text: string, caret: number): MentionTrigger | null {
@@ -60,7 +71,8 @@ export function mergeMessageWithAttachments(input: {
 /** 渲染统一对话输入面板（支持无套框单栏样式、@ 提及选人、附件上传与语音输入）。 */
 export function ChatComposerPanel(props: ChatComposerPanelProps): react.JSX.Element {
   const { message: antdMsg } = antd.App.useApp();
-  const [uploading, setUploading] = react.useState(false);
+  const [uploadCount, setUploadCount] = props.uploadCounter;
+  const uploading = uploadCount > 0;
   const [dragOver, setDragOver] = react.useState(false);
   const [lightboxTarget, setLightboxTarget] = react.useState<attachmentLightbox.LightboxImageTarget | undefined>();
   const [mentionTrigger, setMentionTrigger] = react.useState<MentionTrigger | null>(null);
@@ -68,17 +80,44 @@ export function ChatComposerPanel(props: ChatComposerPanelProps): react.JSX.Elem
 
   const fileInputRef = react.useRef<HTMLInputElement | null>(null);
   const innerTextAreaRef = react.useRef<HTMLTextAreaElement | null>(null);
-  const dragDepthRef = react.useRef(0);
+  const dragTimerRef = react.useRef<number | undefined>(undefined);
   const mentionBlurTimerRef = react.useRef<number | undefined>(undefined);
-  const mountedRef = react.useRef(true);
+  const activeScope = react.useRef<string | undefined>(props.scope);
+
+  const clearDragOver = react.useCallback((): void => {
+    if (dragTimerRef.current !== undefined) {
+      window.clearTimeout(dragTimerRef.current);
+      dragTimerRef.current = undefined;
+    }
+    setDragOver(false);
+  }, []);
+
+  react.useLayoutEffect(() => {
+    activeScope.current = props.scope;
+    clearDragOver();
+    setLightboxTarget(undefined);
+    setMentionTrigger(null);
+    return () => {
+      activeScope.current = undefined;
+      if (dragTimerRef.current !== undefined) {
+        window.clearTimeout(dragTimerRef.current);
+        dragTimerRef.current = undefined;
+      }
+      window.clearTimeout(mentionBlurTimerRef.current);
+    };
+  }, [props.scope, clearDragOver]);
 
   react.useEffect(() => {
-    mountedRef.current = true;
+    if (!dragOver) return undefined;
+    window.addEventListener('dragend', clearDragOver);
+    window.addEventListener('drop', clearDragOver);
+    window.addEventListener('blur', clearDragOver);
     return () => {
-      mountedRef.current = false;
-      if (mentionBlurTimerRef.current !== undefined) window.clearTimeout(mentionBlurTimerRef.current);
+      window.removeEventListener('dragend', clearDragOver);
+      window.removeEventListener('drop', clearDragOver);
+      window.removeEventListener('blur', clearDragOver);
     };
-  }, []);
+  }, [dragOver, clearDragOver]);
 
   const filteredMentions = react.useMemo((): readonly MentionCandidateItem[] => {
     const list = props.mentionCandidates ?? [];
@@ -102,6 +141,7 @@ export function ChatComposerPanel(props: ChatComposerPanelProps): react.JSX.Elem
     setMentionTrigger(null);
     setMentionIdx(0);
     window.requestAnimationFrame(() => {
+      if (activeScope.current !== props.scope) return;
       const el = innerTextAreaRef.current;
       if (el) { el.focus(); el.setSelectionRange(nextCaret, nextCaret); }
     });
@@ -109,7 +149,7 @@ export function ChatComposerPanel(props: ChatComposerPanelProps): react.JSX.Elem
 
   const uploadFilesToPending = react.useCallback(async (files: readonly File[]): Promise<void> => {
     if (files.length === 0 || props.disabled) return;
-    setUploading(true);
+    setUploadCount((count) => count + 1);
     const added: types.UploadedAttachment[] = [];
     try {
       for (const file of files) {
@@ -117,10 +157,15 @@ export function ChatComposerPanel(props: ChatComposerPanelProps): react.JSX.Elem
         added.push(item);
       }
     } catch (err: unknown) {
-      void antdMsg.error(commonUtils.extractErrorMessage({ err, fallback: '上传附件失败' }));
-    } finally { if (mountedRef.current) setUploading(false); }
-    if (mountedRef.current && added.length > 0) props.onChangeAttachments((prev) => [...prev, ...added]);
-  }, [antdMsg, props.botId, props.disabled, props.onChangeAttachments, props.workspaceId]);
+      if (activeScope.current === props.scope) {
+        void antdMsg.error(commonUtils.extractErrorMessage({ err, fallback: '上传附件失败' }));
+      }
+    } finally {
+      setUploadCount((count) => count - 1);
+    }
+    // 输入面板切入浮动窗口时会重新挂载。计数器和附件均由外层原会话持有。
+    if (added.length > 0) props.onChangeAttachments((prev) => [...prev, ...added]);
+  }, [antdMsg, props.botId, props.disabled, props.onChangeAttachments, props.scope, props.workspaceId, setUploadCount]);
 
   const handleFileInputChange = (ev: react.ChangeEvent<HTMLInputElement>): void => {
     const picked = Array.from(ev.target.files ?? []);
@@ -133,7 +178,7 @@ export function ChatComposerPanel(props: ChatComposerPanelProps): react.JSX.Elem
   const canSend = !props.disabled && !uploading && props.sending !== true
     && (props.draft.trim().length > 0 || props.attachments.length > 0);
   const isCompactBar = props.compactBar === true;
-  let resolvedAutoSize = isCompactBar ? { minRows: 1, maxRows: 8 } : { minRows: 2, maxRows: 10 };
+  let resolvedAutoSize = isCompactBar ? { minRows: 3, maxRows: 10 } : { minRows: 2, maxRows: 10 };
   if (props.autoSize) resolvedAutoSize = props.autoSize;
   let wrapperClass = 'jb-composer jb-composer-panel';
   if (isCompactBar) wrapperClass += ' jb-composer--compact';
@@ -171,6 +216,7 @@ export function ChatComposerPanel(props: ChatComposerPanelProps): react.JSX.Elem
         void uploadFilesToPending(files);
       }}
       onKeyDown={(ev) => {
+        if (ev.nativeEvent.isComposing) return;
         if (!mentionOpen) {
           composerKeyHelper.handleEnterSubmitKeyDown({ event: ev, onSubmit: () => { if (canSend) props.onSubmit(); } });
           return;
@@ -193,25 +239,45 @@ export function ChatComposerPanel(props: ChatComposerPanelProps): react.JSX.Elem
       }} />
   );
 
+  const handleComposerDragOver = (ev: react.DragEvent<HTMLDivElement>): void => {
+    if (props.disabled || !hasFileTransfer(ev.dataTransfer)) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = 'copy';
+    setDragOver(true);
+    if (dragTimerRef.current !== undefined) window.clearTimeout(dragTimerRef.current);
+    dragTimerRef.current = window.setTimeout(() => {
+      dragTimerRef.current = undefined;
+      setDragOver(false);
+    }, DRAG_OVER_RESET_MS);
+  };
+
+  const handleComposerDragLeave = (ev: react.DragEvent<HTMLDivElement>): void => {
+    const related = ev.relatedTarget instanceof Node ? ev.relatedTarget : null;
+    if (!ev.currentTarget.contains(related)) clearDragOver();
+  };
+
+  const handleComposerDrop = (ev: react.DragEvent<HTMLDivElement>): void => {
+    clearDragOver();
+    if (props.disabled) return;
+    const files = extractTransferFiles(ev.dataTransfer);
+    if (files.length === 0) return;
+    ev.preventDefault();
+    void uploadFilesToPending(files);
+  };
+
+  const handleComposerClick = (ev: react.MouseEvent<HTMLDivElement>): void => {
+    if (props.disabled) return;
+    const target = ev.target instanceof Element ? ev.target : null;
+    if (target?.closest(COMPOSER_CLICK_IGNORE) != null) return;
+    innerTextAreaRef.current?.focus();
+  };
+
   return (
     <div className={wrapperClass} data-drag-over={dragOver}
-      onDragEnter={(ev) => {
-        if (!props.disabled && ev.dataTransfer.types.includes('Files')) {
-          ev.preventDefault(); dragDepthRef.current += 1; setDragOver(true);
-        }
-      }}
-      onDragOver={(ev) => { if (!props.disabled && ev.dataTransfer.types.includes('Files')) ev.preventDefault(); }}
-      onDragLeave={() => {
-        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-        if (dragDepthRef.current === 0) setDragOver(false);
-      }}
-      onDrop={(ev) => {
-        dragDepthRef.current = 0; setDragOver(false);
-        if (props.disabled) return;
-        const files = extractTransferFiles(ev.dataTransfer);
-        if (files.length === 0) return;
-        ev.preventDefault(); void uploadFilesToPending(files);
-      }}>
+      onClick={handleComposerClick}
+      onDragOver={handleComposerDragOver}
+      onDragLeave={handleComposerDragLeave}
+      onDrop={handleComposerDrop}>
       {mentionOpen && <div className="jb-mention-menu" role="listbox" aria-label="选择要 @ 提及的成员">
         <div className="jb-mention-menu__head">选择 @ 提及对象</div>
         {filteredMentions.map((item, idx) => (
@@ -222,7 +288,7 @@ export function ChatComposerPanel(props: ChatComposerPanelProps): react.JSX.Elem
             {item.subtitle && <span className="jb-mention-menu__sub">{item.subtitle}</span>}</button>))}</div>}
       <input ref={fileInputRef} type="file" multiple className="jb-rt-hidden-input"
         aria-hidden="true" tabIndex={-1} onChange={handleFileInputChange} />
-      {dragOver && <div className="jb-rt-drop-overlay" aria-hidden="true"><span>松开即可添加到待发送附件</span></div>}
+      {dragOver && <div className="jb-composer-drop-float" aria-hidden="true">松开即可添加附件</div>}
       {props.topControls}
 
       {props.attachments.length > 0 && <div className="jb-composer-attachments" aria-label="待发送附件列表">
@@ -253,19 +319,22 @@ export function ChatComposerPanel(props: ChatComposerPanelProps): react.JSX.Elem
           );
         })}</div>}
 
-      {isCompactBar && <div className="jb-composer__single-row">
-        <antd.Tooltip title="添加图片或文件（支持 Ctrl+V 贴图或拖拽）">
-          <button type="button" className="jb-composer-icon-btn" aria-label="添加图片或文件附件"
-            disabled={props.disabled || uploading} onClick={() => fileInputRef.current?.click()}>
-            {uploading ? <antd.Spin size="small" /> : <antdIcons.PaperClipOutlined />}
-          </button></antd.Tooltip>
+      {isCompactBar && (<>
         <div className="jb-composer__single-input">{textAreaEl}</div>
-        <div className="jb-composer__single-right">{props.voiceSlot}
-          <antd.Tooltip title="发送（Enter）">
-            <button type="button" className="jb-composer-circle-send" aria-label="发送消息"
-              disabled={!canSend} onClick={props.onSubmit}>
-              {props.sending === true ? <antd.Spin size="small" /> : <antdIcons.ArrowUpOutlined />}
-            </button></antd.Tooltip></div></div>}
+        <div className="jb-composer__single-row">
+          <div className="jb-composer__single-left">
+            <antd.Tooltip title="添加图片或文件（支持 Ctrl+V 贴图或拖拽）">
+              <button type="button" className="jb-composer-icon-btn" aria-label="添加图片或文件附件"
+                disabled={props.disabled || uploading} onClick={() => fileInputRef.current?.click()}>
+                {uploading ? <antd.Spin size="small" /> : <antdIcons.PaperClipOutlined />}
+              </button></antd.Tooltip>
+            <span className="jb-composer__key-hint">Enter 发送 · Shift+Enter 换行</span></div>
+          <div className="jb-composer__single-right">{props.voiceSlot}
+            <antd.Tooltip title="发送（Enter）">
+              <button type="button" className="jb-composer-circle-send" aria-label="发送消息"
+                disabled={!canSend} onClick={props.onSubmit}>
+                {props.sending === true ? <antd.Spin size="small" /> : <antdIcons.ArrowUpOutlined />}
+              </button></antd.Tooltip></div></div></>)}
 
       {!isCompactBar && (<>
         {textAreaEl}

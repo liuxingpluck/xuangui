@@ -15,6 +15,7 @@ export async function runCliMessage({ options, argv }: {
     return 2;
   }
   const app = await createApp({
+    recoverStaleRunningOnBoot: false,
     dataDir: options.dataDir,
     configPath: options.configPath,
     webApi: { enabled: false }, feishu: { enabled: false },

@@ -66,7 +66,8 @@ function WorkspaceSessionTree(props: {
   const [editingId, setEditingId] = useState('');
   const [editDraft, setEditDraft] = useState('');
   const [busyId, setBusyId] = useState('');
-  const renameLockRef = useRef(false);
+  const renameLockRef = useRef(new Set<string>());
+  const editVersion = useRef(0);
   const editInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -80,17 +81,24 @@ function WorkspaceSessionTree(props: {
   }), [props.nodes, props.edges, props.searchKeyword, props.includeArchived]);
 
   const startRename = (node: SessionMapNode): void => {
+    editVersion.current += 1;
     setEditingId(node.id);
     setEditDraft(getSessionDisplayTitle({ title: node.title, promptPreview: node.promptPreview, fallback: '' }));
   };
   const commitRename = async (node: SessionMapNode): Promise<void> => {
-    if (renameLockRef.current || editingId !== node.id) return;
+    if (renameLockRef.current.has(node.id) || editingId !== node.id) return;
     const cleanNext = editDraft.trim();
     const prevTitle = getSessionDisplayTitle({ title: node.title, promptPreview: node.promptPreview, fallback: '' });
     if (cleanNext.length === 0 || cleanNext === prevTitle) { setEditingId(''); return; }
-    renameLockRef.current = true; setBusyId(node.id);
+    const version = editVersion.current;
+    renameLockRef.current.add(node.id);
+    setBusyId(node.id);
     try { await props.onRenameSession({ sessionId: node.id, title: cleanNext }); }
-    finally { renameLockRef.current = false; setBusyId(''); setEditingId(''); }
+    finally {
+      renameLockRef.current.delete(node.id);
+      setBusyId((prev) => (prev === node.id ? '' : prev));
+      if (version === editVersion.current) setEditingId('');
+    }
   };
   const toggleArchive = async (sessionId: string, archived: boolean): Promise<void> => {
     if (busyId.length > 0) return;
@@ -114,7 +122,7 @@ function WorkspaceSessionTree(props: {
             const archived = isNodeArchived(node);
             const selected = props.selectedNodeId === node.id;
             const isEd = editingId === node.id;
-            const isBusy = busyId === node.id;
+            const isBusy = busyId === node.id || renameLockRef.current.has(node.id);
             const vDepth = Math.min(row.depth, MAX_VISUAL_INDENT);
             let dotVariant = 'done';
             if (archived) dotVariant = 'archived';
@@ -178,8 +186,13 @@ function WorkspaceSessionTree(props: {
                       disabled={isBusy} maxLength={120} aria-label="重命名会话标题"
                       onChange={(ev) => setEditDraft(ev.target.value)} onBlur={() => void commitRename(node)}
                       onKeyDown={(ev) => {
+                        if (ev.nativeEvent.isComposing) return;
                         if (ev.key === 'Enter') { ev.preventDefault(); void commitRename(node); }
-                        else if (ev.key === 'Escape') { ev.preventDefault(); setEditingId(''); }
+                        else if (ev.key === 'Escape') {
+                          ev.preventDefault();
+                          editVersion.current += 1;
+                          setEditingId('');
+                        }
                       }} /></div>)}
                 {!isEd && (
                   <span className="jb-ws-tree-row__actions" onClick={(ev) => ev.stopPropagation()}>

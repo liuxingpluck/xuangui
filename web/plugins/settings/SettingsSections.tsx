@@ -10,6 +10,7 @@ import * as i18n from '../../i18n/I18nStore.ts';
 import { ModelSearchSelect } from '../../shared/ModelSearchSelect.tsx';
 import type * as types from '../../types/Types.ts';
 import { PRESET_BOT_AVATARS } from '../bots-chat/FocusStageHelpers.ts';
+import { EarPairingsPanel } from './EarPairingsPanel.tsx';
 import { SharedDirsPanel } from './SharedDirsPanel.tsx';
 
 
@@ -131,13 +132,15 @@ const TitleLine = (p: {
 
 function DefaultModelSelect(p: {
   readonly models: readonly types.ModelOptionItem[]; readonly value: string;
-  readonly placeholder: string; readonly saving: boolean; readonly onChange: (model: string) => void;
+  readonly placeholder: string; readonly saving: boolean; readonly allowClear?: boolean;
+  readonly onChange: (model: string) => void;
 }): JSX.Element {
   const options = useMemo(
     () => api.buildModelSelectOptions({ models: p.models, currentValue: p.value }), [p.models, p.value],
   );
   return (
     <ModelSearchSelect className="jb-control-select-lg" placeholder={p.placeholder}
+      allowClear={p.allowClear}
       value={p.value.trim() || undefined} options={options} loading={p.saving} disabled={p.saving}
       onChange={p.onChange} />
   );
@@ -152,7 +155,8 @@ function ClampedIntDraft(p: {
   return (
     <>
       <InputNumber size="small" min={p.min} max={p.max} precision={0} className="jb-input-interval"
-        value={p.draft ?? p.value} disabled={p.disabled} onBlur={p.onCommit} onPressEnter={p.onCommit}
+        value={p.draft ?? p.value} disabled={p.disabled} onBlur={p.onCommit}
+        onPressEnter={(ev) => { if (!ev.nativeEvent.isComposing) p.onCommit(); }}
         onChange={(val) => {
           if (val === null) p.onDraftChange(undefined);
           else if (typeof val === 'number' && Number.isFinite(val)) p.onDraftChange(val);
@@ -236,6 +240,24 @@ function GeneralSection(p: SectionProps): JSX.Element {
           <DefaultModelSelect models={p.models} value={p.generalCfg.defaultModel} saving={p.busy.general}
             placeholder={t('settings.general.defaultModelPh')}
             onChange={(defaultModel) => p.onPatchGeneral({ defaultModel })} /></SettingRow>
+        <SettingRow wrap title="默认分配总控模型"
+          desc="用于对话路由与主题归属判定的轻量总控模型（推荐选定 V100 本地快模型）；留空将自动优先本地快模型">
+          <DefaultModelSelect models={p.models} value={p.generalCfg.dispatcherModel} saving={p.busy.general}
+            allowClear placeholder="自动优先本地快模型（留空自动选择）"
+            onChange={(dispatcherModel) => p.onPatchGeneral({ dispatcherModel })} /></SettingRow>
+        <SettingRow wrap title="分配思考档位"
+          desc="控制分配总控模型判定路由时的推理深度，推荐「低(low)」兼顾响应速度与归属准确度">
+          <Segmented size="small" disabled={p.busy.general} value={p.generalCfg.dispatcherThinkingEffort}
+            options={[
+              { label: '关闭(none)', value: 'none' },
+              { label: '低(low·推荐)', value: 'low' },
+              { label: '中(medium)', value: 'medium' },
+              { label: '高(high)', value: 'high' },
+            ]} onChange={(val) => {
+              if (val === 'none' || val === 'low' || val === 'medium' || val === 'high') {
+                p.onPatchGeneral({ dispatcherThinkingEffort: val });
+              }
+            }} /></SettingRow>
         <SettingRow wrap title="语音默认指向机器人"
           desc="开启最左侧全局语音模式时默认对话的机器人；留空将自动跟随置顶第一顺位（默认：萧何）">
           <Select className="jb-control-select-lg" value={p.generalCfg.voiceDefaultBot}
@@ -247,8 +269,9 @@ function GeneralSection(p: SectionProps): JSX.Element {
               p.onPatchGeneral({ voiceDefaultBot: next });
             }} /></SettingRow>
         <SettingRow wrap inlineControl title={t('settings.general.tokenTitle')} desc={t('settings.general.tokenDesc')}>
-          <Input.Password className="jb-control-input-md" value={p.tokenInput}
-            placeholder={t('settings.general.tokenPh')} onPressEnter={p.onSaveToken}
+          <Input.Password className="jb-control-input-md" value={p.tokenInput} data-sensitive="true"
+            autoComplete="current-password" placeholder={t('settings.general.tokenPh')}
+            onPressEnter={(ev) => { if (!ev.nativeEvent.isComposing) p.onSaveToken(); }}
             onChange={(ev) => p.onChangeToken(ev.target.value)} />
           <Button size="small" type="primary" onClick={p.onSaveToken}>{t('common.save')}</Button></SettingRow>
       </SectionBlock>
@@ -361,7 +384,8 @@ function ProvidersSection(p: SectionProps): JSX.Element {
         ariaLabel={t('settings.models.providersAria')}>
         {otherProviders.length === 0 && <div className="jb-set-empty">{t('settings.models.providersEmpty')}</div>}
         {otherProviders.map((item) => (
-          <SettingRow key={item.id} wrap control={<code className="jb-mono-pill">{item.apiKey}</code>}
+          <SettingRow key={item.id} wrap
+            control={<code className="jb-mono-pill" data-sensitive="true">{item.apiKey}</code>}
             title={(
               <TitleLine text={item.id} tail={(
                 <span className="jb-chip-list">
@@ -435,16 +459,22 @@ function BotsSection(p: SectionProps): JSX.Element {
     name: b.name, model: b.model, workspace: b.workspace, parentBotId: b.parentBotId ?? '', avatar: b.avatar ?? '',
   };
   const patchDraft = (b: types.BotProfile, patch: Partial<BotEditDraft>): void =>
-    setDrafts((prev) => ({ ...prev, [b.id]: { ...getDraft(b), ...patch } }));
-  const resetDraft = (botId: string): void =>
-    setDrafts((prev) => { const next = { ...prev }; delete next[botId]; return next; });
+    setDrafts((prev) => ({ ...prev, [b.id]: { ...(prev[b.id] ?? getDraft(b)), ...patch } }));
+  const resetDraft = (botId: string, submitted?: BotEditDraft): void => {
+    setDrafts((prev) => {
+      if (submitted && prev[botId] !== submitted) return prev;
+      const next = { ...prev };
+      delete next[botId];
+      return next;
+    });
+  };
   const handleSave = async (b: types.BotProfile): Promise<void> => {
     const d = getDraft(b);
     const ok = await p.onSaveBot({
       botId: b.id, name: d.name.trim(), model: d.model.trim(),
       workspace: d.workspace.trim(), parentBotId: d.parentBotId.trim(), avatar: d.avatar.trim(),
     });
-    if (ok) resetDraft(b.id);
+    if (ok) resetDraft(b.id, d);
   };
   const botById = useMemo(() => new Map(p.bots.map((b) => [b.id, b])), [p.bots]);
   const getDepth = (botId: string): number => {
@@ -592,7 +622,8 @@ function ChannelsSection(p: SectionProps): JSX.Element {
               control={<MiniPill state={badge.dot}>{t(badge.labelKey)}</MiniPill>} />
           );
         })}
-      </SectionBlock></>
+      </SectionBlock>
+      <EarPairingsPanel configRevision={p.configRevision} /></>
   );
 }
 
@@ -667,7 +698,9 @@ function PluginsSection(p: SectionProps): JSX.Element {
     } catch { /* 忽略探测失败 */ }
     finally { if (!silent) setRtLoading(false); }
   }, []);
-  useEffect(() => { void loadRuntimes(false); }, [loadRuntimes]);
+  useEffect(() => {
+    void loadRuntimes(false);
+  }, [loadRuntimes]);
   const anyDownloading = runtimes.some((item) => item.state === 'downloading');
   useEffect(() => {
     if (!anyDownloading) return undefined;
@@ -729,7 +762,8 @@ function PluginsSection(p: SectionProps): JSX.Element {
         })}
       </SectionBlock>
       <SectionBlock title={t('settings.plugins.externalTitle')} hint={externalHint} refresh={{
-        loading: p.busy.services, label: t('settings.plugins.reprobe'), onClick: () => p.onRefreshSlice('services'),
+        loading: p.busy.services, label: t('settings.plugins.reprobe'),
+        onClick: () => { p.onRefreshSlice('services'); },
       }}>
         {serviceCards.map((svc) => {
           const dotState = svc.online ? 'on' : 'off';
@@ -789,7 +823,10 @@ function DevSection(p: SectionProps): JSX.Element {
   const { t } = p;
   const mapped = p.healthDigest.sourceAvailable;
   const statusText = mapped ? t('settings.dev.statusMapped') : t('settings.dev.statusUnmapped');
-  const handleEnterSave = (): void => { if (p.devForm.dirty && !p.busy.dev) p.onSaveDev(); };
+  const handleEnterSave = (ev: React.KeyboardEvent<HTMLInputElement>): void => {
+    if (ev.nativeEvent.isComposing) return;
+    if (p.devForm.dirty && !p.busy.dev) p.onSaveDev();
+  };
   return (
     <SectionBlock title={t('settings.dev.title')} hint={t('settings.dev.hint')}>
       <SettingRow title={t('settings.dev.statusTitle')} desc={t('settings.dev.statusDesc')}

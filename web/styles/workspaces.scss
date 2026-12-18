@@ -8,7 +8,7 @@
  */
 .jb-ws-badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-elevated); color: var(--jb-text-muted); font-size: 10.5px; white-space: nowrap; }
 .jb-ws-badge--run { border-color: var(--jb-cyan-border); background: var(--jb-cyan-soft); color: var(--jb-cyan); font-weight: 600; }
-.jb-ws-left-pane { min-width: 260px; max-width: 520px; }
+.jb-ws-left-pane { min-width: 200px; max-width: 500px; }
 .jb-ws-chat-pane { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; width: auto; min-width: 0; max-width: none; min-height: 0; overflow: hidden; background: var(--jb-bg-stage); }
 .jb-ws-chat-pane__new-bar { padding: 9px 18px; }
 .jb-ws-chat-pane__head { flex: 0 0 auto; padding: 11px 20px 10px; border-bottom: 1px solid var(--jb-divider); background: var(--jb-bg-elevated); display: flex; flex-direction: column; gap: 7px; }
@@ -16,6 +16,9 @@
 .jb-ws-chat-pane__title-row, .jb-ws-chat-pane__attr-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .jb-ws-chat-pane__actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 2px; }
 .jb-ws-chat-pane__fork-collapse { margin-top: 4px; }
+.jb-ws-chat-pane__head, .jb-ws-chat-pane__composer { max-height: 44dvh; overflow-y: auto; }
+.jb-ws-chat-pane__head-right { min-width: 0; flex-shrink: 1; }
+.jb-ws-chat-pane__head .jb-smap-inspector__session-bar { flex-wrap: wrap; }
 .jb-ws-chat-pane__stream { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; padding: 18px 0 22px; display: flex; flex-direction: column; background: var(--jb-bg-stage); }
 .jb-ws-chat-pane__composer { flex: 0 0 auto; padding: 6px 0 16px; border-top: none; background: transparent; display: flex; flex-direction: column; gap: 0; }
 .jb-ws-chat-pane__bot-select { min-width: 130px; max-width: 210px; font-size: 12px; }

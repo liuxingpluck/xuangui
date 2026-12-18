@@ -96,6 +96,7 @@ export function parseProviders(rawProviders: unknown): Record<string, ProviderCo
       baseUrl: str(entry, ['base_url', 'baseUrl']), apiKey: str(entry, ['api_key', 'apiKey']),
       models: recordUtils.readStringList(entry.models),
       proxy: rawProxy || undefined, timeout_ms: timeoutMs,
+      planName: str(entry, ['planName', 'plan_name']) || undefined,
     };
   }
   return providers;
@@ -212,12 +213,34 @@ export function validateFeishuOpenIdsList(rawList: unknown): string[] {
   return cleanIds;
 }
 
+/** 目标或代理变化后不向新地址传递旧密钥。 */
+export function resolveWebhookToken(raw: Record<string, unknown>, old: unknown): string {
+  const previous = recordUtils.toPlainObject(old);
+  const tokenKeys = ['webhookToken', 'webhook_token', 'token'];
+  const urlKeys = ['webhookUrl', 'webhook_url', 'url'];
+  const proxyKeys = ['webhookProxy', 'webhook_proxy', 'proxy'];
+  const token = str(raw, tokenKeys);
+  const url = str(raw, urlKeys);
+  const proxy = str(raw, proxyKeys);
+  for (const target of [url, proxy]) {
+    if (!target) continue;
+    if (!/^https?:\/\//iu.test(target) || !URL.canParse(target)) failCfg('Webhook 地址或代理必须为合法 HTTP(S) 地址');
+  }
+  if (token !== '******') return token;
+  if (!raw.id || raw.id !== previous.id || url !== str(previous, urlKeys) || proxy !== str(previous, proxyKeys)) {
+    return '';
+  }
+  return str(previous, tokenKeys);
+}
+
 /** 校验并规整单个 Webhook 配置列表（name 非空、url 为合法 http/https 且补齐唯一 id）。 */
-function validateWebhooksList(rawWebhooks: unknown): BotWebhookConfig[] {
+export function validateWebhooksList(rawWebhooks: unknown, creating = false): BotWebhookConfig[] {
   if (!Array.isArray(rawWebhooks)) failCfg('参数 webhooks 必须为数组');
   return rawWebhooks.map((rawItem, idx) => {
     const pfx = `webhooks[${String(idx)}]`;
     if (!recordUtils.isPlainObject(rawItem)) failCfg(`${pfx} 必须为对象`);
+    if (creating && !rawItem.name) rawItem = { ...rawItem, name: 'Webhook' };
+    if (!recordUtils.isPlainObject(rawItem)) failCfg('Webhook 必须为对象');
     if (typeof rawItem.name !== 'string' || rawItem.name.trim().length === 0) failCfg(`${pfx}.name 不能为空`);
     if (typeof rawItem.url !== 'string') failCfg(`${pfx}.url 必须为字符串`);
     const cleanUrl = rawItem.url.trim();
@@ -230,7 +253,7 @@ function validateWebhooksList(rawWebhooks: unknown): BotWebhookConfig[] {
     const rawId = typeof rawItem.id === 'string' ? rawItem.id.trim() : '';
     const cleanId = rawId || `wh_${recordUtils.generateId20()}`;
     const proxy = str(rawItem, ['proxy']);
-    const token = str(rawItem, ['token']);
+    const token = resolveWebhookToken({ id: cleanId, url: cleanUrl, proxy, token: rawItem.token }, undefined);
     return {
       id: cleanId, name: rawItem.name.trim(), url: cleanUrl, enabled: rawItem.enabled ?? true,
       ...(proxy.length > 0 ? { proxy } : {}), ...(token.length > 0 ? { token } : {}),
@@ -578,11 +601,17 @@ export function startConfigFileWatcher(input: {
   };
 }
 
-/** 校验并规整通用设置补丁（全局默认模型、飞书总开关与飞书心跳秒数）。 */
+/** 校验并规整通用设置补丁（全局默认模型、飞书总开关、飞书心跳秒数、语音默认机器人与分配模型/档位）。 */
 export function validateGeneralSettingsPatch(rawInput: unknown): UpdateGeneralConfigInput {
   if (!recordUtils.isPlainObject(rawInput)) failCfg('通用设置补丁必须为对象');
-  const { defaultModel: dm, feishuEnabled: fe, feishuPingTimeoutSec: fp, voiceDefaultBot: vb } = rawInput;
-  if (dm === undefined && fe === undefined && fp === undefined && vb === undefined) failCfg('至少提供一个需要修改的设置项');
+  const {
+    defaultModel: dm, feishuEnabled: fe, feishuPingTimeoutSec: fp, voiceDefaultBot: vb,
+    dispatcherModel: dispM, dispatcherThinkingEffort: dispE,
+  } = rawInput;
+  if (dm === undefined && fe === undefined && fp === undefined && vb === undefined
+    && dispM === undefined && dispE === undefined) {
+    failCfg('至少提供一个需要修改的设置项');
+  }
   const defaultModel = parseCleanStr(dm, 'defaultModel');
   if (fe !== undefined && typeof fe !== 'boolean') failCfg('feishuEnabled 必须为布尔值');
   let feishuPingTimeoutSec: number | undefined;
@@ -592,7 +621,18 @@ export function validateGeneralSettingsPatch(rawInput: unknown): UpdateGeneralCo
     feishuPingTimeoutSec = num;
   }
   const voiceDefaultBot = parseCleanStr(vb, 'voiceDefaultBot');
-  return { defaultModel, feishuEnabled: fe, feishuPingTimeoutSec, voiceDefaultBot };
+  const dispatcherModel = parseCleanStr(dispM, 'dispatcherModel');
+  let dispatcherThinkingEffort = parseCleanStr(dispE, 'dispatcherThinkingEffort');
+  if (dispatcherThinkingEffort !== undefined && dispatcherThinkingEffort.length > 0) {
+    const lower = dispatcherThinkingEffort.toLowerCase();
+    const valid = recordUtils.THINKING_EFFORT_VALUES.some((v) => v === lower);
+    if (!valid) failCfg(`dispatcherThinkingEffort 取值非法：${dispatcherThinkingEffort}`);
+    dispatcherThinkingEffort = lower;
+  }
+  return {
+    defaultModel, feishuEnabled: fe, feishuPingTimeoutSec, voiceDefaultBot,
+    dispatcherModel, dispatcherThinkingEffort,
+  };
 }
 
 /** 使用 yaml.parseDocument 无损写回通用配置字段（保留注释与密钥）。 */
@@ -616,6 +656,19 @@ export function patchGeneralConfigYaml(input: {
     if (input.patch.voiceDefaultBot.length === 0) doc.delete('voice_default_bot');
     else doc.set('voice_default_bot', input.patch.voiceDefaultBot);
   }
+  if (input.patch.dispatcherModel !== undefined) {
+    doc.deleteIn(['decision', 'dispatcherModel']);
+    if (input.patch.dispatcherModel.length === 0) doc.deleteIn(['decision', 'dispatcher_model']);
+    else doc.setIn(['decision', 'dispatcher_model'], input.patch.dispatcherModel);
+  }
+  if (input.patch.dispatcherThinkingEffort !== undefined) {
+    doc.deleteIn(['decision', 'dispatcherThinkingEffort']);
+    if (input.patch.dispatcherThinkingEffort.length === 0) {
+      doc.deleteIn(['decision', 'dispatcher_thinking_effort']);
+    } else {
+      doc.setIn(['decision', 'dispatcher_thinking_effort'], input.patch.dispatcherThinkingEffort);
+    }
+  }
   return doc.toString();
 }
 
@@ -637,6 +690,20 @@ export function applyGeneralConfigInMemory(input: {
     if (input.patch.feishuPingTimeoutSec !== undefined) fsObj.ping_timeout_sec = input.patch.feishuPingTimeoutSec;
     chObj.feishu = fsObj;
     nextRaw.channels = chObj;
+  }
+  if (input.patch.dispatcherModel !== undefined || input.patch.dispatcherThinkingEffort !== undefined) {
+    const decObj = { ...recordUtils.toPlainObject(nextRaw.decision) };
+    if (input.patch.dispatcherModel !== undefined) {
+      delete decObj.dispatcherModel;
+      if (input.patch.dispatcherModel.length === 0) delete decObj.dispatcher_model;
+      else decObj.dispatcher_model = input.patch.dispatcherModel;
+    }
+    if (input.patch.dispatcherThinkingEffort !== undefined) {
+      delete decObj.dispatcherThinkingEffort;
+      if (input.patch.dispatcherThinkingEffort.length === 0) delete decObj.dispatcher_thinking_effort;
+      else decObj.dispatcher_thinking_effort = input.patch.dispatcherThinkingEffort;
+    }
+    nextRaw.decision = decObj;
   }
   return { ...input.config, channels: recordUtils.toPlainObject(nextRaw.channels), raw: nextRaw };
 }

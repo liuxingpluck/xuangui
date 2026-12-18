@@ -4,6 +4,7 @@
  * 2. 监听后端下发的 `ui:cmd` 指令，执行 `inspect`/`screenshot`/`click`/`mouse`/`type`/`key` 并通过 Ack 回传；
  * 3. `screenshot` 优先用同源样式 + SVG foreignObject 光栅化当前视口为 PNG，异常时自动降级 2D Canvas 布局快照。
  */
+import * as links from '../utils/CommonUtils.ts';
 import * as httpBase from './HttpBase.ts';
 
 
@@ -33,6 +34,21 @@ function isVisibleEl(el: HTMLElement): DOMRect | null {
   return rect;
 }
 
+/** 密码可见性开关会改变 type，仍须按控件标记和自动填充语义保护。 */
+function isSensitive(el: HTMLElement): boolean {
+  if (el instanceof HTMLInputElement && el.type === 'password') return true;
+  return el.closest('[data-sensitive="true"]') !== null
+    || el.matches('[autocomplete~="current-password"], [autocomplete~="new-password"]');
+}
+
+
+function currentRoute(): string {
+  const url = new URL(window.location.href);
+  url.searchParams.delete('token');
+  return url.pathname + url.search;
+}
+
+
 function inspectCurrentPage(platform: 'pc' | 'mobile'): Record<string, unknown> {
   refMap.clear();
   const elements: Record<string, unknown>[] = [];
@@ -44,14 +60,20 @@ function inspectCurrentPage(platform: 'pc' | 'mobile'): Record<string, unknown> 
     const ref = `e${String(elements.length + 1)}`;
     refMap.set(ref, el);
     const tag = el.tagName.toLowerCase();
+    const masked = isSensitive(el);
     const rawText = (el.getAttribute('aria-label') || el.innerText || el.textContent || '')
       .replace(/\s+/gu, ' ').trim();
     const inputEl = el as HTMLInputElement;
     let val = '';
-    if (tag === 'input' || tag === 'textarea' || tag === 'select') val = (inputEl.value ?? '').slice(0, 80);
+    if (masked) {
+      val = '[masked]';
+    } else if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+      val = inputEl.value.slice(0, 80);
+    }
     elements.push({
       ref, tag, role: el.getAttribute('role') || '', type: inputEl.type || '',
-      text: rawText.slice(0, 60), placeholder: (inputEl.placeholder || '').slice(0, 40),
+      text: masked ? '[masked]' : rawText.slice(0, 60),
+      placeholder: masked ? '' : (inputEl.placeholder || '').slice(0, 40),
       value: val, disabled: Boolean(inputEl.disabled), checked: Boolean(inputEl.checked),
       rect: {
         x: Math.round(rect.left), y: Math.round(rect.top),
@@ -60,11 +82,11 @@ function inspectCurrentPage(platform: 'pc' | 'mobile'): Record<string, unknown> 
     });
   }
   const headings = [...document.querySelectorAll<HTMLElement>('h1, h2, h3, [role="heading"]')]
-    .map((h) => (h.innerText || '').trim()).filter(Boolean).slice(0, 12);
+    .filter((h) => !isSensitive(h)).map((h) => (h.innerText || '').trim()).filter(Boolean).slice(0, 12);
   let active = '';
   if (document.activeElement instanceof HTMLElement) active = document.activeElement.tagName.toLowerCase();
   return {
-    platform, title: document.title, urlPath: window.location.pathname + window.location.search,
+    platform, title: document.title, urlPath: currentRoute(),
     viewport: getViewportInfo(), activeElement: active, headings,
     elementCount: elements.length, elements,
   };
@@ -85,6 +107,7 @@ function resolveTargetEl(cmd: Record<string, unknown>): HTMLElement | null {
     const hit = document.elementFromPoint(cmd.x, cmd.y);
     if (hit instanceof HTMLElement) return hit;
   }
+  if (ref || sel || cmd.x !== undefined || cmd.y !== undefined) return null;
   return document.activeElement instanceof HTMLElement ? document.activeElement : null;
 }
 
@@ -106,6 +129,12 @@ function syncLiveFormValues(cloneRoot: HTMLElement): void {
   origInputs.forEach((src, idx) => {
     const dst = cloneInputs[idx];
     if (!dst) return;
+    if (isSensitive(src)) {
+      dst.removeAttribute('value');
+      dst.value = '[masked]';
+      if (dst instanceof HTMLTextAreaElement) dst.textContent = '[masked]';
+      return;
+    }
     if (dst instanceof HTMLTextAreaElement) dst.textContent = src.value;
     else {
       dst.setAttribute('value', src.value);
@@ -115,10 +144,14 @@ function syncLiveFormValues(cloneRoot: HTMLElement): void {
       }
     }
   });
+  cloneRoot.querySelectorAll('[data-sensitive="true"]:not(input,textarea)').forEach((el) => {
+    el.textContent = '[masked]';
+  });
+  cloneRoot.querySelectorAll('a[href]').forEach((el) => el.removeAttribute('href'));
   cloneRoot.querySelectorAll('script, iframe').forEach((n) => n.remove());
   cloneRoot.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
     const s = img.getAttribute('src') || '';
-    if (s.startsWith('http://') || s.startsWith('https://')) img.removeAttribute('src');
+    if (/^(?:https?:)?\/\//iu.test(s) || /[?&]token=/iu.test(s)) img.removeAttribute('src');
   });
 }
 
@@ -147,6 +180,7 @@ function drawFallbackCanvas(width: number, height: number, scale: number): strin
     }
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
     ctx.strokeRect(rect.left, rect.top, rect.width, rect.height);
+    if (isSensitive(el) || el.querySelector('[data-sensitive="true"]')) continue;
     const label = (el.innerText || (el as HTMLInputElement).placeholder || '').replace(/\s+/gu, ' ').trim();
     if (label && rect.height <= 90) {
       ctx.fillStyle = st.color || '#e2e8f0';
@@ -300,7 +334,7 @@ export function startUiBridge(input: { readonly platform: 'pc' | 'mobile' }): ()
     if (!activeSock?.connected) return;
     activeSock.emit('ui:sync', {
       clientId, platform: input.platform, title: document.title,
-      urlPath: window.location.pathname + window.location.search, viewport: getViewportInfo(),
+      urlPath: currentRoute(), viewport: getViewportInfo(),
     });
   };
   const onUiCmd = (rawPayload: unknown, ack?: unknown): void => {
@@ -319,9 +353,11 @@ export function startUiBridge(input: { readonly platform: 'pc' | 'mobile' }): ()
 
   window.addEventListener('resize', syncMeta);
   window.addEventListener('popstate', syncMeta);
+  window.addEventListener(links.DEEP_LINK_EVENT, syncMeta);
   return () => {
     window.removeEventListener('resize', syncMeta);
     window.removeEventListener('popstate', syncMeta);
+    window.removeEventListener(links.DEEP_LINK_EVENT, syncMeta);
     unsubConn();
     activeSock?.off('ui:cmd', onUiCmd);
     activeSock = null;

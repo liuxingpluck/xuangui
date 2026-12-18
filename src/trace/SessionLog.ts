@@ -23,7 +23,7 @@ function extractSessionIdFromArgs(plugin: string | undefined, args: readonly unk
 export class SessionTraceSink {
   private readonly trace: Tracer;                                  /** 日志输出 */
   private readonly sessionsLogDirPath: string;                     /** 单会话切片日志子目录绝对路径 */
-  private readonly announcedSessions = new Set<string>();          /** 已在总日志登记 [SESSION] 指针的集合 */
+  private readonly announcedSessions = new Map<string, true>();    /** 已在总日志登记 [SESSION] 指针的集合 */
   private readonly sessionTraceSeq = new Map<string, number>();    /** 单会话 .trace.jsonl 递增序号表 */
   private sessionsDirReady = false;                                /** 切片日志子目录是否已完成懒创建 */
 
@@ -107,7 +107,7 @@ export class SessionTraceSink {
   /** 分配指定会话在 .trace.jsonl 中的单调递增步骤序号（支持重启续聊衔接磁盘已有序号）。 */
   private allocateTraceSeq(sessionId: string, traceFile: string): number {
     const nextSeq = (this.sessionTraceSeq.get(sessionId) ?? this.readLastSeqFromFile(traceFile)) + 1;
-    this.sessionTraceSeq.set(sessionId, nextSeq);
+    recordUtils.setBoundedMap(this.sessionTraceSeq, sessionId, nextSeq, 4096);
     return nextSeq;
   }
 
@@ -142,7 +142,7 @@ export class SessionTraceSink {
   /** 确保单会话首次产生切片日志时，在每日总日志中仅登记一条清晰的 [SESSION] 指针行。 */
   private announceSessionPointer(sessionId: string): void {
     if (this.announcedSessions.has(sessionId)) return;
-    this.announcedSessions.add(sessionId);
+    recordUtils.setBoundedMap(this.announcedSessions, sessionId, true, 4096);
     const clock = tracer.formatClockMs(new Date());
     const line = `│ ${clock} [SESSION] ${sessionId} | 新对话已切片记录 -> 详看 logs/sessions/${sessionId}.log`;
     this.trace.WriteDirectLine({ line, targetFile: this.trace.logFilePath });

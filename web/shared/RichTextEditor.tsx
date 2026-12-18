@@ -11,28 +11,23 @@ import * as apiClient from '../core/ApiClient.ts';
 import type * as types from '../types/Types.ts';
 import * as commonUtils from '../utils/CommonUtils.ts';
 import * as attachmentLightbox from './AttachmentLightbox.tsx';
+import * as clipboardFiles from './ClipboardFiles.ts';
 import * as richTextParts from './RichTextParts.tsx';
 
 
 // ======================================= 属性契约与文件提取/节点组装辅助函数 =======================================
+
+const DRAG_OVER_RESET_MS = 180;
+
+function hasFileTransfer(dt: DataTransfer | null): dt is DataTransfer {
+  return Boolean(dt && Array.from(dt.types).includes('Files'));
+}
 
 interface RichTextEditorProps {
   readonly value: string; readonly onChange: (nextMarkdown: string) => void;
   readonly placeholder?: string; readonly compact?: boolean; readonly disabled?: boolean;
   readonly onBlur?: () => void; readonly onSubmitShortcut?: () => void;
   readonly ariaLabel?: string; readonly minHeightPx?: number;
-}
-
-function extractDataTransferFiles(data: DataTransfer | null): readonly File[] {
-  if (data === null) return [];
-  if (data.files.length > 0) return Array.from(data.files);
-  const result: File[] = [];
-  for (let idx = 0; idx < data.items.length; idx += 1) {
-    const item = data.items[idx];
-    const f = item?.kind === 'file' ? item.getAsFile() : null;
-    if (f !== null) result.push(f);
-  }
-  return result;
 }
 
 function buildInsertNodesFromAttachments(
@@ -67,7 +62,7 @@ function tryHandleSubmitKey(
 function tryHandleImagePaste(
   data: DataTransfer | null, preventDefault: () => void, upload: (files: readonly File[]) => Promise<void>,
 ): boolean {
-  const imageFiles = extractDataTransferFiles(data).filter((f) => apiClient.isImageFile({ file: f }));
+  const imageFiles = clipboardFiles.extractDataTransferFiles(data).filter((f) => apiClient.isImageFile({ file: f }));
   if (imageFiles.length === 0) return false;
   preventDefault();
   void upload(imageFiles);
@@ -81,25 +76,56 @@ function tryHandleImagePaste(
 export function RichTextEditor(props: RichTextEditorProps): react.JSX.Element {
   const { message: antdMsg } = antd.App.useApp();
   const [mode, setMode] = react.useState<'wysiwyg' | 'source'>('wysiwyg');
-  const [uploading, setUploading] = react.useState(false);
+  const [pendingUploads, setPendingUploads] = react.useState(0);
   const [dragOver, setDragOver] = react.useState(false);
   const [lightboxTarget, setLightboxTarget] = react.useState<attachmentLightbox.LightboxImageTarget>();
 
   const st = react.useRef({
     value: props.value, onChange: props.onChange, onBlur: props.onBlur, onSubmit: props.onSubmitShortcut,
     mode, lastEmitted: props.value, baselineMd: null as string | null,
-    userInteracted: false, syncing: false, dragDepth: 0, mounted: true,
+    userInteracted: false, syncing: false, mounted: true,
     editor: null as tiptapReact.Editor | null,
-    upload: async (): Promise<void> => undefined,
+    disabled: props.disabled,
   });
+  const dragTimerRef = react.useRef<number | undefined>(undefined);
   const uploadRef = react.useRef<(files: readonly File[]) => Promise<void>>(async () => undefined);
   st.current.value = props.value;
   st.current.onChange = props.onChange;
   st.current.onBlur = props.onBlur;
   st.current.onSubmit = props.onSubmitShortcut;
   st.current.mode = mode;
+  st.current.disabled = props.disabled;
 
-  react.useEffect(() => { st.current.mounted = true; return () => { st.current.mounted = false; }; }, []);
+  const clearDragOver = react.useCallback((): void => {
+    if (dragTimerRef.current !== undefined) {
+      window.clearTimeout(dragTimerRef.current);
+      dragTimerRef.current = undefined;
+    }
+    setDragOver(false);
+  }, []);
+
+  react.useLayoutEffect(() => {
+    st.current.mounted = true;
+    return () => {
+      st.current.mounted = false;
+      if (dragTimerRef.current !== undefined) {
+        window.clearTimeout(dragTimerRef.current);
+        dragTimerRef.current = undefined;
+      }
+    };
+  }, []);
+
+  react.useEffect(() => {
+    if (!dragOver) return undefined;
+    window.addEventListener('dragend', clearDragOver);
+    window.addEventListener('drop', clearDragOver);
+    window.addEventListener('blur', clearDragOver);
+    return () => {
+      window.removeEventListener('dragend', clearDragOver);
+      window.removeEventListener('drop', clearDragOver);
+      window.removeEventListener('blur', clearDragOver);
+    };
+  }, [dragOver, clearDragOver]);
 
   const placeholderText = props.placeholder?.trim() || '输入内容（支持标题、列表、代码块、Ctrl+V 贴图或拖拽附件）…';
   const extensions = react.useMemo(
@@ -109,7 +135,9 @@ export function RichTextEditor(props: RichTextEditorProps): react.JSX.Element {
 
   const uploadAndInsertFiles = react.useCallback(async (files: readonly File[]): Promise<void> => {
     if (files.length === 0 || props.disabled === true) return;
-    setUploading(true);
+    // 各文档按 ID 挂载独立编辑器，上传回执只能写回发起操作的实例。
+    const owner = st.current.editor;
+    setPendingUploads((count) => count + 1);
     const uploaded: types.UploadedAttachment[] = [];
     try {
       for (const file of files) {
@@ -118,8 +146,11 @@ export function RichTextEditor(props: RichTextEditorProps): react.JSX.Element {
       }
     } catch (err: unknown) {
       void antdMsg.error(commonUtils.extractErrorMessage({ err, fallback: '上传附件失败' }));
-    } finally { if (st.current.mounted) setUploading(false); }
-    if (!st.current.mounted || uploaded.length === 0) return;
+    } finally {
+      if (st.current.mounted) setPendingUploads((count) => count - 1);
+    }
+    if (!st.current.mounted || st.current.disabled || uploaded.length === 0) return;
+    if (owner !== st.current.editor || owner?.isDestroyed) return;
 
     if (st.current.mode === 'source') {
       const joined = uploaded.map((att) => apiClient.formatAttachmentMarkdown({ attachment: att })).join('\n');
@@ -132,7 +163,8 @@ export function RichTextEditor(props: RichTextEditorProps): react.JSX.Element {
     const ed = st.current.editor;
     if (ed !== null && !ed.isDestroyed) {
       st.current.userInteracted = true;
-      ed.chain().focus().insertContent(buildInsertNodesFromAttachments(uploaded)).run();
+      // TipTap 仍保留原选区。直接插入，不将已转移到其他控件的焦点拉回。
+      ed.commands.insertContent(buildInsertNodesFromAttachments(uploaded));
     }
   }, [antdMsg, props.disabled]);
   uploadRef.current = uploadAndInsertFiles;
@@ -163,11 +195,10 @@ export function RichTextEditor(props: RichTextEditorProps): react.JSX.Element {
       handleKeyDown: (_view, ev) => tryHandleSubmitKey(ev, ev.isComposing, st.current.onSubmit),
       handlePaste: (_view, ev) => tryHandleImagePaste(ev.clipboardData, () => ev.preventDefault(), uploadRef.current),
       handleDrop: (_view, ev) => {
-        const files = extractDataTransferFiles(ev.dataTransfer);
+        const files = clipboardFiles.extractDataTransferFiles(ev.dataTransfer);
         if (files.length === 0) return false;
         ev.preventDefault();
-        st.current.dragDepth = 0;
-        setDragOver(false);
+        clearDragOver();
         void uploadRef.current(files);
         return true;
       },
@@ -215,36 +246,38 @@ export function RichTextEditor(props: RichTextEditorProps): react.JSX.Element {
 
   const markInteracted = (): void => { st.current.userInteracted = true; };
 
+  const handleEditorDragOver = (ev: react.DragEvent<HTMLDivElement>): void => {
+    if (props.disabled === true || !hasFileTransfer(ev.dataTransfer)) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = 'copy';
+    setDragOver(true);
+    if (dragTimerRef.current !== undefined) window.clearTimeout(dragTimerRef.current);
+    dragTimerRef.current = window.setTimeout(() => {
+      dragTimerRef.current = undefined;
+      setDragOver(false);
+    }, DRAG_OVER_RESET_MS);
+  };
+
   return (
     <div className="jb-rt-editor" data-compact={props.compact === true} data-disabled={props.disabled === true}
       data-drag-over={dragOver} aria-label={props.ariaLabel?.trim() || '富文本编辑器'}
       onPointerDownCapture={markInteracted} onKeyDownCapture={markInteracted}
       onBeforeInputCapture={markInteracted} onPasteCapture={markInteracted} onCutCapture={markInteracted}
-      onDragEnter={(ev) => {
-        if (props.disabled !== true && ev.dataTransfer.types.includes('Files')) {
-          ev.preventDefault();
-          st.current.dragDepth += 1;
-          setDragOver(true);
-        }
-      }}
-      onDragOver={(ev) => {
-        if (props.disabled !== true && ev.dataTransfer.types.includes('Files')) ev.preventDefault();
-      }}
-      onDragLeave={() => {
-        st.current.dragDepth = Math.max(0, st.current.dragDepth - 1);
-        if (st.current.dragDepth === 0) setDragOver(false);
+      onDragOver={handleEditorDragOver}
+      onDragLeave={(ev) => {
+        const related = ev.relatedTarget instanceof Node ? ev.relatedTarget : null;
+        if (!ev.currentTarget.contains(related)) clearDragOver();
       }}
       onDrop={(ev) => {
-        st.current.dragDepth = 0;
-        setDragOver(false);
+        clearDragOver();
         if (ev.defaultPrevented || props.disabled === true) return;
-        const files = extractDataTransferFiles(ev.dataTransfer);
+        const files = clipboardFiles.extractDataTransferFiles(ev.dataTransfer);
         if (files.length === 0) return;
         ev.preventDefault();
         void uploadAndInsertFiles(files);
       }}>
       <richTextParts.RichTextToolbar editor={editor} mode={mode} compact={props.compact} disabled={props.disabled}
-        uploading={uploading} onToggleMode={handleToggleMode}
+        uploading={pendingUploads > 0} onToggleMode={handleToggleMode}
         onPickFiles={(files) => void uploadAndInsertFiles(files)} />
       {dragOver && <div className="jb-rt-drop-overlay" aria-hidden="true"><span>松开即可上传图片或附件</span></div>}
       {mode === 'wysiwyg' && (

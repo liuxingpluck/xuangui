@@ -23,6 +23,7 @@ import { SettingsSectionContent, type SaveBotInput, type SettingsJobAction } fro
 // ======================================= 1. 模块常量 =======================================
 
 const LOCAL_SAVE_MUTE_MS = 2_800;
+const QUOTA_RETRY_MS = 60_000;
 const SYNC_META: Record<api.SettingsSyncStatus, readonly [i18n.I18nKey, string]> = {
   connecting: ['settings.sync.connecting', 'warn'],
   synced: ['settings.sync.synced', 'on'],
@@ -64,7 +65,11 @@ export function SettingsView(): react.JSX.Element {
     general: false, botId: '', feishu: false, jobs: false, patchingJobId: '', runningJobId: '',
     services: false, dev: false, agyQuota: false,
   });
-  const refs = react.useRef({ lastLocalSaveAt: 0, mounted: true });
+  const refs = react.useRef({
+    lastLocalSaveAt: 0, mounted: true, snapshotSeq: 0, revision: 0, appliedRevision: 0,
+    lastAttemptAt: 0, quotaPending: false,
+    sliceSeq: { feishu: 0, services: 0, jobs: 0 },
+  });
 
   react.useEffect(() => { refs.current.mounted = true; return () => { refs.current.mounted = false; }; }, []);
   react.useEffect(() => {
@@ -84,37 +89,60 @@ export function SettingsView(): react.JSX.Element {
   const { loadHealth, loadBots, loadModels } = botStore;
   const { loadWorkspaces } = wsStore;
 
-  const refreshSettingsSnapshot = react.useCallback(async (silent: boolean): Promise<void> => {
-    try {
-      const res = await api.fetchSettingsWithRevision({ silent });
-      if (!refs.current.mounted) return;
-      setConfigRevision(res.configRevision);
-      setLocalSettings(res.settings);
-    } catch { /* 离线忽略 */ }
+  // Socket 事件只提供已知修订号下限，展示的修订号必须和同一次快照一起提交。
+  const applySnapshot = react.useCallback((res: Awaited<ReturnType<typeof api.fetchSettingsWithRevision>>) => {
+    const r = refs.current;
+    if (!r.mounted || !res.ok || res.configRevision < r.revision) return false;
+    r.revision = res.configRevision;
+    r.appliedRevision = res.configRevision;
+    setConfigRevision(res.configRevision);
+    setLocalSettings(res.settings);
+    return true;
   }, []);
 
+  const refreshSettingsSnapshot = react.useCallback(async (silent: boolean): Promise<boolean> => {
+    const seq = ++refs.current.snapshotSeq;
+    try {
+      const res = await api.fetchSettingsWithRevision({ silent });
+      return seq === refs.current.snapshotSeq && applySnapshot(res);
+    } catch {
+      return false;
+    }
+  }, [applySnapshot]);
+
   const refreshSlice = react.useCallback(async (slice: 'services' | 'feishu' | 'jobs', silent: boolean) => {
+    const seq = ++refs.current.sliceSeq[slice];
+    const current = (): boolean => refs.current.mounted && refs.current.sliceSeq[slice] === seq;
     setBusy((prev) => ({ ...prev, [slice]: true }));
     try {
       let nextPatch: Partial<typeof slices>;
       if (slice === 'services') nextPatch = { programs: await api.fetchPrograms({ silent }) };
       else if (slice === 'feishu') nextPatch = { feishuStatus: await api.fetchFeishuStatus({ silent }) };
       else nextPatch = { schedulerJobs: await api.listSchedulerJobs({ silent }) };
-      if (refs.current.mounted) setSlices((p) => ({ ...p, ...nextPatch }));
-    } catch { if (slice === 'services' && refs.current.mounted) setSlices((p) => ({ ...p, programs: [] })); }
-    finally { if (refs.current.mounted) setBusy((prev) => ({ ...prev, [slice]: false })); }
+      if (current()) setSlices((p) => ({ ...p, ...nextPatch }));
+    } catch { /* 离线时保留上一次有效数据 */ }
+    finally { if (current()) setBusy((prev) => ({ ...prev, [slice]: false })); }
   }, []);
 
   const refreshAgyQuota = react.useCallback(async (opts: { readonly refresh: boolean; readonly silent: boolean }) => {
+    const r = refs.current;
+    if (r.quotaPending || (opts.silent && Date.now() - r.lastAttemptAt < QUOTA_RETRY_MS)) return;
+    r.lastAttemptAt = Date.now();
+    r.quotaPending = true;
     setBusy((prev) => ({ ...prev, agyQuota: true }));
     try {
       const agyQuota = await api.fetchAgyQuota(opts);
       if (refs.current.mounted) setSlices((p) => ({ ...p, agyQuota }));
-    } catch { /* 离线保持现有展示 */ }
-    finally { if (refs.current.mounted) setBusy((prev) => ({ ...prev, agyQuota: false })); }
-  }, []);
+    } catch (err: unknown) {
+      r.lastAttemptAt = Date.now();
+      if (!opts.silent && r.mounted) void antdMsg.warning(utils.extractErrorMessage({ err, fallback: '读取额度失败' }));
+    } finally {
+      r.quotaPending = false;
+      if (r.mounted) setBusy((prev) => ({ ...prev, agyQuota: false }));
+    }
+  }, [antdMsg]);
 
-  const refreshAllRuntime = react.useCallback((includeAll: boolean): Promise<unknown> => {
+  const refreshAllRuntime = react.useCallback(async (includeAll: boolean): Promise<boolean> => {
     const tasks: Promise<unknown>[] = [
       refreshSettingsSnapshot(true), loadHealth({ silent: true }), loadBots({ silent: true }),
       loadModels({ silent: true }), refreshSlice('feishu', true),
@@ -125,7 +153,8 @@ export function SettingsView(): react.JSX.Element {
         refreshAgyQuota({ refresh: false, silent: true }),
       );
     }
-    return Promise.all(tasks);
+    const [snapshotApplied] = await Promise.all(tasks);
+    return snapshotApplied === true;
   }, [refreshSettingsSnapshot, loadHealth, loadBots, loadModels, refreshSlice, refreshAgyQuota]);
 
   react.useEffect(() => {
@@ -136,23 +165,32 @@ export function SettingsView(): react.JSX.Element {
 
   const agyFetchedAt = slices.agyQuota?.fetchedAt ?? 0;
   react.useEffect(() => {
-    if (activeCategory !== 'providers' || busy.agyQuota) return;
-    if (agyFetchedAt > 0 && Date.now() - agyFetchedAt <= 60_000) return;
-    void refreshAgyQuota({ refresh: agyFetchedAt > 0, silent: true });
-  }, [activeCategory, agyFetchedAt, busy.agyQuota, refreshAgyQuota]);
+    if (activeCategory !== 'providers') return;
+    const checkQuota = (): void => {
+      if (document.hidden || Date.now() - agyFetchedAt < QUOTA_RETRY_MS) return;
+      void refreshAgyQuota({ refresh: agyFetchedAt > 0, silent: true });
+    };
+    checkQuota();
+    const timer = window.setInterval(checkQuota, QUOTA_RETRY_MS);
+    return () => window.clearInterval(timer);
+  }, [activeCategory, agyFetchedAt, refreshAgyQuota]);
 
   react.useEffect(() => api.subscribeSettingsEvents({
     onStatusChange: (s) => { if (refs.current.mounted) setSyncStatus(s); },
-    onReady: (evt) => { if (refs.current.mounted && evt.revision > 0) setConfigRevision(evt.revision); },
+    onReady: (evt) => {
+      if (!refs.current.mounted || evt.revision <= refs.current.appliedRevision) return;
+      refs.current.revision = Math.max(refs.current.revision, evt.revision);
+      void refreshSettingsSnapshot(true);
+    },
     onConfigChanged: (evt) => {
-      if (!refs.current.mounted) return;
-      setConfigRevision(evt.revision);
+      if (!refs.current.mounted || evt.revision < refs.current.revision) return;
+      refs.current.revision = evt.revision;
       void refreshAllRuntime(false);
       if (Date.now() - refs.current.lastLocalSaveAt > LOCAL_SAVE_MUTE_MS) {
         void antdMsg.info(i18n.translate('settings.msg.externalUpdated'));
       }
     },
-  }), [refreshAllRuntime, antdMsg, tokenRevision]);
+  }), [refreshAllRuntime, refreshSettingsSnapshot, antdMsg, tokenRevision]);
 
   const devFields = api.extractDevFields({ settings: activeSettings });
   react.useEffect(() => {
@@ -176,9 +214,10 @@ export function SettingsView(): react.JSX.Element {
   const handleReloadConfig = (): Promise<boolean> => runConfigWrite(
     ui.reloadingSettings, () => {}, t('settings.msg.reloadFailed'), async () => {
       await ui.reloadServerConfig();
-      await refreshAllRuntime(true);
+      const applied = await refreshAllRuntime(true);
       if (!refs.current.mounted) return;
-      setDevForm((prev) => ({ ...prev, dirty: false }));
+      if (!applied) throw new Error(t('settings.msg.reloadFailed'));
+      setDevForm((prev) => (prev === devForm ? { ...prev, dirty: false } : prev));
       void antdMsg.success(t('settings.msg.reloaded'));
     },
   );
@@ -187,12 +226,14 @@ export function SettingsView(): react.JSX.Element {
     busy.general, (v) => setBusy((p) => ({ ...p, general: v })), t('settings.msg.generalSaveFailed'), async () => {
       const res = await api.patchGeneralSettings(patch);
       if (!refs.current.mounted) return;
-      setConfigRevision(res.configRevision);
-      setLocalSettings(res.settings);
+      if (!res.ok) throw new Error(t('settings.msg.generalSaveFailed'));
+      if (applySnapshot(res)) refs.current.snapshotSeq += 1;
       if (patch.feishuEnabled !== undefined || patch.feishuPingTimeoutSec !== undefined) {
         await refreshSlice('feishu', true);
       }
-      if (patch.defaultModel !== undefined) await loadBots({ silent: true });
+      if (patch.defaultModel !== undefined || patch.dispatcherModel !== undefined) {
+        await loadBots({ silent: true });
+      }
       void antdMsg.success(t('settings.msg.generalSaved'));
     },
   );
@@ -209,9 +250,11 @@ export function SettingsView(): react.JSX.Element {
   const handleSaveDev = (): Promise<boolean> => runConfigWrite(
     busy.dev, (v) => setBusy((p) => ({ ...p, dev: v })), t('settings.msg.devSaveFailed'), async () => {
       const res = await api.updateDevSettings({ sourceDir: devForm.sourceDir, editorPath: devForm.editorPath });
-      await Promise.all([loadHealth({ silent: true }), refreshSettingsSnapshot(true)]);
+      if (!res.ok) throw new Error(t('settings.msg.devSaveFailed'));
+      const [, applied] = await Promise.all([loadHealth({ silent: true }), refreshSettingsSnapshot(true)]);
       if (!refs.current.mounted) return;
-      setDevForm((prev) => ({ ...prev, dirty: false }));
+      if (!applied) throw new Error(t('settings.msg.devSaveFailed'));
+      setDevForm((prev) => (prev === devForm ? { ...prev, dirty: false } : prev));
       let msgKey: i18n.I18nKey = 'settings.msg.devSaved';
       if (res.sourceAvailable === true) msgKey = 'settings.msg.devSavedActive';
       void antdMsg.success(t(msgKey));
@@ -242,6 +285,8 @@ export function SettingsView(): react.JSX.Element {
         okMsg = t('settings.msg.jobTriggered', { name: job.name, sessionId: res.sessionId.slice(0, 8) });
       }
       if (!refs.current.mounted) return;
+      refs.current.sliceSeq.jobs += 1;
+      setBusy((prev) => ({ ...prev, jobs: false }));
       setSlices((prev) => ({
         ...prev, schedulerJobs: prev.schedulerJobs.map((i) => (i.id === job.id ? job : i)),
       }));

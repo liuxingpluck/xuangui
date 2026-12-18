@@ -49,18 +49,15 @@ export async function 创建并等待工作子会话({ bus, input }: { bus: Bus;
   const childSession = createFlowSession({
     bus, from: 'builtin-tools', kind: 'work', model: current.row.model, thinkingEffort,
     botId, botName, workspace, channel, forkFromSessionId: parentId,
-    extraMeta: { title: workTitle, titleSource: workTitleSource },
+    extraMeta: {
+      title: workTitle, titleSource: workTitleSource,
+      isOwner: current.读取扩展数据('isOwner') === true,
+      sessionAudience: current.读取扩展数据('sessionAudience'),
+      scopeKey: current.读取扩展数据('scopeKey'),
+      executionMode: current.读取扩展数据('executionMode') === 'auto' ? 'auto' : 'approve',
+    },
     reason: '前台会话派生完整 work 20 位并发工作会话并写入 forkFromSessionId 分叉血缘',
   });
-  try {
-    await bus.CallFn({
-      from: 'builtin-tools', plugin: 'sessions', fn: 'setTitle',
-      args: [{ sessionId: childSession.row.id, title: workTitle, source: workTitleSource }],
-      reason: '工作子会话创建即写入清晰任务标题以便工作区与会话树展示',
-    });
-  } catch { /* 离线或精简探针环境跳过标题落盘 */ }
-  childSession.send(rawTask.trim());
-  if (input.signal.aborted) throw new Error('父会话已停止，取消派生工作会话');
 
 
   // ======================================= 4. 联动停止并等待结果 =======================================
@@ -73,6 +70,19 @@ export async function 创建并等待工作子会话({ bus, input }: { bus: Bus;
   input.signal.addEventListener('abort', 父会话停止时中止子会话, { once: true });
   let finalRow: SessionRow;
   try {
+    if (input.signal.aborted) {
+      父会话停止时中止子会话();
+      throw new Error('父会话已停止，取消派生工作会话');
+    }
+    try {
+      await bus.CallFn({
+        from: 'builtin-tools', plugin: 'sessions', fn: 'setTitle',
+        args: [{ sessionId: childSession.row.id, title: workTitle, source: workTitleSource }],
+        reason: '工作子会话创建即写入清晰任务标题以便工作区与会话树展示',
+      });
+    } catch { /* 离线或精简探针环境跳过标题落盘 */ }
+    if (input.signal.aborted) throw new Error('父会话已停止，取消派生工作会话');
+    childSession.send(rawTask.trim());
     finalRow = await childSession.run();
   } finally {
     input.signal.removeEventListener('abort', 父会话停止时中止子会话);
@@ -107,7 +117,8 @@ export function queryRunningSessions(bus: Bus, session: SessionInstance): Sessio
     from: 'bots', plugin: 'sessions', fn: 'listRunning',
     args: [{ botId, excludeId: session.row.id, workspaceId: currentWsId }], reason: '查询同机器人且同工作区下除当前会话外仍在运行的会话',
   });
-  return running.filter((item) => item.getWorkspaceId() === currentWsId);
+  if (currentWsId) return running;
+  return running.filter((item) => !item.getWorkspaceId());
 }
 
 

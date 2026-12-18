@@ -28,8 +28,6 @@ const MAX_WS_FIELD_LEN = 128;
 const MAX_WS_SUBPATH_LEN = 512;
 const MAX_WS_TEXT_LEN = 32768;
 
-/** 明确允许对外透传安全提示的 4xx 状态码集合。 */
-const SAFE_CLIENT_STATUS_CODES = new Set([400, 404, 409]);
 /** 工作区 400 参数校验关键词列表。 */
 const WS_BAD_REQUEST_HINTS = [
   '非法', '禁止', '不能为空', '无效', '必须为', '越界', '逃逸', '层级过深', '不是目录', '缺少 model', '超出限制',
@@ -49,27 +47,23 @@ function optBody(
 /** 将工作区业务错误映射为语义准确的 HTTP 状态码，并彻底擦除底层异常中的宿主机绝对路径。 */
 function mapWorkspaceError(err: unknown): { readonly statusCode: number; readonly errorText: string } {
   const rawMsg = recordUtils.getErrorMessage(err);
-  const safeMsg = rawMsg.replace(httpCore.ABS_PATH_SANITIZE_RE, '<path>');
+  const fallbackMessage = '工作区内部处理失败，请稍后重试';
   let errCode = '';
   if (typeof err === 'object' && err !== null) {
     const rawCode: unknown = Reflect.get(err, 'code');
     if (typeof rawCode === 'string') errCode = rawCode;
   }
   const explicitStatus = httpCore.readErrorStatusCode(err);
-  if (explicitStatus === 401) return { statusCode: 401, errorText: '未授权的远端请求' };
+  if (explicitStatus) return httpCore.mapPluginRouteError({ err, fallbackMessage });
   if (errCode === 'ENAMETOOLONG') return { statusCode: 400, errorText: '路径长度超出系统允许上限' };
   if (errCode.startsWith('E') || errCode.startsWith('SQLITE_')) {
-    console.error(`[ch_web_api/workspaces] system error (${errCode}): ${safeMsg}`);
-    return { statusCode: 500, errorText: '工作区内部处理失败，请稍后重试' };
+    return { statusCode: 500, errorText: fallbackMessage };
   }
-  if (SAFE_CLIENT_STATUS_CODES.has(explicitStatus)) return { statusCode: explicitStatus, errorText: safeMsg };
-  if (rawMsg.includes('不存在') || rawMsg.includes('未找到')) return { statusCode: 404, errorText: safeMsg };
   if (rawMsg.includes('已存在') || rawMsg.includes('禁止跨工作区') || rawMsg.includes('已归档')) {
-    return { statusCode: 409, errorText: safeMsg };
+    const conflict = httpCore.createRouteError({ statusCode: 409, message: rawMsg });
+    return httpCore.mapPluginRouteError({ err: conflict, fallbackMessage });
   }
-  if (WS_BAD_REQUEST_HINTS.some((kw) => rawMsg.includes(kw))) return { statusCode: 400, errorText: safeMsg };
-  console.error(`[ch_web_api/workspaces] internal error: ${safeMsg}`);
-  return { statusCode: 500, errorText: '工作区内部处理失败，请稍后重试' };
+  return httpCore.mapPluginRouteError({ err, fallbackMessage, extraBadRequestHints: WS_BAD_REQUEST_HINTS });
 }
 
 /** 读取请求体中的可选字符串数组字段（非数组或含非字符串项时抛 400）。 */
@@ -110,6 +104,243 @@ function readOptionalSeedBlocks(rawBlocks: unknown): ChecklistSeedBlockInput[] |
   });
 }
 
+/** 递归查找并切换任意深度子节点树中指定 subtaskId 的完成状态与 status。 */
+function toggleSubtaskRecursive(
+  list: readonly focusBoardUtils.FocusSubtask[], targetId: string,
+): { readonly list: readonly focusBoardUtils.FocusSubtask[]; readonly changed: boolean } {
+  let changed = false;
+  const nextList = list.map((sub) => {
+    if (sub.id === targetId) {
+      changed = true;
+      const nextDone = !sub.done;
+      return { ...sub, done: nextDone, status: nextDone ? ('done' as const) : ('pending' as const) };
+    }
+    if (sub.children !== undefined && sub.children.length > 0) {
+      const childRes = toggleSubtaskRecursive(sub.children, targetId);
+      if (childRes.changed) {
+        changed = true;
+        return { ...sub, children: childRes.list };
+      }
+    }
+    return sub;
+  });
+  return { list: nextList, changed };
+}
+
+let lastFocusEditSnapMs = 0;
+/** 生成单调递增的编辑快照毫秒时间戳，保证同毫秒连续批注也各自留存独立时间轴点。 */
+function nextFocusEditSnapMs(): number {
+  lastFocusEditSnapMs = Math.max(Date.now(), lastFocusEditSnapMs + 1);
+  return lastFocusEditSnapMs;
+}
+
+/** 应用单个子任务标题补丁（超长时自动把完整标题收入 detail）。 */
+function applySubtaskTitlePatch(
+  sub: focusBoardUtils.FocusSubtask, patch: Record<string, unknown>,
+): { readonly title: string; readonly detail: string | undefined } {
+  let nextTitle = sub.title;
+  let nextDetail = sub.detail;
+  if (typeof patch.title === 'string' && patch.title.trim().length > 0) {
+    const fullTitle = focusBoardUtils.stripMarkdownPlain(patch.title.trim());
+    if (fullTitle.length > 0) {
+      const shortened = focusBoardUtils.shortenFocusTitle(fullTitle);
+      nextTitle = shortened.shortTitle || sub.title;
+      if (shortened.overflowed && typeof patch.detail !== 'string') {
+        const prevDetail = nextDetail ?? '';
+        const merged = [fullTitle, prevDetail].filter(Boolean).join('\n');
+        nextDetail = prevDetail.includes(fullTitle) ? prevDetail : merged;
+      }
+    }
+  }
+  if (typeof patch.detail === 'string') {
+    const cleanDetail = patch.detail.trim();
+    nextDetail = cleanDetail.length > 0 ? cleanDetail : undefined;
+  }
+  return { title: nextTitle, detail: nextDetail };
+}
+
+/** 递归查找并更新指定 subtaskId 的标题、详情、人类批注、完成态或状态。 */
+function updateSubtaskRecursive(
+  list: readonly focusBoardUtils.FocusSubtask[],
+  targetId: string,
+  patch: Record<string, unknown>,
+): {
+  readonly list: readonly focusBoardUtils.FocusSubtask[];    /** 子任务列表 */
+  readonly changed: boolean;                                 /** 是否发生变化 */
+  readonly updatedTitle: string;                             /** 更新后的标题 */
+} {
+  let changed = false;
+  let updatedTitle = '';
+  const nextList = list.map((sub) => {
+    if (sub.id === targetId) {
+      changed = true;
+      const patchedTitle = applySubtaskTitlePatch(sub, patch);
+      const nextTitle = patchedTitle.title;
+      const nextDetail = patchedTitle.detail;
+      let nextUserNote = sub.userNote;
+      let nextDone = sub.done;
+      let nextStatus = sub.status;
+      let nextKind = sub.kind;
+      let nextCausalRole = sub.causalRole;
+      let rawUserNote;
+      if (typeof patch.userNote === 'string') {
+        rawUserNote = patch.userNote;
+      } else if (typeof patch.user_note === 'string') {
+        rawUserNote = patch.user_note;
+      } else {
+        rawUserNote = undefined;
+      }
+      if (rawUserNote !== undefined) {
+        const cleanNote = rawUserNote.trim();
+        nextUserNote = cleanNote.length > 0 ? cleanNote : undefined;
+      }
+      if (typeof patch.done === 'boolean') {
+        nextDone = patch.done;
+        if (typeof patch.status !== 'string') nextStatus = nextDone ? 'done' : 'pending';
+      }
+      if (typeof patch.status === 'string') {
+        const s = patch.status.trim().toLowerCase();
+        if (s === 'pending' || s === 'running' || s === 'done' || s === 'error') {
+          nextStatus = s;
+          nextDone = typeof patch.done === 'boolean' ? patch.done : s === 'done';
+        }
+      }
+      if (typeof patch.kind === 'string') {
+        const k = patch.kind.trim().toLowerCase();
+        if (k === 'task' || k === 'tool' || k === 'pivot') nextKind = k;
+      }
+      let rawCausalRole: string | undefined;
+      if (typeof patch.causalRole === 'string') {
+        rawCausalRole = patch.causalRole;
+      } else if (typeof patch.causal_role === 'string') {
+        rawCausalRole = patch.causal_role;
+      } else if (patch.causalRole === null || patch.causal_role === null) {
+        rawCausalRole = '';
+      }
+      if (rawCausalRole !== undefined) {
+        const role = rawCausalRole.trim().toLowerCase();
+        if (role.length === 0) {
+          nextCausalRole = undefined;
+        } else if (
+          role === 'root' || role === 'cause_pos' || role === 'cause_neg' || role === 'axiom' || role === 'gap'
+        ) {
+          nextCausalRole = role;
+        }
+      }
+      updatedTitle = nextTitle;
+      const updated: focusBoardUtils.FocusSubtask = {
+        id: sub.id, title: nextTitle, done: nextDone,
+        ...(nextDetail !== undefined ? { detail: nextDetail } : {}),
+        ...(nextUserNote !== undefined ? { userNote: nextUserNote } : {}),
+        ...(nextKind !== undefined ? { kind: nextKind } : {}),
+        ...(nextStatus !== undefined ? { status: nextStatus } : {}),
+        ...(nextCausalRole !== undefined ? { causalRole: nextCausalRole } : {}),
+        ...(sub.dispatcherSessionId !== undefined && { dispatcherSessionId: sub.dispatcherSessionId }),
+        ...(sub.children !== undefined ? { children: sub.children } : {}),
+      };
+      return updated;
+    }
+    if (sub.children !== undefined && sub.children.length > 0) {
+      const childRes = updateSubtaskRecursive(sub.children, targetId, patch);
+      if (childRes.changed) {
+        changed = true;
+        updatedTitle = childRes.updatedTitle;
+        return { ...sub, children: childRes.list };
+      }
+    }
+    return sub;
+  });
+  return { list: nextList, changed, updatedTitle };
+}
+
+/** 递归从子节点树中移除指定 subtaskId（连同其全部子孙）。 */
+function deleteSubtaskRecursive(
+  list: readonly focusBoardUtils.FocusSubtask[],
+  targetId: string,
+): {
+  readonly list: readonly focusBoardUtils.FocusSubtask[];    /** 过滤后的子任务列表 */
+  readonly changed: boolean;                                 /** 是否命中并移除 */
+  readonly removedTitle: string;                             /** 被移除节点标题 */
+} {
+  let changed = false;
+  let removedTitle = '';
+  const nextList: focusBoardUtils.FocusSubtask[] = [];
+  for (const sub of list) {
+    if (sub.id === targetId) {
+      changed = true;
+      removedTitle = sub.title;
+      continue;
+    }
+    if (sub.children === undefined || sub.children.length === 0) {
+      nextList.push(sub);
+      continue;
+    }
+    const childRes = deleteSubtaskRecursive(sub.children, targetId);
+    if (!childRes.changed) {
+      nextList.push(sub);
+      continue;
+    }
+    changed = true;
+    removedTitle = childRes.removedTitle;
+    nextList.push({
+      id: sub.id, title: sub.title, done: sub.done,
+      ...(sub.detail !== undefined ? { detail: sub.detail } : {}),
+      ...(sub.userNote !== undefined ? { userNote: sub.userNote } : {}),
+      ...(sub.kind !== undefined ? { kind: sub.kind } : {}),
+      ...(sub.status !== undefined ? { status: sub.status } : {}),
+      ...(sub.causalRole !== undefined ? { causalRole: sub.causalRole } : {}),
+      ...(sub.dispatcherSessionId !== undefined && { dispatcherSessionId: sub.dispatcherSessionId }),
+      ...(childRes.list.length > 0 ? { children: childRes.list } : {}),
+    });
+  }
+  return { list: nextList, changed, removedTitle };
+}
+
+/** 合并卡片局部补丁（兼容 aiDetail/ai_detail、userNote/user_note 并允许传空串清空）。 */
+function applyFocusCardPatch(
+  card: focusBoardUtils.FocusCard, patchRaw: Record<string, unknown>, now: number,
+): focusBoardUtils.FocusCard {
+  const merged: Record<string, unknown> = { ...card, ...patchRaw, id: card.id, updatedAt: now };
+  if (!('aiDetail' in patchRaw) && typeof patchRaw.ai_detail === 'string') merged.aiDetail = patchRaw.ai_detail;
+  if (!('userNote' in patchRaw) && typeof patchRaw.user_note === 'string') merged.userNote = patchRaw.user_note;
+  if ('aiDetail' in merged && typeof merged.aiDetail === 'string' && merged.aiDetail.trim().length === 0) {
+    delete merged.aiDetail;
+    delete merged.ai_detail;
+  }
+  if ('userNote' in merged && typeof merged.userNote === 'string' && merged.userNote.trim().length === 0) {
+    delete merged.userNote;
+    delete merged.user_note;
+  }
+  const normalized = focusBoardUtils.normalizeSingleFocusCard(merged, card.source) ?? card;
+  if (Array.isArray(patchRaw.subtasks)) {
+    return {
+      ...normalized,
+      subtasks: focusBoardUtils.preserveSubtaskNotes(normalized.subtasks, card.subtasks),
+    };
+  }
+  return normalized;
+}
+
+/** 为聚焦画布内容或批注编辑写入独立时间戳轮次快照，确保时间轴保留每一步历史记录。 */
+function recordFocusEditSnapshot(input: {
+  readonly bus: Bus;                                             /** 总线实例 */
+  readonly botId: string;                                        /** 机器人编号 */
+  readonly turnSessionId: string;                                /** 本轮会话编号 */
+  readonly activeCards: readonly focusBoardUtils.FocusCard[];    /** 当前显示的卡片 */
+  readonly title: string;                                        /** 显示标题 */
+  readonly isNoteEdit: boolean;                                  /** 是否编辑备注 */
+  readonly at: number;                                           /** 记录时间 */
+}): void {
+  const shortTitle = focusBoardUtils.shortenFocusTitle(input.title).shortTitle || input.title.slice(0, 8) || '画布';
+  const turnKey = `edit_${String(input.at)}`;
+  focusBoardUtils.recordFocusTurnSnapshot({
+    bus: input.bus, from: 'ch_web_api', botId: input.botId,
+    sessionId: input.turnSessionId || turnKey,
+    label: `${input.isNoteEdit ? '批注' : '更新'}·${shortTitle}`,
+    activeCards: input.activeCards, turnKey, at: input.at,
+  });
+}
+
 /** 注册多工作区、工作清单与聚焦画布全部 HTTP 路由。 */
 export function registerWorkspaceAndBoardRoutes(deps: {
   readonly app: FastifyInstance;                                                           /** Fastify 实例 */
@@ -134,10 +365,17 @@ export function registerWorkspaceAndBoardRoutes(deps: {
 
 
   // 1. 注册多工作区路由（/api/workspaces*）
-  app.get('/api/workspaces', wsRoute(async (_req, reply) => {
+  app.get('/api/workspaces', wsRoute(async (req, reply) => {
     const workspaces = await bus.CallFn({
       from: 'ch_web_api', plugin: 'workspaces', fn: 'listWorkspaces', args: [], reason: '读取多工作区摘要列表与关联会话统计',
     });
+    const identity = httpCore.requestAuth(bus, req);
+    if (identity.role === 'invited_user') {
+      const allowed = workspaces.filter((ws) => httpCore.allows(identity.allowedWorkspaces, ws.id));
+      const summaries = allowed.map(({ id, name, description }) => ({ id, name, description }));
+      await reply.send({ ok: true, workspaces: summaries });
+      return;
+    }
     await reply.code(200).send({ ok: true, workspaces });
   }));
 
@@ -166,7 +404,7 @@ export function registerWorkspaceAndBoardRoutes(deps: {
     await reply.code(200).send({ ok: true, ...result });
   }));
 
-  app.get('/api/workspaces/:workspaceId/sessions/map', wsRoute(async (req, reply) => {
+  const handleWorkspaceSessionMap = wsRoute(async (req, reply) => {
     const workspaceId = httpCore.readParam(req, 'workspaceId');
     const query = recordUtils.toPlainObject(req.query);
     const rawLimit = httpCore.readScalarQueryString({ query, key: 'limit', maxLength: 16 });
@@ -183,18 +421,27 @@ export function registerWorkspaceAndBoardRoutes(deps: {
       reason: '组装工作区内全部会话的树形分层地图快照',
     });
     await reply.code(200).send(mapResult);
-  }));
+  });
+
+  app.get('/api/workspaces/:workspaceId/sessions/map', handleWorkspaceSessionMap);
+  app.get('/api/workspaces/:workspaceId/map', handleWorkspaceSessionMap);
 
   app.post('/api/workspaces/:workspaceId/sessions', wsRoute(async (req, reply) => {
     const workspaceId = httpCore.readParam(req, 'workspaceId');
     const body = recordUtils.toPlainObject(req.body);
     const text = wsField(body, ['text', 'message'], 'text', MAX_WS_TEXT_LEN) ?? '';
     const sourceLocation = tracer.ResolveEntryLocation('POST /api/workspaces/:workspaceId/sessions');
+    const identity = httpCore.requestAuth(bus, req);
+    const subjectId = identity.role === 'invited_user' ? identity.subjectId : undefined;
+    const forkFromSessionId = wsField(body, ['forkFromSessionId'], 'forkFromSessionId', 64);
+    if (forkFromSessionId) await httpCore.assertSessionScope(bus, identity, forkFromSessionId);
+    const botId = httpCore.authorizedBotId(bus, identity, wsField(body, ['botId', 'bot'], 'botId'));
     const effortVal = wsField(body, ['thinkingEffort'], 'thinkingEffort', 32);
     const arg = {
-      workspaceId, text, botId: wsField(body, ['botId', 'bot'], 'botId'), model: wsField(body, ['model'], 'model'),
-      kind: wsField(body, ['kind'], 'kind', 32), sender: wsField(body, ['sender'], 'sender'),
-      forkFromSessionId: wsField(body, ['forkFromSessionId'], 'forkFromSessionId', 64),
+      workspaceId, text, botId, subjectId, model: wsField(body, ['model'], 'model'),
+      kind: subjectId ? 'front' : wsField(body, ['kind'], 'kind', 32),
+      sender: subjectId || wsField(body, ['sender'], 'sender'),
+      forkFromSessionId,
       thinkingEffort: recordUtils.normalizeThinkingEffort({ value: effortVal }),
       entryTrace: {
         channel: 'workspace', endpoint: 'POST /api/workspaces/:workspaceId/sessions',
@@ -326,9 +573,160 @@ export function registerWorkspaceAndBoardRoutes(deps: {
   const unsub2 = focusBoardUtils.subscribeFocusViewport((p) => { deps.io.to('focus').emit('focus:viewport', p); });
   app.addHook('onClose', async () => { unsub1(); unsub2(); });
 
+  auth.get('/api/focus', (req) => {
+    const query = recordUtils.toPlainObject(req.query);
+    const q = (httpCore.readScalarQueryString({ query, key: 'q', maxLength: 160 })
+      ?? httpCore.readScalarQueryString({ query, key: 'query', maxLength: 160 }) ?? '').trim();
+    const rawHidden = httpCore.readScalarQueryString({ query, key: 'includeHidden', maxLength: 16 });
+    const includeHidden = httpCore.parseBoolFlag(rawHidden);
+    const res = focusBoardUtils.listAllChannelFocusBoards({
+      bus, from: 'ch_web_api', query: q, includeHidden,
+    });
+    return { ok: true, query: q, includeHidden, channels: res.channels, matchedCards: res.matchedCards };
+  });
+
+  /** 统一处理聚焦卡片与子任务的内容/双栏批注更新并自动落盘独立时间轴快照。 */
+  const handleFocusContentUpdate = async (
+    botId: string, action: string, body: Record<string, unknown>, reply: FastifyReply,
+  ): Promise<boolean> => {
+    const isCardEdit = action === 'update_card' || action === 'update_note';
+    const isSubtaskDelete = action === 'delete_subtask';
+    const isSubtaskEdit = action === 'update_subtask' || action === 'update_subtask_note' || isSubtaskDelete;
+    if (!isCardEdit && !isSubtaskEdit) return false;
+
+    const current = focusBoardUtils.readFocusBoardState({ bus, from: 'ch_web_api', botId });
+    const cardId = recordUtils.readStringField({ record: body, keys: ['cardId', 'card_id'] });
+    if (cardId.length === 0) { await httpCore.fail(reply, 400, 'cardId 不能为空'); return true; }
+    const patchRaw = recordUtils.isPlainObject(body.patch) ? body.patch : body;
+    const now = nextFocusEditSnapMs();
+
+    if (isCardEdit) {
+      let matchedCard: focusBoardUtils.FocusCard | undefined;
+      const patchCard = (card: focusBoardUtils.FocusCard) => {
+        if (card.id !== cardId) return card;
+        const updated = applyFocusCardPatch(card, patchRaw, now);
+        matchedCard = updated;
+        return updated;
+      };
+      const nextActive = current.activeCards.map(patchCard);
+      const nextHidden = current.hiddenCards.map(patchCard);
+      if (matchedCard === undefined) {
+        await reply.code(200).send({
+          ok: true, board: current, snapshots: focusBoardUtils.readFocusTurnSnapshots({ bus,
+            from: 'ch_web_api', botId }),
+        });
+        return true;
+      }
+      const nextBoard = { ...current, activeCards: nextActive, hiddenCards: nextHidden, updatedAt: now };
+      const hasContentChange = action === 'update_note'
+        || 'aiDetail' in patchRaw || 'ai_detail' in patchRaw
+        || 'userNote' in patchRaw || 'user_note' in patchRaw
+        || 'summary' in patchRaw || 'subtasks' in patchRaw || 'title' in patchRaw;
+      const isNoteEdit = action === 'update_note' || 'userNote' in patchRaw || 'user_note' in patchRaw;
+      focusBoardUtils.writeFocusBoardState({ bus, from: 'ch_web_api', state: nextBoard,
+        skipSnapshot: hasContentChange });
+      if (hasContentChange) {
+        recordFocusEditSnapshot({
+          bus, botId, turnSessionId: current.turnSessionId, activeCards: nextActive,
+          title: matchedCard.title, isNoteEdit, at: now,
+        });
+      }
+      await reply.code(200).send({
+        ok: true, board: nextBoard, snapshots: focusBoardUtils.readFocusTurnSnapshots({ bus,
+          from: 'ch_web_api', botId }),
+      });
+      return true;
+    }
+
+    const subtaskId = recordUtils.readStringField({ record: body, keys: ['subtaskId', 'subtask_id'] });
+    if (subtaskId.length === 0) { await httpCore.fail(reply, 400, 'cardId 与 subtaskId 不能为空'); return true; }
+    let changed = false;
+    let editedLabelTitle = '';
+    const patchSubCard = (card: focusBoardUtils.FocusCard) => {
+      if (card.id !== cardId) return card;
+      if (isSubtaskDelete) {
+        const delRes = deleteSubtaskRecursive(card.subtasks, subtaskId);
+        if (!delRes.changed) return card;
+        changed = true;
+        editedLabelTitle = delRes.removedTitle || card.title;
+        return { ...card, updatedAt: now, subtasks: delRes.list };
+      }
+      const res = updateSubtaskRecursive(card.subtasks, subtaskId, patchRaw);
+      if (!res.changed) return card;
+      changed = true;
+      editedLabelTitle = res.updatedTitle || card.title;
+      return { ...card, updatedAt: now, subtasks: res.list };
+    };
+    const nextActive = current.activeCards.map(patchSubCard);
+    const nextHidden = current.hiddenCards.map(patchSubCard);
+    if (!changed) {
+      await reply.code(200).send({
+        ok: true, board: current, snapshots: focusBoardUtils.readFocusTurnSnapshots({ bus, from: 'ch_web_api', botId }),
+      });
+      return true;
+    }
+    const nextBoard = { ...current, activeCards: nextActive, hiddenCards: nextHidden, updatedAt: now };
+    const isNoteEdit = !isSubtaskDelete
+      && (action === 'update_subtask_note' || 'userNote' in patchRaw || 'user_note' in patchRaw);
+    focusBoardUtils.writeFocusBoardState({ bus, from: 'ch_web_api', state: nextBoard, skipSnapshot: true });
+    recordFocusEditSnapshot({
+      bus, botId, turnSessionId: current.turnSessionId, activeCards: nextActive,
+      title: editedLabelTitle, isNoteEdit, at: now,
+    });
+    await reply.code(200).send({
+      ok: true, board: nextBoard, snapshots: focusBoardUtils.readFocusTurnSnapshots({ bus, from: 'ch_web_api', botId }),
+    });
+    return true;
+  };
+
+  auth.post('/api/focus', async (req, reply) => {
+    const body = await httpCore.requireJsonBody(req, reply);
+    if (!body) return;
+    const targetBotId = recordUtils.readStringField({
+      record: body, keys: ['channelId', 'channel_id', 'botId', 'bot_id'],
+    }) || 'assistant';
+    const action = (recordUtils.readStringField({ record: body, keys: ['action'] }) || 'add_card').toLowerCase();
+    if (await handleFocusContentUpdate(targetBotId, action, body, reply)) return;
+    if (action === 'set') {
+      if (!Array.isArray(body.cards)) { await httpCore.fail(reply, 400, '参数 cards 必须为数组'); return; }
+      const nextCards = body.cards
+        .map((item) => focusBoardUtils.normalizeSingleFocusCard(item, 'user'))
+        .filter((item) => item !== undefined);
+      const board = focusBoardUtils.applyNextTurnFocus({ bus, from: 'ch_web_api', botId: targetBotId, nextCards });
+      await reply.code(200).send({ ok: true, channelId: targetBotId, board });
+      return;
+    }
+    if (action !== 'add_card' && action !== 'add') {
+      await httpCore.fail(reply, 400, `不支持的聚焦画布创建操作：${action}`);
+      return;
+    }
+    let rawCard: unknown = body.card;
+    if (!recordUtils.isPlainObject(rawCard) && Array.isArray(body.cards)) rawCard = body.cards[0];
+    if (!recordUtils.isPlainObject(rawCard) && typeof body.title === 'string') rawCard = body;
+    const parsedCard = focusBoardUtils.normalizeSingleFocusCard(rawCard, 'user');
+    if (parsedCard === undefined) { await httpCore.fail(reply, 400, '请提供有效的聚焦卡对象（至少包含 title）'); return; }
+    const current = focusBoardUtils.readFocusBoardState({ bus, from: 'ch_web_api', botId: targetBotId });
+    const cardToAdd = focusBoardUtils.preserveFocusCardNotes(parsedCard, [...current.activeCards,
+      ...current.hiddenCards]);
+    const activeBase = current.activeCards.filter((c) => !c.isOverflowBucket && c.id !== cardToAdd.id);
+    const capped = focusBoardUtils.enforceFocusSlotsPreservingTrace([...activeBase, cardToAdd]);
+    const activeIds = new Set(capped.activeCards.map((c) => c.id));
+    const nextBoard = {
+      ...current, activeCards: capped.activeCards,
+      hiddenCards: current.hiddenCards.filter((c) => !activeIds.has(c.id)),
+      overloadWarning: capped.overloadWarning, overloadMessage: capped.overloadMessage, updatedAt: Date.now(),
+    };
+    focusBoardUtils.writeFocusBoardState({ bus, from: 'ch_web_api', state: nextBoard });
+    await reply.code(200).send({ ok: true, channelId: targetBotId, board: nextBoard });
+  });
+
   auth.get('/api/focus/:botId', (req) => {
     const botId = httpCore.readParam(req, 'botId') || 'default';
-    return { ok: true, board: focusBoardUtils.readFocusBoardState({ bus, from: 'ch_web_api', botId }) };
+    return {
+      ok: true,
+      board: focusBoardUtils.readFocusBoardState({ bus, from: 'ch_web_api', botId }),
+      snapshots: focusBoardUtils.readFocusTurnSnapshots({ bus, from: 'ch_web_api', botId }),
+    };
   });
 
   auth.patch('/api/focus/:botId', async (req, reply) => {
@@ -352,8 +750,18 @@ export function registerWorkspaceAndBoardRoutes(deps: {
       const nextCards = body.cards
         .map((item) => focusBoardUtils.normalizeSingleFocusCard(item, 'user'))
         .filter((item) => item !== undefined);
-      const board = focusBoardUtils.applyNextTurnFocus({ bus, from: 'ch_web_api', botId, nextCards });
-      await reply.code(200).send({ ok: true, board });
+      const turnSessionId = recordUtils.readStringField({ record: body, keys: ['turnSessionId', 'turn_session_id'] });
+      const messageId = recordUtils.readStringField({ record: body, keys: ['messageId', 'message_id'] });
+      const turnLabel = recordUtils.readStringField({ record: body, keys: ['turnLabel', 'turn_label'] });
+      const board = focusBoardUtils.applyNextTurnFocus({
+        bus, from: 'ch_web_api', botId, nextCards,
+        ...(turnSessionId.length > 0 ? { turnSessionId } : {}),
+        ...(messageId.length > 0 ? { messageId } : {}),
+        ...(turnLabel.length > 0 ? { turnLabel } : {}),
+      });
+      await reply.code(200).send({
+        ok: true, board, snapshots: focusBoardUtils.readFocusTurnSnapshots({ bus, from: 'ch_web_api', botId }),
+      });
       return;
     }
 
@@ -370,7 +778,8 @@ export function registerWorkspaceAndBoardRoutes(deps: {
         await reply.code(200).send({ ok: true, board: current });
         return;
       }
-      const keepOverload = nextActive.length >= focusBoardUtils.MAX_FOCUS_ACTIVE_CARDS && current.overloadWarning;
+      const focusActiveCount = nextActive.filter((c) => !focusBoardUtils.isTraceFocusCard(c)).length;
+      const keepOverload = focusActiveCount >= focusBoardUtils.MAX_FOCUS_ACTIVE_CARDS && current.overloadWarning;
       await saveAndSend({
         ...current, activeCards: nextActive, hiddenCards: nextHidden,
         overloadWarning: keepOverload, overloadMessage: keepOverload ? current.overloadMessage : '',
@@ -386,7 +795,7 @@ export function registerWorkspaceAndBoardRoutes(deps: {
       }
       if (cardToShow === undefined) { await httpCore.fail(reply, 400, '找不到要加回画布的卡片'); return; }
       const activeBase = current.activeCards.filter((c) => !c.isOverflowBucket && c.id !== cardToShow.id);
-      const capped = focusBoardUtils.enforceMaxFiveFocusCards([...activeBase, cardToShow]);
+      const capped = focusBoardUtils.enforceFocusSlotsPreservingTrace([...activeBase, cardToShow]);
       const activeIds = new Set(capped.activeCards.map((c) => c.id));
       await saveAndSend({
         ...current, activeCards: capped.activeCards,
@@ -404,37 +813,17 @@ export function registerWorkspaceAndBoardRoutes(deps: {
       let changed = false;
       const nextActive = current.activeCards.map((card) => {
         if (card.id !== cardId) return card;
-        return {
-          ...card, updatedAt: Date.now(),
-          subtasks: card.subtasks.map((sub) => {
-            if (sub.id !== subtaskId) return sub;
-            changed = true;
-            return { ...sub, done: !sub.done };
-          }),
-        };
+        const toggled = toggleSubtaskRecursive(card.subtasks, subtaskId);
+        if (!toggled.changed) return card;
+        changed = true;
+        return { ...card, updatedAt: Date.now(), subtasks: toggled.list };
       });
       if (!changed) { await reply.code(200).send({ ok: true, board: current }); return; }
       await saveAndSend({ ...current, activeCards: nextActive, updatedAt: Date.now() });
       return;
     }
 
-    if (action === 'update_card') {
-      if (cardId.length === 0) { await httpCore.fail(reply, 400, 'cardId 不能为空'); return; }
-      const patchRaw = recordUtils.isPlainObject(body.patch) ? body.patch : body;
-      let matched = false;
-      const patchCard = (card: NonNullable<ReturnType<typeof focusBoardUtils.normalizeSingleFocusCard>>) => {
-        if (card.id !== cardId) return card;
-        matched = true;
-        return focusBoardUtils.normalizeSingleFocusCard(
-          { ...card, ...patchRaw, id: card.id, updatedAt: Date.now() }, card.source,
-        ) ?? card;
-      };
-      const nextActive = current.activeCards.map(patchCard);
-      const nextHidden = current.hiddenCards.map(patchCard);
-      if (!matched) { await reply.code(200).send({ ok: true, board: current }); return; }
-      await saveAndSend({ ...current, activeCards: nextActive, hiddenCards: nextHidden, updatedAt: Date.now() });
-      return;
-    }
+    if (await handleFocusContentUpdate(botId, action, body, reply)) return;
 
     await httpCore.fail(reply, 400, `不支持的聚焦画布操作：${action}`);
   });

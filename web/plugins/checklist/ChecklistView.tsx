@@ -6,26 +6,49 @@
  */
 import * as I from '@ant-design/icons';
 import { Alert, App, Button, Drawer, Input, Modal, Spin, Tag } from 'antd';
-import { useEffect, useMemo, useRef, useState, type JSX, type MouseEvent } from 'react';
+import { useEffect, useMemo, useState, type JSX, type MouseEvent } from 'react';
 import { CustomTagCardsBar } from '../../shared/CustomTagCardsBar.tsx';
-import { buildPaneResizerProps, usePaneResize } from '../../shared/PaneResizeHook.ts';
-import { useChecklistStore } from '../../stores/ChecklistStore.ts';
+import {
+  buildPaneResizerProps, DEFAULT_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, useCompactSidebar, usePaneResize,
+} from '../../shared/PaneResizeHook.ts';
+import { useChecklistNavigation, useChecklistStore } from '../../stores/ChecklistStore.ts';
 import type { ChecklistItem, ChecklistStatusFilter } from '../../types/DomainTypes.ts';
 import {
-  DEEP_LINK_EVENT, extractErrorMessage, formatRelativeTimeLabel, normalizeTagList, normalizeTagText,
-  readDeepLinkFromSearch, syncDeepLinkToUrl,
+  extractErrorMessage, formatRelativeTimeLabel, normalizeTagList, normalizeTagText,
 } from '../../utils/CommonUtils.ts';
+import * as focusHelpers from '../bots-chat/FocusStageHelpers.ts';
 import { ChecklistDetailPane } from './ChecklistDetailPane.tsx';
 import {
   buildTagCloudCounts, extractMarkdownPreview, filterChecklistItems, parseQuickCreateInput,
 } from './ChecklistHelpers.ts';
+import { ChecklistQuadrantView } from './ChecklistQuadrantView.tsx';
 import { buildChecklistTreeRows, computeChecklistStatsMap } from './ChecklistTreeHelper.ts';
 
 
 // ======================================= 1. 模块常量与属性契约 =======================================
 
 const CHECKLIST_SIDEBAR_KEY = 'jb:checklist:sidebar-width';
+const CHECKLIST_VIEW_MODE_KEY = 'jb:checklist:view-mode';
+const CHECKLIST_TITLE_MAX_CHARS = 20;
 const MAX_VISUAL_INDENT = 4;
+
+type ChecklistViewMode = 'quadrant' | 'grid' | 'tree';
+
+function readSavedViewMode(): ChecklistViewMode {
+  try {
+    const raw = window.localStorage.getItem(CHECKLIST_VIEW_MODE_KEY);
+    if (raw === 'grid' || raw === 'tree' || raw === 'quadrant') return raw;
+  } catch { /* ignore storage errors */ }
+  return 'quadrant';
+}
+
+function splitGraphemes(text: string): readonly string[] {
+  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+    const seg = new Intl.Segmenter('zh', { granularity: 'grapheme' });
+    return [...seg.segment(text)].map((entry) => entry.segment);
+  }
+  return Array.from(text);
+}
 const STATUS_TITLES: Readonly<Record<ChecklistStatusFilter, string>> = {
   todo: '未完成任务', all: '全部任务', done: '已完成任务',
 };
@@ -137,10 +160,14 @@ function ChecklistCreateModal(props: { readonly open: boolean; readonly onClose:
       <div className="jb-modal-form">
         {f.err.length > 0 && <Alert type="error" showIcon message={f.err} />}
         <div className="jb-modal-field">
-          <label className="jb-modal-label">任务标题（必填）</label>
-          <Input disabled={f.busy} placeholder="简明描述要完成的事项…" value={f.title}
+          <label className="jb-modal-label">任务标题（必填，最多 20 字）</label>
+          <Input disabled={f.busy} maxLength={CHECKLIST_TITLE_MAX_CHARS}
+            showCount={{ formatter: ({ count }) => `${String(count)}/${String(CHECKLIST_TITLE_MAX_CHARS)}` }}
+            placeholder="简明描述要完成的事项…" value={f.title}
             onChange={(ev) => setF((p) => ({ ...p, title: ev.target.value }))}
-            onPressEnter={() => void handleSubmit()} /></div>
+            onPressEnter={(ev) => {
+                if (!ev.nativeEvent.isComposing) void handleSubmit();
+              }} /></div>
         <div className="jb-modal-field">
           <label className="jb-modal-label">标签（可选，空格或逗号分隔，自动去除井号）</label>
           <Input disabled={f.busy} placeholder="例如：架构 前端 待跟进" value={f.tags}
@@ -164,7 +191,23 @@ function ChecklistCreateModal(props: { readonly open: boolean; readonly onClose:
 function ChecklistBoard(): JSX.Element {
   const { message: antdMsg } = App.useApp();
   const s = useChecklistStore();
-  const [viewMode, setViewMode] = useState<'grid' | 'tree'>('grid');
+  const [viewMode, setViewModeState] = useState<ChecklistViewMode>(readSavedViewMode);
+  const setViewMode = (mode: ChecklistViewMode): void => {
+    setViewModeState(mode);
+    try { window.localStorage.setItem(CHECKLIST_VIEW_MODE_KEY, mode); } catch { /* ignore */ }
+  };
+  useEffect(() => {
+    const onUiCmd = (ev: Event): void => {
+      const cmd = (ev as CustomEvent<focusHelpers.UiControlCommandPayload>).detail;
+      const next = cmd?.checklistView;
+      if (next === 'quadrant' || next === 'grid' || next === 'tree') {
+        setViewModeState(next);
+        try { window.localStorage.setItem(CHECKLIST_VIEW_MODE_KEY, next); } catch { /* ignore */ }
+      }
+    };
+    window.addEventListener(focusHelpers.UI_COMMAND_EVENT, onUiCmd);
+    return () => window.removeEventListener(focusHelpers.UI_COMMAND_EVENT, onUiCmd);
+  }, []);
   const [quickInput, setQuickInput] = useState('');
   const [quickCreating, setQuickCreating] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -183,7 +226,9 @@ function ChecklistBoard(): JSX.Element {
     const childrenMap = new Map<string, ChecklistItem[]>();
     for (const it of s.items) {
       if (it.parentId !== null && it.parentId.length > 0) {
-        childrenMap.set(it.parentId, [...(childrenMap.get(it.parentId) ?? []), it]);
+        const children = childrenMap.get(it.parentId) ?? [];
+        children.push(it);
+        childrenMap.set(it.parentId, children);
       }
     }
     return {
@@ -196,7 +241,9 @@ function ChecklistBoard(): JSX.Element {
 
   const flatGrid = s.searchKeyword.trim().length > 0 || s.selectedTags.length > 0 || s.statusFilter === 'done';
   const gridItems = flatGrid ? directMatches : treeRows.filter((r) => r.depth === 0).map((r) => r.item);
-  const visibleCount = viewMode === 'tree' ? treeRows.length : gridItems.length;
+  let visibleCount = gridItems.length;
+  if (viewMode === 'tree') visibleCount = treeRows.length;
+  else if (viewMode === 'quadrant') visibleCount = directMatches.length;
   const parsedQuick = useMemo(() => parseQuickCreateInput({ rawText: quickInput }), [quickInput]);
 
   const handleQuickCreate = async (): Promise<void> => {
@@ -206,7 +253,15 @@ function ChecklistBoard(): JSX.Element {
     if (parsed.title.length === 0) { void antdMsg.warning('请输入任务标题，再通过 #标签 自动归类'); return; }
     setQuickCreating(true);
     try {
-      const created = await s.createItem({ title: parsed.title, tags: parsed.tags, done: false });
+      const graphemes = splitGraphemes(parsed.title);
+      const overflowed = graphemes.length > CHECKLIST_TITLE_MAX_CHARS;
+      let title = parsed.title;
+      if (overflowed) {
+        const sliced = graphemes.slice(0, CHECKLIST_TITLE_MAX_CHARS).join('').trim();
+        title = sliced.length > 0 ? sliced : parsed.title.slice(0, CHECKLIST_TITLE_MAX_CHARS);
+      }
+      const content = overflowed ? parsed.title : undefined;
+      const created = await s.createItem({ title, content, tags: parsed.tags, done: false });
       setQuickInput(''); void antdMsg.success(`已创建任务「${created.title}」`);
     } catch (err: unknown) { void antdMsg.error(extractErrorMessage({ err })); }
     finally { setQuickCreating(false); }
@@ -269,7 +324,7 @@ function ChecklistBoard(): JSX.Element {
 
   return (
     <main className="jb-chat-stage jb-chk-stage" aria-label="工作清单工作台">
-      <div className="jb-chk-board__inner">
+      <div className="jb-chk-board__inner" data-quadrant={viewMode === 'quadrant'}>
         <header className="jb-chk-board__header">
           <div className="jb-context-bar__bot">
             <I.CheckSquareOutlined className="jb-chk-context-bar__icon" />
@@ -285,6 +340,8 @@ function ChecklistBoard(): JSX.Element {
             ))}</div>
           <div className="jb-context-bar__actions">
             <div className="jb-chk-view-switch" role="group" aria-label="切换任务视图模式">
+              <button type="button" className="jb-chk-view-switch__btn" data-active={viewMode === 'quadrant'}
+                onClick={() => setViewMode('quadrant')}><I.BorderOuterOutlined /><span>四象限</span></button>
               <button type="button" className="jb-chk-view-switch__btn" data-active={viewMode === 'grid'}
                 onClick={() => setViewMode('grid')}><I.AppstoreOutlined /><span>卡片墙</span></button>
               <button type="button" className="jb-chk-view-switch__btn" data-active={viewMode === 'tree'}
@@ -304,15 +361,16 @@ function ChecklistBoard(): JSX.Element {
             <Input value={quickInput} disabled={quickCreating} aria-label="单行快速创建任务"
               prefix={<I.PlusOutlined className="jb-chk-quickbar__plus" />}
               placeholder="快速创建任务，输入 #标签 自动归类（例如：完善文档 #架构 #核心），回车提交…"
-              onChange={(ev) => setQuickInput(ev.target.value)} onPressEnter={() => void handleQuickCreate()} />
+              onChange={(ev) => setQuickInput(ev.target.value)} onPressEnter={(ev) => {
+                if (!ev.nativeEvent.isComposing) void handleQuickCreate();
+              }} />
             <Button type="primary" loading={quickCreating} disabled={quickInput.trim().length === 0}
               onClick={() => void handleQuickCreate()}>快建</Button></div>
-          {parsedQuick.tags.length > 0 && (
-            <div className="jb-chk-quickbar__preview">
+          <div className="jb-chk-quickbar__preview" data-empty={parsedQuick.tags.length === 0}>
               <span className="jb-chk-quickbar__preview-label">将自动附加标签：</span>
               {parsedQuick.tags.map((t) => (
                 <span key={t} className="jb-chk-card-tag jb-chk-card-tag--preview">#{t}</span>
-              ))}</div>)}</section>
+              ))}</div></section>
 
         {s.errorMessage.length > 0 && (
           <div className="jb-chk-error-wrap">
@@ -335,6 +393,15 @@ function ChecklistBoard(): JSX.Element {
             <div className="jb-chk-empty-state__desc">
               可以放宽关键词、调整标签组合条件，或切换到「全部任务」查看已完成事项。</div>
             <Button size="small" icon={<I.ClearOutlined />} onClick={s.clearAllFilters}>清空筛选</Button></div>)}
+
+        {viewMode === 'quadrant' && directMatches.length > 0 && (
+          <ChecklistQuadrantView
+            items={directMatches}
+            togglingId={togglingId}
+            selectedItemId={s.selectedItemId}
+            onToggleDone={handleToggleDone}
+          />
+        )}
 
         {viewMode === 'grid' && gridItems.length > 0 && (
           <div className="jb-chk-grid" role="list" aria-label="任务卡片墙">
@@ -413,36 +480,14 @@ function ChecklistBoard(): JSX.Element {
 
 /** 渲染工作清单原生三栏可拖宽工作台视图。挂载方：web/App.tsx。 */
 export function ChecklistView(props: ChecklistViewProps): JSX.Element {
+  const compact = useCompactSidebar();
   const resize = usePaneResize({
-    storageKey: CHECKLIST_SIDEBAR_KEY, defaultWidth: 256, minWidth: 180, getMaxWidth: () => 380, edge: 'right',
+    storageKey: CHECKLIST_SIDEBAR_KEY, defaultWidth: DEFAULT_SIDEBAR_WIDTH,
+    minWidth: MIN_SIDEBAR_WIDTH, getMaxWidth: () => MAX_SIDEBAR_WIDTH, edge: 'right',
   });
-  const { items, selectedItemId, selectItem, closeDetail, loadItems } = useChecklistStore();
-  const prevSyncedIdRef = useRef(selectedItemId);
-
+  const { items, selectedItemId, loadItems } = useChecklistStore();
+  useChecklistNavigation();
   useEffect(() => { void loadItems({ silent: useChecklistStore.getState().lastLoadedAt > 0 }); }, [loadItems]);
-  useEffect(() => {
-    const applyLink = (): void => {
-      const link = readDeepLinkFromSearch();
-      if (link.nav !== undefined && link.nav !== 'checklist') return;
-      if (link.item !== undefined && link.item.length > 0) { selectItem({ itemId: link.item }); return; }
-      if (link.nav === 'checklist' && link.item === undefined) closeDetail();
-    };
-    applyLink();
-    window.addEventListener(DEEP_LINK_EVENT, applyLink); window.addEventListener('popstate', applyLink);
-    return () => {
-      window.removeEventListener(DEEP_LINK_EVENT, applyLink); window.removeEventListener('popstate', applyLink);
-    };
-  }, [selectItem, closeDetail]);
-
-  useEffect(() => {
-    const prevId = prevSyncedIdRef.current;
-    prevSyncedIdRef.current = selectedItemId;
-    if (prevId === selectedItemId && selectedItemId.length === 0) {
-      const pending = readDeepLinkFromSearch();
-      if (pending.item !== undefined && pending.item.length > 0) return;
-    }
-    syncDeepLinkToUrl({ nav: 'checklist', item: selectedItemId });
-  }, [selectedItemId]);
 
   const selectedItem = useMemo(() => items.find((it) => it.id === selectedItemId), [items, selectedItemId]);
   let sidebarClass = 'jb-sidebar jb-chk-sidebar';
@@ -450,14 +495,14 @@ export function ChecklistView(props: ChecklistViewProps): JSX.Element {
 
   return (
     <div className="jb-workspace jb-chk-workspace">
-      <aside className={sidebarClass} style={{ width: resize.width, flexBasis: resize.width }}
+      {!compact && <aside className={sidebarClass} style={{ width: resize.width, flexBasis: resize.width }}
         aria-label="工作清单筛选侧边栏">
         <ChecklistSidebar />
-        <div {...buildPaneResizerProps(resize, 'right', '拖动调整工作清单筛选栏宽度（双击恢复默认）')} /></aside>
-      <Drawer title="工作清单筛选" placement="left" size={280} open={props.mobileSidebarOpen}
+        <div {...buildPaneResizerProps(resize, 'right', '拖动调整工作清单筛选栏宽度（双击恢复默认）')} /></aside>}
+      {compact && <Drawer title="工作清单筛选" placement="left" size={280} open={props.mobileSidebarOpen}
         onClose={props.onCloseMobileSidebar}
         styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', height: '100%' } }}>
-        <ChecklistSidebar onAfterSelectFilter={props.onCloseMobileSidebar} /></Drawer>
+        <ChecklistSidebar onAfterSelectFilter={props.onCloseMobileSidebar} /></Drawer>}
       {selectedItem === undefined && <ChecklistBoard />}
       {selectedItem !== undefined && <ChecklistDetailPane key={selectedItem.id} item={selectedItem} />}</div>
   );

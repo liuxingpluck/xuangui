@@ -12,16 +12,20 @@ import * as reactMarkdown from 'react-markdown';
 import type { Components as MarkdownComponents } from 'react-markdown';
 import * as remarkGfm from 'remark-gfm';
 import * as apiClient from '../core/ApiClient.ts';
+import * as feedback from './CopyFeedback.ts';
 import * as commonUtils from '../utils/CommonUtils.ts';
 import * as attachmentLightbox from './AttachmentLightbox.tsx';
 import * as chatCanvasCard from './ChatCanvasCard.tsx';
 import * as canvasParser from './ChatCanvasParser.ts';
+import * as chatChoiceCard from './ChatChoiceCard.tsx';
 import * as inAppModal from './InAppContentModal.tsx';
+import * as localFsPreview from './LocalFsPreviewModal.tsx';
 
 
 // ======================================= 正则常量、文件类型图标映射与纯文本提取工具 =======================================
 
 const CODE_LANG_CLASS_RE = /\blanguage-([a-zA-Z0-9_-]+)/u;
+const CHOICE_CODE_LANGUAGES: ReadonlySet<string> = new Set(['options', 'choices']);
 const ATTACHMENT_SIZE_SUFFIX_RE = /^(.*)\s+\((\d+(?:\.\d+)?\s*(?:B|KB|MB|GB))\)$/iu;
 const ARTIFACT_SID_PREFIX_RE = /^(\d{20})_/u;
 
@@ -74,7 +78,7 @@ function extractNodeText(node: react.ReactNode): string {
   return '';
 }
 
-function detectCanvasCodeBlock(children: react.ReactNode): {
+function detectFencedCodeBlock(children: react.ReactNode): {
   readonly lang: string; readonly rawCode: string;
 } | undefined {
   const candidates = Array.isArray(children) ? (children as readonly react.ReactNode[]) : [children];
@@ -82,7 +86,7 @@ function detectCanvasCodeBlock(children: react.ReactNode): {
     if (!react.isValidElement<{ readonly className?: unknown; readonly children?: react.ReactNode }>(child)) continue;
     if (typeof child.props.className !== 'string') continue;
     const lang = CODE_LANG_CLASS_RE.exec(child.props.className)?.[1];
-    if (lang === undefined || !canvasParser.isChatCanvasLanguage({ lang })) continue;
+    if (lang === undefined) continue;
     return { lang, rawCode: extractNodeText(child.props.children).replace(/\n$/u, '') };
   }
   return undefined;
@@ -98,21 +102,14 @@ function deriveArtifactSessionId(propSessionId: string | undefined, href: string
 // ======================================= 代码块复制容器、缩略图预览与自定义 Markdown 组件映射 =======================================
 
 function CodeBlockPre(props: { readonly children?: react.ReactNode }): react.JSX.Element {
-  const { message: antdMsg } = antd.App.useApp();
-  const [copied, setCopied] = react.useState(false);
-
-  const handleCopy = async (): Promise<void> => {
-    const ok = await commonUtils.copyTextSafe({ text: extractNodeText(props.children).replace(/\n$/u, '') });
-    if (!ok) return;
-    setCopied(true); void antdMsg.success('代码已复制到剪贴板');
-    window.setTimeout(() => setCopied(false), 1500);
-  };
+  const text = extractNodeText(props.children).replace(/\n$/u, '');
+  const { copied, copy } = feedback.useCopyFeedback(text);
 
   return (
     <div className="jb-pre-wrap" onClick={(ev) => ev.stopPropagation()}>
       <antd.Button size="small" type="text" className="jb-pre-copy" aria-label="复制代码块"
         icon={copied ? <antdIcons.CheckOutlined /> : <antdIcons.CopyOutlined />}
-        onClick={(ev) => { ev.stopPropagation(); void handleCopy(); }} />
+        onClick={(ev) => { ev.stopPropagation(); void copy({ text, success: '代码已复制到剪贴板' }); }} />
       <pre>{props.children}</pre></div>
   );
 }
@@ -145,8 +142,14 @@ function MarkdownImagePreview(props: {
   return (
     <span role="button" tabIndex={0} className="jb-md-img-wrap" title="点击放大查看高清大图"
       aria-label={`放大查看图片：${props.altText}`}
-      onClick={(ev) => { ev.preventDefault(); ev.stopPropagation(); triggerOpen(); }}
+      onClick={(ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.currentTarget.focus({ preventScroll: true });
+        triggerOpen();
+      }}
       onKeyDown={(ev) => {
+        if (ev.nativeEvent.isComposing || ev.target !== ev.currentTarget) return;
         if (ev.key !== 'Enter' && ev.key !== ' ') return;
         ev.preventDefault(); ev.stopPropagation(); triggerOpen();
       }}>
@@ -172,6 +175,15 @@ function buildMarkdownComponents(
             inAppModal.useInAppModalStore.getState().openArtifact({
               sessionId: deriveArtifactSessionId(sessionId, hrefText), file: hrefText, title: linkTitle,
             });
+          }}>{anchorProps.children}</a>
+        );
+      }
+      if (/^file:\/\//iu.test(hrefText)) {
+        const decodedPath = localFsPreview.decodeFileHrefToPath(hrefText);
+        return (
+          <a href={hrefText} title={`预览本地路径：${decodedPath}`} onClick={(ev) => {
+            ev.preventDefault(); ev.stopPropagation();
+            localFsPreview.useLocalFsPreviewStore.getState().openPath({ path: decodedPath, label: linkTitle });
           }}>{anchorProps.children}</a>
         );
       }
@@ -207,9 +219,14 @@ function buildMarkdownComponents(
     },
     table: (tableProps) => <div className="jb-table-wrap"><table>{tableProps.children}</table></div>,
     pre: (preProps) => {
-      const canvasBlock = detectCanvasCodeBlock(preProps.children);
-      if (canvasBlock !== undefined) {
-        return <chatCanvasCard.ChatCanvasCard rawCode={canvasBlock.rawCode} lang={canvasBlock.lang} />;
+      const fenced = detectFencedCodeBlock(preProps.children);
+      if (fenced !== undefined) {
+        if (CHOICE_CODE_LANGUAGES.has(fenced.lang.trim().toLowerCase())) {
+          return <chatChoiceCard.ChatChoiceCard rawCode={fenced.rawCode} sessionId={sessionId} />;
+        }
+        if (canvasParser.isChatCanvasLanguage({ lang: fenced.lang })) {
+          return <chatCanvasCard.ChatCanvasCard rawCode={fenced.rawCode} lang={fenced.lang} />;
+        }
       }
       return <CodeBlockPre>{preProps.children}</CodeBlockPre>;
     },
@@ -236,6 +253,13 @@ function normalizeWebMarkdown(raw: string): string {
   }).join('');
 }
 
+/** 放行常规安全协议与 `file://` 本地文件/目录链接（拦截 `javascript:` 等危险协议）。 */
+function allowSafeAndFileUrlTransform(rawUrl: string): string {
+  const clean = rawUrl.trim();
+  if (/^file:\/\//iu.test(clean)) return clean;
+  return reactMarkdown.defaultUrlTransform(rawUrl);
+}
+
 /** 渲染支持 GFM、交互式画布、代码复制、缩略图灯箱与下载附件卡片的通用 Markdown 正文块。 */
 export function MarkdownBody(props: MarkdownBodyProps): react.JSX.Element {
   const [lightboxTarget, setLightboxTarget] = react.useState<attachmentLightbox.LightboxImageTarget>();
@@ -246,7 +270,8 @@ export function MarkdownBody(props: MarkdownBodyProps): react.JSX.Element {
 
   return (
     <div className="jb-markdown">
-      <reactMarkdown.default remarkPlugins={[remarkGfm.default]} components={components}>
+      <reactMarkdown.default remarkPlugins={[remarkGfm.default]} urlTransform={allowSafeAndFileUrlTransform}
+        components={components}>
         {normalizedText}</reactMarkdown.default>
       <attachmentLightbox.AttachmentLightbox target={lightboxTarget}
         onClose={() => setLightboxTarget(undefined)} /></div>

@@ -311,7 +311,9 @@ export function RichTextToolbar(props: {
             content={(
               <div className="jb-rt-link-pop">
                 <antd.Input size="small" value={linkUrlDraft} placeholder="https://..."
-                  onChange={(ev) => setLinkUrlDraft(ev.target.value)} onPressEnter={handleApplyLink} />
+                  onChange={(ev) => setLinkUrlDraft(ev.target.value)} onPressEnter={(ev) => {
+                    if (!ev.nativeEvent.isComposing) handleApplyLink();
+                  }} />
                 <div className="jb-rt-link-pop__actions">
                   {state.link && <antd.Button size="small" danger
                     onClick={() => { execCmd((c) => c.unsetLink()); setLinkOpen(false); }}>移除</antd.Button>}

@@ -80,8 +80,10 @@ function validateManifest(manifest: ModuleManifest, errors: string[]): void {
   ok(manifest.summary.trim().length > 0, `插件 ${manifest.name} 缺少 summary`);
   ok(manifest.emits.length + manifest.listens.length + manifest.exports.length > 0,
     `插件 ${manifest.name} 的 emits / listens / exports 不能全为空`);
-  for (const e of manifest.emits) ok(VALID_DISPATCH_MODES.has(e.mode), `插件 ${manifest.name} 事件 ${e.event} 的 mode 非法：${String(e.mode)}`);
-  for (const x of manifest.exports) ok(VALID_EXPORT_KINDS.has(x.kind), `插件 ${manifest.name} 导出 ${x.name} 的 kind 非法：${String(x.kind)}`);
+  for (const e of manifest.emits) ok(VALID_DISPATCH_MODES.has(e.mode),
+    `插件 ${manifest.name} 事件 ${e.event} 的 mode 非法：${String(e.mode)}`);
+  for (const x of manifest.exports) ok(VALID_EXPORT_KINDS.has(x.kind),
+    `插件 ${manifest.name} 导出 ${x.name} 的 kind 非法：${String(x.kind)}`);
 }
 
 /** 扫描单个文件中的总线调用（bus.Emit / bus.CallFn / bus.ReadVal）并与 manifest 清单及命名规范静态对账。 */
@@ -121,7 +123,8 @@ function runStaticScans(
   fileEmits: ReadonlyMap<string, ReadonlySet<string>>, errors: string[],
 ): void {
   const forbiddenWord = new RegExp(`\\b${'mo'}${'ck'}\\b`, 'iu');
-  const bareServiceRe = new RegExp(`\\bctx\\.(${checkSuiteRegistry.BARE_SERVICE_NAMES.join('|')})\\.([\\p{L}\\p{N}_$]+)`, 'gu');
+  const bareServiceRe = new RegExp(`\\bctx\\.(${checkSuiteRegistry.BARE_SERVICE_NAMES.join(
+    '|')})\\.([\\p{L}\\p{N}_$]+)`, 'gu');
   const bareEventRe = /\bctx\.(emit|serial|bail|parallel|on|once)\s*\(/gu;
   const entryRe = /plugin:\s*['"](?:sessions['"],\s*fn:\s*['"]create|bots['"],\s*fn:\s*['"]receiveMessage)['"]/u;
   const runRe = /\b(?:session|target|mem|memSession|activeSessionRef)\s*\.\s*(?:run|appendMessage)\s*\(/u;
@@ -147,8 +150,10 @@ function runStaticScans(
     }
     cleanText.split(/\r?\n/u).forEach((lineText, idx) => {
       const ln = String(idx + 1);
-      for (const m of lineText.matchAll(bareServiceRe)) errors.push(`[硬门禁违例] ${relPath}:${ln} 禁止裸访问 ctx.${m[1] ?? ''}.${m[2] ?? ''}，必须走 bus`);
-      for (const m of lineText.matchAll(bareEventRe)) errors.push(`[硬门禁违例] ${relPath}:${ln} 禁止裸调用 ctx.${m[1] ?? ''}，必须走 bus`);
+      for (const m of lineText.matchAll(bareServiceRe)) errors.push(`[硬门禁违例] ${relPath}:${ln} 禁止裸访问 ctx.${m[1] ??
+        ''}.${m[2] ?? ''}，必须走 bus`);
+      for (const m of lineText.matchAll(bareEventRe)) errors.push(`[硬门禁违例] ${relPath}:${ln} 禁止裸调用 ctx.${m[1] ??
+        ''}，必须走 bus`);
     });
     scanBusUsages(relPath, cleanText, serviceExports, fileEmits, errors);
   }
@@ -175,25 +180,33 @@ async function checkBusFirstAndLogFile(errors: string[]): Promise<void> {
     const probeCtx = new cordis.Context();
     const capturedLogs: string[] = [];
     const probeBus = new busService.Bus({
-      ctx: probeCtx, trace: new tracing.Tracer({ logDir: tempLogDir, consoleLog: false, onLog: (line) => capturedLogs.push(line) }),
+      ctx: probeCtx, trace: new tracing.Tracer({ logDir: tempLogDir, consoleLog: false,
+        onLog: (line) => capturedLogs.push(line) }),
     });
     try {
-      await probeBus.Mount({ plugin: resourcesPlugin.Resources, config: { dir: tempLogDir, configYaml: '', bus: probeBus }, manifest: resourcesPlugin.Resources.manifest, reason: '自检挂载临时 Resources' });
-      await probeBus.Mount({ plugin: toolsPlugin.Tools, config: { bus: probeBus }, manifest: toolsPlugin.Tools.manifest, reason: '自检挂载临时 Tools' });
-      await probeBus.Mount({ plugin: sessionsPlugin.Sessions, config: { bus: probeBus }, manifest: sessionsPlugin.Sessions.manifest, reason: '自检挂载临时 Sessions' });
+      await probeBus.Mount({ plugin: resourcesPlugin.Resources, config: { dir: tempLogDir,
+        configYaml: '', bus: probeBus }, manifest: resourcesPlugin.Resources.manifest, reason: '自检挂载临时 Resources' });
+      await probeBus.Mount({ plugin: toolsPlugin.Tools, config: { bus: probeBus },
+        manifest: toolsPlugin.Tools.manifest, reason: '自检挂载临时 Tools' });
+      await probeBus.Mount({ plugin: sessionsPlugin.Sessions, config: { bus: probeBus },
+        manifest: sessionsPlugin.Sessions.manifest, reason: '自检挂载临时 Sessions' });
 
       let secondCalls = 0;
-      probeBus.On({ module: 'probe-a', event: 'session/call-model', handlerName: 'firstReply', reason: '首响应返回 true 并立即收口', handler: () => true });
-      probeBus.On({ module: 'probe-b', event: 'session/call-model', handlerName: 'shouldSkip', reason: '验证 first 短路后绝不被触发', handler: () => { secondCalls += 1; return true; } });
+      probeBus.On({ module: 'probe-a', event: 'session/call-model', handlerName: 'firstReply',
+        reason: '首响应返回 true 并立即收口', handler: () => true });
+      probeBus.On({ module: 'probe-b', event: 'session/call-model', handlerName: 'shouldSkip',
+        reason: '验证 first 短路后绝不被触发', handler: () => { secondCalls += 1; return true; } });
 
-      const handled = await probeBus.Emit({ from: 'sessions', event: 'session/call-model', mode: 'first', payload: {} as never, reason: '自检测试 first 短路与竖线日志输出' });
+      const handled = await probeBus.Emit({ from: 'sessions', event: 'session/call-model',
+        mode: 'first', payload: {} as never, reason: '自检测试 first 短路与竖线日志输出' });
       ok(handled && secondCalls === 0, `[first 语义失效] handled=${String(handled)} secondCalls=${String(secondCalls)}`);
       const hasEmit = capturedLogs.some((l) => l.includes('[EMIT]') && l.includes('自检测试 first 短路'));
       const hasHandle = capturedLogs.some((l) => l.includes('│   └─ [HANDLE]') && l.includes('probe-a:0') &&
         l.includes('probe-a.firstReply') && l.includes('首响应返回 true 并立即收口') && l.includes('| 响应=session/call-model'));
       ok(hasEmit && hasHandle, '[竖线日志缺失] bus.emit + bus.on 未输出完整 [EMIT] 或缩进 [HANDLE] 日志');
       const exists = fs.existsSync(probeBus.trace.logFilePath);
-      ok(/jimu-\d{8}\.log$/u.test(probeBus.trace.logFilePath) && exists, `[日志落盘失败] 未按天生成日志文件：${probeBus.trace.logFilePath}`);
+      ok(/jimu-\d{8}\.log$/u.test(probeBus.trace.logFilePath) &&
+        exists, `[日志落盘失败] 未按天生成日志文件：${probeBus.trace.logFilePath}`);
       if (exists) {
         const disk = fs.readFileSync(probeBus.trace.logFilePath, 'utf8');
         ok(disk.includes('[EMIT]') && disk.includes('[HANDLE]'), '[落盘内容缺失] 按天日志文件未写入 [EMIT] / [HANDLE] 记录');
@@ -223,11 +236,14 @@ async function checkRuntimeContracts(errors: string[]): Promise<void> {
     ok(/^\d{20}$/u.test(sess.row.id), `[ID 规范违例] 默认会话 ID 必须为 20 位数字，实际：${sess.row.id}`);
 
     assertThrowsExpected('bus.callFn 调用未导出私有方法', '拒绝访问未导出成员', () =>
-      app.bus.CallFn({ from: 'check', plugin: 'sessions', fn: '清理多余空闲会话' as never, args: [] as never, reason: '边界负测：调用私有方法应被拒绝' }), errors);
+      app.bus.CallFn({ from: 'check', plugin: 'sessions', fn: '清理多余空闲会话' as never,
+        args: [] as never, reason: '边界负测：调用私有方法应被拒绝' }), errors);
     assertThrowsExpected('bus.readVal 读取未导出私有属性', '拒绝访问未导出成员', () =>
-      app.bus.ReadVal({ from: 'check', plugin: 'sessions', key: 'sessionRecords' as never, reason: '边界负测：读取私有状态应被拒绝' }), errors);
+      app.bus.ReadVal({ from: 'check', plugin: 'sessions', key: 'sessionRecords' as never,
+        reason: '边界负测：读取私有状态应被拒绝' }), errors);
     assertThrowsExpected('bus.emit 发出未声明事件', '拒绝发出未声明事件', () =>
-      app.bus.Emit({ from: 'tools', event: 'app/ready' as never, mode: 'emit', payload: { argv: [] } as never, reason: '边界负测：发出未声明事件应被拒绝' }), errors);
+      app.bus.Emit({ from: 'tools', event: 'app/ready' as never, mode: 'emit',
+        payload: { argv: [] } as never, reason: '边界负测：发出未声明事件应被拒绝' }), errors);
   });
 
   await checkBusFirstAndLogFile(errors);
@@ -235,12 +251,15 @@ async function checkRuntimeContracts(errors: string[]): Promise<void> {
 
   const history: SessionMessage[] = [
     { role: 'user', text: '查一下状态', timestamp: 1 },
-    { role: 'assistant', text: '', toolCalls: [{ id: 'tc_1', name: 'ping', arguments: { host: 'local' } }], timestamp: 2 },
+    { role: 'assistant', text: '', toolCalls: [{ id: 'tc_1', name: 'ping',
+      arguments: { host: 'local' } }], timestamp: 2 },
     { role: 'toolResult', text: 'ok', toolCallId: 'tc_1', timestamp: 3 },
   ];
   const assistantMsg = modelRunnerPlugin.buildOpenAiMessages({ systemPrompts: [], messages: history })[1];
-  ok(assistantMsg?.role === 'assistant' && assistantMsg.tool_calls !== undefined, '[tool_calls 修复失效] buildOpenAiMessages 未保留 assistant.tool_calls');
-  ok(assistantMsg?.tool_calls?.[0]?.function.name === 'ping', '[tool_calls 修复失效] buildOpenAiMessages 首条 tool_call 函数名不匹配');
+  ok(assistantMsg?.role === 'assistant' && assistantMsg.tool_calls !== undefined,
+    '[tool_calls 修复失效] buildOpenAiMessages 未保留 assistant.tool_calls');
+  ok(assistantMsg?.tool_calls?.[0]?.function.name === 'ping',
+    '[tool_calls 修复失效] buildOpenAiMessages 首条 tool_call 函数名不匹配');
 }
 
 /** 串联执行全部静态与运行时校验并输出清晰摘要（供 CLI 入口与外部测试调用）。 */

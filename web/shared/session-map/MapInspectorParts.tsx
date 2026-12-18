@@ -70,9 +70,14 @@ export function SessionMetaHeader(props: SessionMetaHeaderProps): react.JSX.Elem
   const [editingTitle, setEditingTitle] = react.useState(false);
   const [titleDraft, setTitleDraft] = react.useState('');
   const [savingTitle, setSavingTitle] = react.useState(false);
-  const renameLockRef = react.useRef(false);
+  const renameLockRef = react.useRef<symbol | undefined>(undefined);
 
-  react.useEffect(() => { setEditingTitle(false); setTitleDraft(''); renameLockRef.current = false; }, [node.id]);
+  react.useLayoutEffect(() => {
+    setEditingTitle(false);
+    setSavingTitle(false);
+    setTitleDraft('');
+    return () => { renameLockRef.current = undefined; };
+  }, [node.id]);
 
   let shownTitle = props.sessionTitle?.trim() ?? '';
   if (!shownTitle && typeof node.title === 'string') shownTitle = node.title.trim();
@@ -87,10 +92,17 @@ export function SessionMetaHeader(props: SessionMetaHeaderProps): react.JSX.Elem
     if (!props.onRenameTitle || renameLockRef.current || !editingTitle) return;
     const cleanNext = titleDraft.trim();
     if (!cleanNext || cleanNext === shownTitle) { setEditingTitle(false); return; }
-    renameLockRef.current = true;
+    const request = Symbol(node.id);
+    renameLockRef.current = request;
     setSavingTitle(true);
     try { await props.onRenameTitle({ sessionId: node.id, nextTitle: cleanNext }); }
-    finally { renameLockRef.current = false; setSavingTitle(false); setEditingTitle(false); }
+    finally {
+      if (renameLockRef.current === request) {
+        renameLockRef.current = undefined;
+        setSavingTitle(false);
+        setEditingTitle(false);
+      }
+    }
   };
 
   const statusMeta = INSPECTOR_STATUS_MAP[props.effectiveState] ?? INSPECTOR_STATUS_MAP.idle;
@@ -138,8 +150,9 @@ export function SessionMetaHeader(props: SessionMetaHeaderProps): react.JSX.Elem
             <div className="jb-smap-inspector__session-left">
               <antd.Input size="small" autoFocus className="jb-smap-inspector__title-input" value={titleDraft}
                 disabled={savingTitle} maxLength={120} placeholder="输入会话简短标题…"
-                onChange={(ev) => setTitleDraft(ev.target.value)} onPressEnter={() => void handleCommitTitle()}
-                onKeyDown={(ev) => { if (ev.key === 'Escape') setEditingTitle(false); }}
+                onChange={(ev) => setTitleDraft(ev.target.value)}
+                onPressEnter={(ev) => { if (!ev.nativeEvent.isComposing) void handleCommitTitle(); }}
+                onKeyDown={(ev) => { if (!ev.nativeEvent.isComposing && ev.key === 'Escape') setEditingTitle(false); }}
                 onBlur={() => void handleCommitTitle()} />
             </div>
           )}

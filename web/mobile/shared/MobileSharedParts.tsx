@@ -8,15 +8,17 @@
 import * as I from '@ant-design/icons';
 import { App as AntdApp, Button, Drawer, Input, Modal, Select, Spin } from 'antd';
 import {
-  useCallback, useEffect, useRef, useState,
+  useCallback, useEffect, useLayoutEffect, useRef, useState,
   type ChangeEvent, type ClipboardEvent, type JSX, type MouseEvent, type ReactNode,
 } from 'react';
 import { resolveAttachmentHref, uploadAttachmentFile } from '../../core/ApiClient.ts';
 import { AttachmentLightbox } from '../../shared/AttachmentLightbox.tsx';
+import { extractDataTransferFiles } from '../../shared/ClipboardFiles.ts';
+import { useScopedDraft } from '../../shared/ComposerDraft.ts';
 import { RichTextEditor } from '../../shared/RichTextEditor.tsx';
 import { useWorkspaceStore } from '../../stores/WorkspaceStore.ts';
 import { extractErrorMessage, formatFileSize } from '../../utils/CommonUtils.ts';
-import { extractClipboardFiles, onEv, onStr, runWithToast, type PendingComposerAttachment } from './MobileHelpers.ts';
+import { onEv, onStr, runWithToast, type PendingComposerAttachment } from './MobileHelpers.ts';
 
 export {
   composeMessageWithAttachments, copyWithToast, getAvatarChar, jumpToWorkspaceSessionTrace, onEv, onStr, runWithToast,
@@ -60,19 +62,26 @@ export interface UseComposerAttachmentsResult {
   readonly handlePaste: (ev: ClipboardEvent) => void;
   /** 从待发附件条中移除指定 ID 的附件 */
   readonly removeAttachment: (id: string) => void;
-  /** 发送完成后一键清空全部待发附件 */
+  /** 发送完成时仅移除本次提交的附件 */
   readonly clearAttachments: () => void;
 }
 
 /** 仅在页面可见时触发定时静默轮询（供健康探活、工作区树刷新与实时轨迹追帧共用）。 */
-export function useVisiblePoll(enabled: boolean, intervalMs: number, tick: () => void): void {
+export function useVisiblePoll(enabled: boolean, intervalMs: number, tick: () => void | Promise<void>): void {
   const ref = useRef(tick); ref.current = tick;
   useEffect(() => {
     if (!enabled) return undefined;
-    const id = window.setInterval(() => {
-      if (typeof document === 'undefined' || !document.hidden) ref.current();
-    }, intervalMs);
-    return () => window.clearInterval(id);
+    let stopped = false;
+    let id: number;
+    const poll = async (): Promise<void> => {
+      if (!document.hidden) await ref.current();
+      if (!stopped) id = window.setTimeout(() => void poll(), intervalMs);
+    };
+    id = window.setTimeout(() => void poll(), intervalMs);
+    return () => {
+      stopped = true;
+      window.clearTimeout(id);
+    };
   }, [enabled, intervalMs]);
 }
 
@@ -196,20 +205,28 @@ export function MobileRenameSessionModal(p: {
   const { message: antdMsg } = AntdApp.useApp();
   const patchSession = useWorkspaceStore((s) => s.patchSession);
   const [draft, setDraft] = useState(''); const [saving, setSaving] = useState(false);
-  useEffect(() => { if (p.target !== null) setDraft(p.target.title); }, [p.target]);
+  const openTick = useRef(0);
+  useLayoutEffect(() => {
+    openTick.current += 1;
+    setDraft(p.target?.title ?? '');
+    setSaving(false);
+    return () => { openTick.current += 1; };
+  }, [p.target?.id]);
   const handleOk = async (): Promise<void> => {
     const t = p.target; const clean = draft.trim();
-    if (t === null) return;
+    if (t === null || saving) return;
     if (!clean) { void antdMsg.warning('会话标题不能为空'); return; }
+    const tick = openTick.current;
     const ok = await runWithToast(antdMsg, () => patchSession({ sessionId: t.id, title: clean }), {
-      ok: p.okTip ?? '已重命名会话', fallback: '重命名失败', setBusy: setSaving,
+      ok: p.okTip ?? '已重命名会话', fallback: '重命名失败',
+      setBusy: (busy) => { if (tick === openTick.current) setSaving(busy); },
     });
-    if (ok !== undefined) p.onClose();
+    if (ok !== undefined && tick === openTick.current) p.onClose();
   };
   return (
     <MobileFormModal title="重命名会话" open={p.target !== null} loading={saving} okText="保存标题" width="90vw"
       onCancel={p.onClose} onOk={() => void handleOk()}>
-      <Input value={draft} maxLength={80} placeholder="输入简短清晰的会话标题…" onChange={onEv(setDraft)} />
+      <Input value={draft} disabled={saving} maxLength={80} placeholder="输入简短清晰的会话标题…" onChange={onEv(setDraft)} />
     </MobileFormModal>
   );
 }
@@ -218,36 +235,44 @@ export function MobileRenameSessionModal(p: {
 // ======================================= 聊天输入区附件管理 Hook 与纯文本/富文本双态输入组件 =======================================
 
 /** 托管聊天输入区图片/文件上传、粘贴发图、待发列表与富文本模式切换的共享 Hook。 */
-export function useComposerAttachments(disabled?: boolean): UseComposerAttachmentsResult {
+export function useComposerAttachments(
+  disabled: boolean, scope: string, workspaceId?: string,
+): UseComposerAttachmentsResult {
   // 1. 初始化待发送附件列表、并发上传计数、富文本模式开关与禁用引用
   const { message: antdMsg } = AntdApp.useApp();
-  const [pendingAttachments, setPending] = useState<readonly PendingComposerAttachment[]>([]);
-  const [uploadingCount, setUploading] = useState(0); const [richTextMode, setRichTextMode] = useState(false);
-  const disRef = useRef(disabled === true); disRef.current = disabled === true;
+  const [pendingAttachments, setPending] = useScopedDraft<readonly PendingComposerAttachment[]>(scope, []);
+  const [uploadingCount, setUploading] = useScopedDraft(scope, 0);
+  const [richTextMode, setRichTextMode] = useScopedDraft(scope, false);
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
 
   // 2. 串行上传选中/粘贴文件（单文件失败仅提示不阻断其余文件），并提供移除与清空方法
   const uploadFiles = useCallback(async (files: readonly File[]): Promise<void> => {
-    if (files.length === 0 || disRef.current) return;
+    if (files.length === 0 || disabled) return;
+    const owner = workspaceId ? { workspaceId } : { botId: scope };
     setUploading((n) => n + files.length);
     try {
       for (const file of files) {
-        const attachment = await uploadAttachmentFile({ file }).catch((err: unknown) => {
+        if (!mounted.current) return;
+        const attachment = await uploadAttachmentFile({ file, ...owner }).catch((err: unknown) => {
           void antdMsg.error(extractErrorMessage({ err, fallback: '附件上传失败' }));
           return undefined;
         });
-        if (!attachment) continue;
-        const previewUrl = resolveAttachmentHref({ rawUrl: attachment.url });
-        setPending((prev) => [...prev, { attachment, previewUrl }]);
+        if (!mounted.current || !attachment) continue;
+        setPending((prev) => [...prev, { attachment }]);
       }
     } finally { setUploading((n) => Math.max(0, n - files.length)); }
-  }, [antdMsg]);
+  }, [antdMsg, disabled, scope, workspaceId, setPending, setUploading]);
   const handlePaste = useCallback((ev: ClipboardEvent): void => {
-    const files = extractClipboardFiles(ev.clipboardData);
+    const files = extractDataTransferFiles(ev.clipboardData);
     if (files.length > 0) { ev.preventDefault(); void uploadFiles(files); }
   }, [uploadFiles]);
-  const removeAttachment = useCallback((id: string) => setPending((p) => p.filter((x) => x.attachment.id !== id)), []);
-  const clearAttachments = useCallback(() => setPending([]), []);
+  const removeAttachment = (id: string): void => setPending((p) => p.filter((x) => x.attachment.id !== id));
+  const clearAttachments = (): void => setPending((p) => p.filter((item) => !pendingAttachments.includes(item)));
   return {
     pendingAttachments, uploadingCount, richTextMode, setRichTextMode,
     uploadFiles, handlePaste, removeAttachment, clearAttachments,
@@ -308,7 +333,7 @@ export function MobileComposerInput(p: {
               return <div key={a.id} className="jb-m-attach-tray__img-chip" role="listitem">
                 <button type="button" className="jb-m-attach-tray__thumb-btn"
                   aria-label={`预览待发图片 ${a.fileName}`} onClick={() => setPreview(item)}>
-                  <img src={item.previewUrl} alt={a.fileName} /></button>{rm}</div>;
+                  <img src={resolveAttachmentHref({ rawUrl: a.url })} alt={a.fileName} /></button>{rm}</div>;
             }
             return <div key={a.id} className="jb-m-attach-tray__file-chip" role="listitem"><I.PaperClipOutlined />
               <span className="jb-m-attach-tray__file-name" title={a.fileName}>{a.fileName}</span>
@@ -320,6 +345,7 @@ export function MobileComposerInput(p: {
           <Input.TextArea className="jb-m-composer__input" disabled={p.disabled} value={p.value}
             autoSize={{ minRows: 1, maxRows: 5 }} placeholder={p.placeholder}
             onChange={onEv(p.onChange)} onPaste={att.handlePaste} onKeyDown={(ev) => {
+              if (ev.nativeEvent.isComposing) return;
               if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); p.onSubmit(); }
             }} />{sendBtn}</div>)}
       {att.richTextMode && (

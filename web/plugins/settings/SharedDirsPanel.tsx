@@ -9,6 +9,7 @@ import { CopyOutlined, DeleteOutlined, PlusOutlined, SaveOutlined, SyncOutlined 
 import { App, Button, Input, Switch } from 'antd';
 import * as react from 'react';
 import * as api from '../../core/ApiClient.ts';
+import * as logger from '../../core/Logger.ts';
 import * as utils from '../../utils/CommonUtils.ts';
 
 
@@ -21,8 +22,9 @@ const PERM_TOGGLES: ReadonlyArray<{ readonly key: 'enabled' | 'read' | 'write' |
 ];
 
 function buildShareListUrl(shareId: string): string {
-  const origin = typeof window !== 'undefined' && window.location.origin ? window.location.origin : '';
-  return `${origin}/api/shares/${encodeURIComponent(shareId)}/list`;
+  const path = logger.resolveApiRequestPath(`/api/shares/${encodeURIComponent(shareId)}/list`);
+  if (typeof window === 'undefined' || !/^https?:$/iu.test(window.location.protocol)) return path;
+  return new URL(path, window.location.origin).href;
 }
 
 function SharePermSwitches(props: {
@@ -53,34 +55,53 @@ export function SharedDirsPanel(props: { readonly configRevision: number }): rea
   const [saving, setSaving] = react.useState(false);
   const [draft, setDraft] = react.useState({ id: '', name: '', path: '' });
   const mountedRef = react.useRef(true);
+  const version = react.useRef({ read: 0, edit: 0, saving: false, loaded: false });
 
-  react.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  react.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      version.current.read += 1;
+    };
+  }, []);
+
+  const markDirty = (): void => {
+    version.current.edit += 1;
+    setDirty(true);
+  };
 
   const loadShares = react.useCallback(async (silent: boolean): Promise<void> => {
+    if (version.current.saving) return;
+    const seq = ++version.current.read;
+    const edit = version.current.edit;
     if (!silent) setLoading(true);
     try {
       const data = await api.fetchSharedDirsSettings({ silent });
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== version.current.read || edit !== version.current.edit) return;
+      version.current.loaded = true;
       setLanNoToken(data.lanNoToken);
       setItems(data.items);
       setDirty(false);
     } catch (err: unknown) {
-      if (!silent) void antdMsg.error(utils.extractErrorMessage({ err, fallback: '读取开放目录配置失败' }));
-    } finally { if (mountedRef.current && !silent) setLoading(false); }
+      if (seq === version.current.read && !silent) {
+        void antdMsg.error(utils.extractErrorMessage({ err, fallback: '读取开放目录配置失败' }));
+      }
+    } finally {
+      if (mountedRef.current && seq === version.current.read) setLoading(false);
+    }
   }, [antdMsg]);
 
-  react.useEffect(() => { void loadShares(false); }, [loadShares]);
   react.useEffect(() => {
-    if (!dirty && props.configRevision > 0) void loadShares(true);
+    if (!dirty) void loadShares(version.current.loaded);
   }, [props.configRevision, dirty, loadShares]);
 
   const patchItem = (idx: number, patch: Partial<api.SharedDirItem>): void => {
     setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
-    setDirty(true);
+    markDirty();
   };
   const removeItem = (idx: number): void => {
     setItems((prev) => prev.filter((_, i) => i !== idx));
-    setDirty(true);
+    markDirty();
   };
 
   const handleAddDraft = (): void => {
@@ -95,7 +116,7 @@ export function SharedDirsPanel(props: { readonly configRevision: number }): rea
     if (!dirPath) { void antdMsg.warning('请填写本机目录绝对路径'); return; }
     setItems((prev) => [...prev, { id, name, path: dirPath, enabled: true, read: true, write: false, delete: false }]);
     setDraft({ id: '', name: '', path: '' });
-    setDirty(true);
+    markDirty();
   };
 
   const handleCopyApiUrl = async (shareId: string): Promise<void> => {
@@ -105,18 +126,29 @@ export function SharedDirsPanel(props: { readonly configRevision: number }): rea
   };
 
   const handleSave = async (): Promise<void> => {
-    if (saving) return;
+    if (version.current.saving || !dirty) return;
+    version.current.saving = true;
+    version.current.read += 1;
+    const submittedEdit = version.current.edit;
+    setLoading(false);
     setSaving(true);
     try {
       const saved = await api.saveSharedDirsSettings({ lanNoToken, items });
       if (!mountedRef.current) return;
+      if (submittedEdit !== version.current.edit) {
+        void antdMsg.info('已保存提交时的配置，后续修改仍待保存');
+        return;
+      }
       setLanNoToken(saved.lanNoToken);
       setItems(saved.items);
       setDirty(false);
       void antdMsg.success('开放目录配置已保存并热重载生效');
     } catch (err: unknown) {
       void antdMsg.error(utils.extractErrorMessage({ err, fallback: '保存开放目录配置失败' }));
-    } finally { if (mountedRef.current) setSaving(false); }
+    } finally {
+      version.current.saving = false;
+      if (mountedRef.current) setSaving(false);
+    }
   };
 
   return (
@@ -130,7 +162,8 @@ export function SharedDirsPanel(props: { readonly configRevision: number }): rea
           </p>
         </div>
         <div className="jb-set-section__extra jb-share-head-actions">
-          <Button size="small" icon={<SyncOutlined />} loading={loading} onClick={() => void loadShares(false)}>
+          <Button size="small" icon={<SyncOutlined />} loading={loading} disabled={saving || dirty}
+            onClick={() => void loadShares(false)}>
             刷新
           </Button>
           <Button size="small" type="primary" icon={<SaveOutlined />} loading={saving} disabled={!dirty}
@@ -147,7 +180,7 @@ export function SharedDirsPanel(props: { readonly configRevision: number }): rea
             </div>
           </div>
           <div className="jb-set-row__control">
-            <Switch checked={lanNoToken} onChange={(checked) => { setLanNoToken(checked); setDirty(true); }} />
+            <Switch checked={lanNoToken} onChange={(checked) => { setLanNoToken(checked); markDirty(); }} />
           </div>
         </div>
 
@@ -185,7 +218,7 @@ export function SharedDirsPanel(props: { readonly configRevision: number }): rea
             <Input size="small" className="jb-share-add-name" value={draft.name} placeholder="展示名称（如 数据总库）"
               onChange={(ev) => setDraft((p) => ({ ...p, name: ev.target.value }))} />
             <Input size="small" className="jb-share-add-path jb-mono-text" value={draft.path}
-              placeholder="本机目录绝对路径" onPressEnter={handleAddDraft}
+              placeholder="本机目录绝对路径" onPressEnter={(ev) => { if (!ev.nativeEvent.isComposing) handleAddDraft(); }}
               onChange={(ev) => setDraft((p) => ({ ...p, path: ev.target.value }))} />
           </div>
           <Button size="small" icon={<PlusOutlined />} onClick={handleAddDraft}>新增目录</Button>

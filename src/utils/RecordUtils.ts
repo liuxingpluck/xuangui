@@ -73,6 +73,8 @@ export function scrubSecretText(input: {
     if (secret.length > 0) sanitized = sanitized.replaceAll(secret, '***');
   }
   return sanitized
+    .replace(/([?&](?:code|token|ticket)=)[^&#\s]*/giu, '$1***')
+    .replace(/(\/api\/ear\/audio\/)[^/?\s]+/gu, '$1***')
     .replace(BEARER_TOKEN_RE, '$1 ***').replace(SK_KEY_RE, 'sk-***')
     .replace(URL_USERINFO_RE, '$1***@').replace(INLINE_SECRET_KV_RE, '$1***');
 }
@@ -268,4 +270,45 @@ export function observeExecution<T>(input: {
     input.onDone(undefined, getErrorMessage(syncError));
     throw syncError;
   }
+}
+
+
+/** 扫描文本中首个平衡 JSON 对象的闭合右大括号下标（未找到返回 -1）。 */
+function findBalancedObjectEnd(text: string, startBrace: number): number {
+  let depth = 0;
+  let inStr = false;
+  let escaped = false;
+  for (let i = startBrace; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inStr && escaped) { escaped = false; continue; }
+    if (inStr && ch === '\\') { escaped = true; continue; }
+    if (inStr && ch === '"') { inStr = false; continue; }
+    if (inStr) continue;
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === '{') { depth += 1; continue; }
+    if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/** 从模型输出剥离 Markdown 代码围栏并提取首个平衡 JSON 对象（失败返回 undefined）。 */
+export function extractJsonObject(rawText: string, allowGreedySpan: boolean): Record<string, unknown> | undefined {
+  const cleaned = (typeof rawText === 'string' ? rawText : '')
+    .trim().replace(/^```json\s*/iu, '').replace(/^```\s*/iu, '').replace(/\s*```$/iu, '').trim();
+  const first = cleaned.indexOf('{');
+  if (first < 0) return undefined;
+  const spans: string[] = [];
+  if (allowGreedySpan) {
+    const last = cleaned.lastIndexOf('}');
+    if (last > first) spans.push(cleaned.slice(first, last + 1));
+  }
+  const balancedEnd = findBalancedObjectEnd(cleaned, first);
+  if (balancedEnd > first) spans.push(cleaned.slice(first, balancedEnd + 1));
+  for (const cand of spans) {
+    try { return toPlainObject(JSON.parse(cand) as unknown); } catch { continue; }
+  }
+  return undefined;
 }

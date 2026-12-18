@@ -10,10 +10,11 @@ import type {
   DeleteBotMessageInput, DeleteBotMessageResult, DeleteSessionInput, DeleteSessionResult,
   FindCustomerSessionQuery, ModuleManifest, RecordExternalMessageInput, RecordExternalMessageResult,
   SessionDetailQuery, SessionInstance, SessionListQuery, SessionMessage, SessionMessagesQuery,
-  SessionState, SessionTitleSource, SessionWorkspaceInfo, SetSessionArchivedResult, SetSessionTitleResult,
+  SessionState, SessionWorkspaceInfo, SetSessionArchivedResult, SetSessionTitleResult,
   StoredSessionDetail, StoredSessionSummary, UpdateSessionArchiveStateInput, UpdateSessionMapMetaInput,
   UpdateSessionMapMetaResult, UpdateSessionTitleInput, WorkspaceSessionStat,
 } from '../../types/Types.ts';
+import { FRONT_DEFAULTS, TRANSIENT_EXTERNAL_META_KEYS, decideSessionTitle } from '../../sessions/SessionDetails.ts';
 import * as groupRoomUtils from '../../utils/BoardAndRoomUtils.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as vgrMemorySync from '../../utils/VgrMemorySync.ts';
@@ -25,18 +26,19 @@ import * as sessionMapHelper from './SessionMapHelper.ts';
 // ======================================= 一、迁移批大小常量与会话持久化服务类（SessionStore） =======================================
 
 const BACKFILL_BATCH_SIZE = 500;
-const MAX_TITLE_CHARS = 30;
 const SESSION_LEGACY_COLUMNS = [
   { column: 'origin_bot_id', suffix: "TEXT NOT NULL DEFAULT ''" },
   { column: 'current_bot_id', suffix: "TEXT NOT NULL DEFAULT ''" },
   { column: 'handled_bot_ids', suffix: "TEXT NOT NULL DEFAULT '[]'" },
   { column: 'workspace_id', suffix: "TEXT NOT NULL DEFAULT ''" },
+  { column: 'ext_json', suffix: "TEXT NOT NULL DEFAULT '{}'" },
   { column: 'customer_key', suffix: "TEXT NOT NULL DEFAULT ''" },
 ] as const;
 const MAX_STORE_CACHE_ENTRIES = 2000;
-const TRANSIENT_EXTERNAL_META_KEYS = new Set([
-  'externalTurnActive', 'externalDelivered', 'externalDeliveredText', 'externalTurnSteps', 'externalMaxTurnSteps',
-]);
+/** 实时写入与历史迁移共用同一聊天流可见性规则。 */
+function isSilentAuditSession(rawChannel: unknown, meta: Record<string, unknown>): boolean {
+  return meta.silent === true || rawChannel === 'scheduler' || meta.sessionRole === 'dispatcher';
+}
 
 /** 解析正整数分页上限（非法或未传时回退默认值，可选钳位上限）。 */
 function parsePosLimit(raw: number | undefined, fallback: number, max?: number): number {
@@ -59,11 +61,6 @@ function serializeCleanSessionMeta(rawMeta: Record<string, unknown>): string {
     if (!TRANSIENT_EXTERNAL_META_KEYS.has(k)) clean[k] = v;
   }
   return JSON.stringify(clean);
-}
-
-/** 规范化单行会话简短标题文本。 */
-function cleanSessionTitle(raw: string): string {
-  return raw.replace(/[\r\n\t]+/gu, ' ').replace(/\s{2,}/gu, ' ').trim().slice(0, MAX_TITLE_CHARS).trim();
 }
 
 /** 列出指定目录下的直接子目录路径（不递归、不跟随符号链接）。 */
@@ -92,6 +89,8 @@ export class SessionStore extends cordis.Service {
       { event: 'session/change', handler: '保存会话状态', description: '同步会话状态迁移至数据库' },
     ],
     exports: [
+      { name: 'listGroupMessages', kind: 'method', description: '获取群聊近期发言摘要' },
+      { name: 'archiveOlderJobSessions', kind: 'method', description: '归档超过展示上限的定时任务历史会话' },
       { name: 'listRecentSessions', kind: 'method', description: '列出最近会话：按 20 位时间 ID 倒序查询最近会话' },
       { name: 'getSessionDetail', kind: 'method', description: '读取会话详情：读取指定会话元数据及历史消息' },
       { name: 'getSessionMessages', kind: 'method', description: '读取会话消息：读取指定会话按时间排列的消息' },
@@ -117,12 +116,16 @@ export class SessionStore extends cordis.Service {
   private readonly inFlightWrites = new Set<Promise<void>>();
   private readonly nextSeqBySession = new Map<string, number>();
   private readonly extJsonCache = new Map<string, string>();
-  private lastWriteError: Error | undefined;
-  private hasExtJsonCol: boolean | undefined;
+  private readonly lastWriteErrorBySession = new Map<string, Error>();
+  private readonly deleting = new Set<string>();
+  private readonly deletedSessions = new Map<string, number>();
   private disposed = false;
 
   /** 初始化会话持久化插件：单源注册三张 Drizzle 表、兼容老库补列、历史回填并挂载事件监听。 */
-  constructor(ctx: cordis.Context, config: { readonly bus: busService.Bus /** 总线实例 */ }) {
+  constructor(ctx: cordis.Context, config: {
+    readonly bus: busService.Bus;                    /** 总线实例 */
+    readonly recoverStaleRunningOnBoot?: boolean;    /** 主服务启动时收敛历史运行态 */
+  }) {
     super(ctx, 'sessionStore');
     this.bus = config.bus;
     const { sessionsTable, messagesTable, botMessagesTable, SESSION_INDEXES_SQL } = sessionSchema;
@@ -143,16 +146,21 @@ export class SessionStore extends cordis.Service {
       from: 'session-store', plugin: 'resources', fn: 'getRuntimeDir', args: ['channels'],
       reason: '初始化：确保全渠道平铺聊天归档根目录 channels 存在',
     });
-    this.chatArchive = new botChatArchive.BotChatArchive({ rootDir: channelsRootDir });
+    this.chatArchive = new botChatArchive.BotChatArchive({
+      rootDir: channelsRootDir,
+      onError: (sessionId, err) => this.lastWriteErrorBySession.set(sessionId, toError(err)),
+    });
     this.db = this.bus.ReadVal({
       from: 'session-store', plugin: 'store', key: 'db', reason: '初始化：获取共享 Drizzle ORM 实例进行强类型会话落盘与查询',
     });
-    this.runSql(
-      "UPDATE sessions SET state = 'stopped', "
-        + "reply = CASE WHEN reply = '' THEN '上次服务重启前未完成' ELSE reply END WHERE state = 'running'",
-      undefined,
-      '初始化：收敛历史遗留 running 会话为 stopped 防止前端永久挂起',
-    );
+    if (config.recoverStaleRunningOnBoot !== false) {
+      this.runSql(
+        "UPDATE sessions SET state = 'stopped', "
+          + "reply = CASE WHEN reply = '' THEN '上次服务重启前未完成' ELSE reply END WHERE state = 'running'",
+        undefined,
+        '初始化：收敛历史遗留 running 会话为 stopped 防止前端永久挂起',
+      );
+    }
     this.backfillUnmigratedMessages();
 
     this.bus.On({
@@ -171,7 +179,9 @@ export class SessionStore extends cordis.Service {
       reason: '会话状态切换时自动同步最新状态、步数与回复到 SQLite，收敛时无感落盘原文抽屉至 VGR',
       handler: (payload) => {
         void this.enqueueSessionWrite(payload.session.row.id, () => { this.saveSessionRow(payload.session); });
-        if (!this.disposed && (payload.session.row.state === 'done' || payload.session.row.state === 'stopped')) {
+        const isDispatcher = payload.session.读取扩展数据('sessionRole') === 'dispatcher';
+        if (!this.disposed && !isDispatcher
+          && (payload.session.row.state === 'done' || payload.session.row.state === 'stopped')) {
           vgrMemorySync.scheduleSessionDrawerFlush({ bus: this.bus, session: payload.session });
         }
         return sessionSchema.formatSessionWriteSummary(payload.session);
@@ -208,13 +218,49 @@ export class SessionStore extends cordis.Service {
   }
 
   /** 读前快照屏障：等待当前读取前既有的写批次与聊天归档落盘完成（写入失败时抛出异常）。 */
-  async flushSnapshot(): Promise<void> {
-    await this.flushInFlightSnapshot();
-    await this.chatArchive.flush();
-    if (this.lastWriteError !== undefined) {
-      const err = this.lastWriteError;
-      this.lastWriteError = undefined;
+  async flushSnapshot(sessionId?: string): Promise<void> {
+    if (sessionId) await this.writeTailBySession.get(sessionId);
+    else await this.flushInFlightSnapshot();
+    await this.chatArchive.flush(sessionId);
+    if (!sessionId) {
+      const first = this.lastWriteErrorBySession.values().next().value;
+      if (first) throw first;
+      return;
+    }
+    const err = this.lastWriteErrorBySession.get(sessionId);
+    if (err) {
+      this.lastWriteErrorBySession.delete(sessionId);
       throw err;
+    }
+  }
+
+  /** 只取本次群内派发所需的少量消息，每条限制长度。 */
+  listGroupMessages(groupId: string) {
+    const rows = this.queryAll(
+      'SELECT role, sender, content FROM bot_messages WHERE bot_id = ? ORDER BY created_at DESC, id DESC LIMIT 8',
+      [groupId], '读取多机器人群聊最近发言',
+    );
+    return rows.reverse().map((row) => ({
+      role: cleanStr(row.role) || 'assistant',
+      sender: cleanStr(row.sender) || 'user',
+      text: cleanStr(row.content).slice(0, 600),
+    }));
+  }
+
+  /** 仅归档已完成且仍可见的旧任务，保留状态更新的单会话写入顺序。 */
+  archiveOlderJobSessions(jobId: string, keep: number): void {
+    const t = sessionSchema.sessionsTable;
+    const meta = drizzle.sql`CASE WHEN json_valid(${t.metaJson}) THEN ${t.metaJson} ELSE '{}' END`;
+    const older = this.db.select({ id: t.id }).from(t).where(drizzle.and(
+      drizzle.eq(t.channel, 'scheduler'), drizzle.inArray(t.state, ['done', 'failed', 'stopped']),
+      sessionMapHelper.visibleSessionFilter(),
+      drizzle.sql`${meta} ->> '$.scheduledJobId' = ${jobId}`,
+    )).orderBy(drizzle.desc(t.id)).limit(500).offset(keep).all();
+    for (const row of older) {
+      void this.bus.CallFn({
+        from: 'session-store', plugin: 'sessions', fn: 'setArchived',
+        args: [{ sessionId: row.id, archived: true }], reason: '自动归档定时任务的旧执行记录',
+      }).catch(() => undefined);
     }
   }
 
@@ -225,21 +271,41 @@ export class SessionStore extends cordis.Service {
     const includeArchived = query.includeArchived === true;
     const cleanBotId = cleanStr(query.botId);
 
-    const baseQ = this.db.select().from(sessionSchema.sessionsTable);
-    let filtered = baseQ;
-    if (cleanBotId.length > 0) {
-      filtered = baseQ.where(drizzle.eq(sessionSchema.sessionsTable.botId, cleanBotId)) as typeof baseQ;
+    const scope = query.frontScope;
+    if (scope) {
+      // 先限制作用域再取最近话题，分配审计、其他人和后台任务不能挤掉持续前台会话。
+      const defaults = FRONT_DEFAULTS;
+      const t = sessionSchema.sessionsTable;
+      const meta = drizzle.sql`CASE WHEN json_valid(${t.metaJson}) THEN ${t.metaJson} ELSE '{}' END`;
+      const ext = drizzle.sql`CASE WHEN json_valid(${t.extJson}) THEN ${t.extJson} ELSE '{}' END`;
+      return this.db.select().from(t).where(drizzle.and(
+        drizzle.eq(t.botId, scope.botId), drizzle.eq(t.kind, 'front'),
+        drizzle.eq(t.model, scope.model),
+        drizzle.sql`coalesce(nullif(${t.channel}, ''), ${defaults.channel}) = ${scope.channel}`,
+        drizzle.inArray(t.state, ['done', 'stopped']),
+        drizzle.sql`coalesce(nullif(${t.workspaceId}, ''), nullif(${t.workspace}, ''), ${defaults.workspace})
+          = ${scope.workspace}`,
+        drizzle.sql`coalesce(${meta} ->> '$.sessionRole', '') <> 'dispatcher'`,
+        drizzle.sql`coalesce(${meta} ->> '$.relay', 0) = 0 AND coalesce(${meta} ->> '$.relayWorker', '') = ''`,
+        drizzle.sql`coalesce(${meta} ->> '$.archived', 0) = 0 AND coalesce(${ext} ->> '$.archived', 0) = 0`,
+        drizzle.sql`coalesce(${meta} ->> '$.forkFromSessionId', '') = ''`,
+        drizzle.sql`coalesce(${meta} ->> '$.scopeKey', '') = ${scope.scopeKey}`,
+        drizzle.sql`coalesce(nullif(${meta} ->> '$.sender', ''), ${defaults.sender}) = ${scope.sender}`,
+        drizzle.sql`CASE WHEN ${meta} ->> '$.executionMode' = 'auto' THEN 'auto'
+          ELSE ${defaults.executionMode} END = ${scope.executionMode}`,
+        drizzle.sql`coalesce(${meta} ->> '$.isOwner', 0) = ${Number(scope.isOwner)}`,
+        drizzle.sql`coalesce(${meta} ->> '$.sessionAudience', '') = ${scope.sessionAudience}`,
+      )).orderBy(drizzle.desc(t.updatedAt), drizzle.desc(t.id)).limit(maxRows).all()
+        .map(sessionSchema.buildSessionSummary);
     }
-    const ordered = filtered.orderBy(drizzle.desc(sessionSchema.sessionsTable.id));
-    const rows = includeArchived ? ordered.limit(maxRows).all() : ordered.all();
-    const result: StoredSessionSummary[] = [];
-    for (const row of rows) {
-      const summary = sessionSchema.buildSessionSummary(row);
-      if (!includeArchived && summary.archived === true) continue;
-      result.push(summary);
-      if (result.length >= maxRows) break;
-    }
-    return result;
+
+
+    const t = sessionSchema.sessionsTable;
+    const rows = this.db.select().from(t).where(drizzle.and(
+      cleanBotId ? drizzle.eq(t.botId, cleanBotId) : undefined,
+      includeArchived ? undefined : sessionMapHelper.visibleSessionFilter(),
+    )).orderBy(drizzle.desc(t.id)).limit(maxRows).all();
+    return rows.map(sessionSchema.buildSessionSummary);
   }
 
   /** 按工作区与客户唯一键走复合索引查找最近一条未归档的持久化会话编号（消除 200 条失忆上限）。 */
@@ -251,17 +317,23 @@ export class SessionStore extends cordis.Service {
     const tbl = sessionSchema.sessionsTable;
     const rows = this.db.select().from(tbl)
       .where(drizzle.and(
-        drizzle.eq(tbl.workspaceId, wsId), drizzle.eq(tbl.customerKey, custKey), drizzle.ne(tbl.state, 'archived'),
+        drizzle.eq(tbl.workspaceId, wsId), drizzle.eq(tbl.customerKey, custKey),
+        sessionMapHelper.visibleSessionFilter(),
       ))
-      .orderBy(drizzle.desc(tbl.id)).limit(10).all();
-    return rows.find((row) => sessionSchema.buildSessionSummary(row).archived !== true)?.id;
+      .orderBy(drizzle.desc(tbl.id)).limit(1).all();
+    return rows[0]?.id;
   }
 
   /** 读取会话消息：按时间与序号正序读取指定会话的持久化消息列表。 */
   async getSessionMessages(query: SessionMessagesQuery, skipFlush = false): Promise<SessionMessage[]> {
-    if (!skipFlush) await this.flushInFlightSnapshot();
+    if (!skipFlush) await this.writeTailBySession.get(cleanStr(query?.sessionId));
     const cleanId = cleanStr(query?.sessionId);
     if (cleanId.length === 0) return [];
+    if (query.limit === 0) {
+      const t = sessionSchema.messagesTable;
+      return this.db.select().from(t).where(drizzle.eq(t.sessionId, cleanId))
+        .orderBy(drizzle.asc(t.seq), drizzle.asc(t.id)).all().map(sessionSchema.buildSessionMessage);
+    }
     const descRows = this.db.select().from(sessionSchema.messagesTable)
       .where(drizzle.eq(sessionSchema.messagesTable.sessionId, cleanId))
       .orderBy(drizzle.desc(sessionSchema.messagesTable.seq), drizzle.desc(sessionSchema.messagesTable.id))
@@ -272,13 +344,14 @@ export class SessionStore extends cordis.Service {
 
   /** 读取会话详情：按会话 ID 查询持久化详情与全部历史消息轨迹。 */
   async getSessionDetail(query: SessionDetailQuery): Promise<StoredSessionDetail | undefined> {
-    await this.flushInFlightSnapshot();
     const cleanId = cleanStr(query?.sessionId);
-    if (cleanId.length === 0) return undefined;
+    await this.writeTailBySession.get(cleanId);
+    if (!cleanId || this.isDeleted(cleanId)) return undefined;
     const foundRow = this.db.select().from(sessionSchema.sessionsTable)
       .where(drizzle.eq(sessionSchema.sessionsTable.id, cleanId)).get();
     if (foundRow === undefined) return undefined;
-    const transcript = await this.getSessionMessages({ sessionId: cleanId }, true);
+    const transcript = await this.getSessionMessages({ sessionId: cleanId, limit: query.limit }, true);
+    if (this.isDeleted(cleanId)) return undefined;
     return { ...sessionSchema.buildSessionSummary(foundRow), transcript };
   }
 
@@ -299,14 +372,9 @@ export class SessionStore extends cordis.Service {
     }
     params.push(limit);
 
-    if (this.hasExtJsonCol === undefined) {
-      const cols = this.queryAll('PRAGMA table_info("sessions");', undefined, '检测 sessions 表是否包含 ext_json 列');
-      this.hasExtJsonCol = cols.some((r) => r.name === 'ext_json');
-    }
-    const extCol = this.hasExtJsonCol ? ', s.ext_json AS session_ext_json' : '';
     const sql = `SELECT bm.id, bm.bot_id, bm.session_id, bm.sender, bm.role, bm.channel, bm.content,
 bm.created_at, bm.ext_json, s.state AS session_state, s.steps AS session_steps,
-s.model AS session_model, s.meta_json AS session_meta_json${extCol}
+s.model AS session_model, s.meta_json AS session_meta_json, s.ext_json AS session_ext_json
 FROM bot_messages bm LEFT JOIN sessions s ON bm.session_id = s.id
 WHERE bm.bot_id = ? ${cursorClause} ORDER BY bm.created_at DESC, bm.id DESC LIMIT ?`;
 
@@ -341,6 +409,7 @@ WHERE bm.bot_id = ? ${cursorClause} ORDER BY bm.created_at DESC, bm.id DESC LIMI
     const defaultState: SessionState = input.role === 'assistant' ? 'done' : 'running';
     const targetState: SessionState = input.state ?? defaultState;
 
+    if (this.isDeleted(sessionId)) throw new Error('会话已删除');
     let writtenMessageId = '';
     let taskError: unknown;
     await this.enqueueSessionWrite(sessionId, () => {
@@ -381,7 +450,8 @@ WHERE bm.bot_id = ? ${cursorClause} ORDER BY bm.created_at DESC, bm.id DESC LIMI
   /** 查询单场会话所属工作区与运行状态。 */
   getSessionWorkspaceInfo(sessionId: string): Promise<SessionWorkspaceInfo | undefined> {
     return sessionMapHelper.getSessionWorkspaceInfoFromStore({
-      bus: this.bus, db: this.db, sessionId, waitFlush: () => this.flushInFlightSnapshot(),
+      bus: this.bus, db: this.db, sessionId,
+      waitFlush: async () => { await this.writeTailBySession.get(sessionId); },
     });
   }
 
@@ -394,7 +464,7 @@ WHERE bm.bot_id = ? ${cursorClause} ORDER BY bm.created_at DESC, bm.id DESC LIMI
     };
     if (state !== undefined) patch.state = state;
     this.db.update(tbl).set(patch).where(drizzle.eq(tbl.id, sessionId)).run();
-    this.extJsonCache.set(sessionId, nextExtJson);
+    recordUtils.setBoundedMap(this.extJsonCache, sessionId, nextExtJson, MAX_STORE_CACHE_ENTRIES);
     return nextExtJson;
   }
 
@@ -419,27 +489,12 @@ WHERE bm.bot_id = ? ${cursorClause} ORDER BY bm.created_at DESC, bm.id DESC LIMI
     return this.runSerializedSessionUpdate(input.sessionId, 'session-store 已卸载，无法更新会话标题', (memSession) => {
       const existing = this.loadOrEnsureSessionRow(input.sessionId, memSession);
       const ext = sessionSchema.parseExtJsonObject(existing.extJson);
-      const prevTitle = typeof ext.title === 'string' ? ext.title.trim() : '';
-      let prevSrc: SessionTitleSource = '';
-      if (prevTitle.length > 0 && (ext.titleSource === 'auto' || ext.titleSource === 'manual')) {
-        prevSrc = ext.titleSource;
+      const decision = decideSessionTitle(input, ext);
+      if (decision.changed) {
+        const { title, titleSource, titleUpdatedAt } = decision.result;
+        this.commitExtUpdate(input.sessionId, { ...ext, title, titleSource, titleUpdatedAt });
       }
-      const rawAt = ext.titleUpdatedAt;
-      let prevAt = 0;
-      if (typeof rawAt === 'number' && Number.isFinite(rawAt) && rawAt > 0) prevAt = rawAt;
-      const cleanTitle = cleanSessionTitle(input.title);
-      if (input.source === 'auto' && ((prevSrc === 'manual' && prevTitle.length > 0) || cleanTitle.length === 0)) {
-        return { sessionId: input.sessionId, title: prevTitle, titleSource: prevSrc, titleUpdatedAt: prevAt };
-      }
-      const cleared = input.source === 'manual' && cleanTitle.length === 0;
-      const nextTitle = cleared ? '' : cleanTitle;
-      const nextSource: SessionTitleSource = cleared ? '' : input.source;
-      const nextUpdatedAt = cleared ? 0 : input.updatedAt;
-      ext.title = nextTitle;
-      ext.titleSource = nextSource;
-      ext.titleUpdatedAt = nextUpdatedAt;
-      this.commitExtUpdate(input.sessionId, ext);
-      return { sessionId: input.sessionId, title: nextTitle, titleSource: nextSource, titleUpdatedAt: nextUpdatedAt };
+      return decision.result;
     });
   }
 
@@ -453,7 +508,7 @@ WHERE bm.bot_id = ? ${cursorClause} ORDER BY bm.created_at DESC, bm.id DESC LIMI
         memSession?.写入扩展数据({ key, value });
       };
       if (typeof input.title === 'string') {
-        const cleanTitle = cleanSessionTitle(input.title);
+        const cleanTitle = groupRoomUtils.normalizeSessionTitle(input.title);
         syncExt('title', cleanTitle);
         syncExt('titleSource', cleanTitle.length > 0 ? 'manual' : '');
         ext.titleUpdatedAt = cleanTitle.length > 0 ? Date.now() : 0;
@@ -488,11 +543,26 @@ WHERE bm.bot_id = ? ${cursorClause} ORDER BY bm.created_at DESC, bm.id DESC LIMI
     if (!recordUtils.SAFE_SESSION_ID_RE.test(cleanId)) throw new Error(`无效的会话编号：${cleanId}`);
     if (this.disposed) throw new Error('session-store 已卸载，无法物理删除会话');
 
-    const memEvicted = this.bus.CallFn({
+    if (this.deleting.has(cleanId)) {
+      throw Object.assign(new Error('正在删除该会话'), { statusCode: 409 });
+    }
+    this.deleting.add(cleanId);
+    try {
+      return await this.deleteSessionRecords(cleanId, input);
+    } finally {
+      this.deleting.delete(cleanId);
+    }
+  }
+
+
+  private async deleteSessionRecords(cleanId: string, input: DeleteSessionInput): Promise<DeleteSessionResult> {
+    const memEvicted = await this.bus.CallFn({
       from: 'session-store', plugin: 'sessions', fn: 'evict', args: [cleanId],
       reason: '物理删除会话前停止并驱逐内存会话缓存与切片追踪登记',
     });
-    await this.flushSnapshot();
+    await this.writeTailBySession.get(cleanId);
+    await this.chatArchive.flush(cleanId);
+    this.lastWriteErrorBySession.delete(cleanId);
 
     let deletedSessions = 0;
     let deletedMessages = 0;
@@ -507,6 +577,7 @@ WHERE bm.bot_id = ? ${cursorClause} ORDER BY bm.created_at DESC, bm.id DESC LIMI
       this.runSql('DELETE FROM sessions WHERE id = ?', [cleanId], '物理删除会话主表记录');
     }, '单事务物理删除整场会话三表记录');
 
+    recordUtils.setBoundedMap(this.deletedSessions, cleanId, Date.now() + 60_000, MAX_STORE_CACHE_ENTRIES);
     this.extJsonCache.delete(cleanId);
     this.nextSeqBySession.delete(cleanId);
     this.writeTailBySession.delete(cleanId);
@@ -664,7 +735,10 @@ WHERE bm.bot_id = ? ${cursorClause} ORDER BY bm.created_at DESC, bm.id DESC LIMI
       if (typeof meta.archivedAt === 'number' && Number.isFinite(meta.archivedAt) && meta.archivedAt > 0) {
         initExt.archivedAt = meta.archivedAt;
       }
-      if (typeof meta.title === 'string' && meta.title.trim().length > 0) initExt.title = meta.title.trim();
+      if (typeof meta.title === 'string') {
+        if (meta.titleSource === 'auto') initExt.title = groupRoomUtils.clampTopicTitleNoPunct(meta.title);
+        else initExt.title = groupRoomUtils.normalizeSessionTitle(meta.title);
+      }
       if (meta.titleSource === 'auto' || meta.titleSource === 'manual') initExt.titleSource = meta.titleSource;
       finalExtJson = JSON.stringify(initExt);
     }
@@ -687,7 +761,7 @@ WHERE bm.bot_id = ? ${cursorClause} ORDER BY bm.created_at DESC, bm.id DESC LIMI
     const botId = sessionSchema.读取扩展文本({ meta, key: 'botId', fallback: 'default' });
     const rawChannel = sessionSchema.读取扩展文本({ meta, key: 'channel', fallback: 'web' });
     const channel = sessionSchema.normalizeBotChannel(rawChannel);
-    const isSilent = meta.silent === true || rawChannel === 'scheduler';
+    const isSilent = isSilentAuditSession(rawChannel, meta);
     const metaSender = sessionSchema.读取扩展文本({ meta, key: 'sender', fallback: '' });
     const sender = message.role === 'user' ? (metaSender || 'user') : String(message.role);
     const messageId = recordUtils.generateId20(new Date(message.timestamp));
@@ -777,7 +851,6 @@ WHERE bm.bot_id = ? ${cursorClause} ORDER BY bm.created_at DESC, bm.id DESC LIMI
     execute: (memSession: SessionInstance | undefined) => T,
   ): Promise<T> {
     if (this.disposed) throw new Error(disposedError);
-    await this.flushInFlightSnapshot();
     let outcome: T | undefined;
     let taskError: unknown;
     await this.enqueueSessionWrite(sessionId, () => {
@@ -848,6 +921,11 @@ WHERE bm.bot_id = ? ${cursorClause} ORDER BY bm.created_at DESC, bm.id DESC LIMI
         this.runSql(sql, undefined, `在线补齐 ${spec.column} 列`);
       }
     }
+    const messageCols = this.queryAll('PRAGMA table_info("messages");', undefined, '启动自检历史消息表结构');
+    if (!messageCols.some((row) => row.name === 'ext_json')) {
+      this.runSql("ALTER TABLE messages ADD COLUMN ext_json TEXT NOT NULL DEFAULT '{}';",
+        undefined, '在线补齐历史消息扩展列');
+    }
     this.runSql(
       'CREATE INDEX IF NOT EXISTS idx_sessions_workspace_id ON sessions (workspace_id, id DESC);',
       undefined, '确保 workspace_id 索引',
@@ -887,7 +965,7 @@ WHERE m.rowid > ? AND s.channel != 'scheduler'
 AND NOT EXISTS (SELECT 1 FROM bot_messages bm WHERE bm.id = m.id) ORDER BY m.rowid ASC LIMIT ?`;
     this.runRowidBackfill(fetchSql, '分批回填历史消息至 bot_messages', '批量事务回填历史消息至 bot_messages', (row) => {
       const id = recordUtils.readStringField({ record: row, keys: ['id'] });
-      if (id.length === 0 || sessionSchema.parseExtJsonObject(row.meta_json).silent === true) return;
+      if (id.length === 0 || isSilentAuditSession(row.channel, sessionSchema.parseExtJsonObject(row.meta_json))) return;
       const parsed = sessionSchema.buildBotChatMessage({
         ...row, sender: row.role, content: row.text, created_at: row.timestamp,
       });
@@ -908,7 +986,7 @@ AND NOT EXISTS (SELECT 1 FROM bot_messages bm WHERE bm.id = m.id) ORDER BY m.row
   private allocateNextSeq(sessionId: string): number {
     const cachedNext = this.nextSeqBySession.get(sessionId);
     if (cachedNext !== undefined) {
-      this.nextSeqBySession.set(sessionId, cachedNext + 1);
+      recordUtils.setBoundedMap(this.nextSeqBySession, sessionId, cachedNext + 1, MAX_STORE_CACHE_ENTRIES);
       return cachedNext;
     }
     const maxRow = this.db.select({ maxSeq: drizzle.max(sessionSchema.messagesTable.seq) })
@@ -942,12 +1020,21 @@ AND NOT EXISTS (SELECT 1 FROM bot_messages bm WHERE bm.id = m.id) ORDER BY m.row
     }, '事务批量回填历史 customer_key');
   }
 
+  private isDeleted(sessionId: string): boolean {
+    if (this.deleting.has(sessionId)) return true;
+    const expires = this.deletedSessions.get(sessionId);
+    if (expires === undefined) return false;
+    if (expires > Date.now()) return true;
+    this.deletedSessions.delete(sessionId);
+    return false;
+  }
+
   /** 将单个会话持久化任务串行压入该会话的写盘队尾，并登记至在途集合供读前屏障等待。 */
   private enqueueSessionWrite(sessionId: string, taskFn: () => void): Promise<void> {
-    if (this.disposed) return Promise.resolve();
+    if (this.disposed || this.isDeleted(sessionId)) return Promise.resolve();
     const prev = this.writeTailBySession.get(sessionId) ?? Promise.resolve();
     const nextTask = prev.then(() => taskFn()).catch((err: unknown) => {
-      this.lastWriteError = toError(err);
+      this.lastWriteErrorBySession.set(sessionId, toError(err));
       console.error(`[session-store] 持久化写入失败（${sessionId}）：${recordUtils.getErrorMessage(err)}`);
     });
     this.writeTailBySession.set(sessionId, nextTask);

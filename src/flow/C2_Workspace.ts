@@ -29,10 +29,18 @@ export function startOrForkSession({ bus, input, workspace }: {
   // ======================================= 创建会话并提交首条消息 =======================================
   const entryTrace = tracer.NormalizeEntryTrace({ raw: input.entryTrace, fallbackChannel: 'workspace' });
   const createdAt = Date.now();
+  let extraMeta;
+  if (input.subjectId) {
+    extraMeta = {
+      subjectId: input.subjectId, isOwner: false, sessionAudience: 'external', executionMode: 'approve',
+      scopeKey: 'invited:' + input.subjectId,
+    };
+  }
   const session = createFlowSession({
     bus, from: 'workspaces', kind: input.kind, model: bot.model, thinkingEffort,
     botId: bot.botId, botName: bot.botName, workspace: safeWsId, channel: 'workspace', sender: cleanSender,
     forkFromSessionId: cleanForkId || undefined, entryTrace,
+    extraMeta,
     reason: '在工作区创建 20 位并发会话并记录归属与分叉血缘',
   });
   session.appendMessage({ content: input.text, createdAt });

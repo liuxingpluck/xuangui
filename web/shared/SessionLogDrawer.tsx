@@ -13,6 +13,7 @@ import * as commonUtils from '../utils/CommonUtils.ts';
 import * as inAppModal from './InAppContentModal.tsx';
 import * as markdownBody from './MarkdownBody.tsx';
 import * as paneResize from './PaneResizeHook.ts';
+import { RawLogLines, toggleKeyFlag } from './TraceLogParts.tsx';
 import * as stepCards from './TraceStepCards.tsx';
 import * as traceTreeBuilder from './TraceTreeBuilder.ts';
 
@@ -29,13 +30,6 @@ const MAX_TRACE_VIEWPORT_RATIO = 0.88;
 const EXPANDED_VIEWPORT_RATIO = 0.85;
 const TRACE_TIMELINE_WIDTH_KEY = 'jb:layout:trace-timeline-width';
 const TRACE_MATRIX_WIDTH_KEY = 'jb:layout:trace-matrix-width';
-
-function toggleKeyFlag(prev: Record<string, true>, key: string): Record<string, true> {
-  const next: Record<string, true> = { ...prev };
-  if (next[key] === true) delete next[key];
-  else next[key] = true;
-  return next;
-}
 
 function isSameReadablePayload(
   prev: types.SessionReadableMdResponse | undefined, next: types.SessionReadableMdResponse,
@@ -62,6 +56,7 @@ function SessionReadableMdPane(props: {
   const [error, setError] = react.useState('');
   const [expandedMap, setExpandedMap] = react.useState<Record<string, true>>({});
   const reqSeqRef = react.useRef(0);
+  const read = react.useRef({ busy: false, pending: false, wasRunning: props.isTargetRunning });
   const activeSidRef = react.useRef(props.sessionId);
   const mountedRef = react.useRef(true);
   const latestDataRef = react.useRef<types.SessionReadableMdResponse | undefined>(undefined);
@@ -72,38 +67,61 @@ function SessionReadableMdPane(props: {
 
   react.useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; reqSeqRef.current += 1; };
+    return () => {
+      mountedRef.current = false;
+      reqSeqRef.current += 1;
+      read.current.busy = false;
+      read.current.pending = false;
+    };
   }, []);
 
-  const loadReadableMd = react.useCallback(async (targetSessionId: string, silent: boolean): Promise<void> => {
+  const loadReadableMd = react.useCallback(async function load(
+    targetSessionId: string, silent: boolean,
+  ): Promise<void> {
     const cleanId = targetSessionId.trim();
     if (!cleanId) return;
+    // 后台追帧可合并，手动刷新和终态必须在上一帧返回后补读一次。
+    if (read.current.busy) {
+      if (!silent) read.current.pending = true;
+      return;
+    }
+    read.current.busy = true;
     const mySeq = ++reqSeqRef.current;
     if (!silent) { setLoading(true); setError(''); }
     try {
       const res = await apiClient.fetchSessionReadableMd({ sessionId: cleanId, silent });
       if (!mountedRef.current || reqSeqRef.current !== mySeq || activeSidRef.current !== cleanId) return;
-      if (!isSameReadablePayload(latestDataRef.current, res)) setData(res);
+      if (!isSameReadablePayload(latestDataRef.current, res)) {
+        latestDataRef.current = res;
+        setData(res);
+        onLoadedRef.current?.({ sessionId: cleanId, markdown: res.markdown });
+      }
       setError('');
       setLoading(false);
-      onLoadedRef.current?.({ sessionId: cleanId, markdown: res.markdown });
     } catch (err: unknown) {
       if (!mountedRef.current || reqSeqRef.current !== mySeq || activeSidRef.current !== cleanId) return;
       setLoading(false);
       if (!silent || !latestDataRef.current) {
         setError(commonUtils.extractErrorMessage({ err, fallback: '加载可读审计详情失败' }));
       }
+    } finally {
+      if (mountedRef.current && reqSeqRef.current === mySeq) {
+        read.current.busy = false;
+        if (read.current.pending) {
+          read.current.pending = false;
+          void load(cleanId, false);
+        }
+      }
     }
   }, []);
 
   react.useEffect(() => {
-    setData(undefined); setError(''); setExpandedMap({});
     void loadReadableMd(props.sessionId, false);
-  }, [props.sessionId, loadReadableMd]);
-  react.useEffect(() => {
-    if (props.externalRefreshTick > 0) void loadReadableMd(props.sessionId, false);
   }, [props.externalRefreshTick, props.sessionId, loadReadableMd]);
   react.useEffect(() => {
+    const wasRunning = read.current.wasRunning;
+    read.current.wasRunning = props.isTargetRunning;
+    if (wasRunning && !props.isTargetRunning) void loadReadableMd(props.sessionId, false);
     if (!props.isTargetRunning || !props.sessionId.trim()) return undefined;
     const timerId = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -169,6 +187,7 @@ function SessionReadableMdPane(props: {
                       <div role="button" tabIndex={0} className="jb-prompt-snap-card__head" aria-expanded={expanded}
                         onClick={() => setExpandedMap((prev) => toggleKeyFlag(prev, snapKey))}
                         onKeyDown={(ev) => {
+                          if (ev.nativeEvent.isComposing || ev.target !== ev.currentTarget) return;
                           if (ev.key === 'Enter' || ev.key === ' ') {
                             ev.preventDefault(); setExpandedMap((prev) => toggleKeyFlag(prev, snapKey));
                           }
@@ -213,7 +232,7 @@ function SessionReadableMdPane(props: {
 // ======================================= 工作区右侧执行轨迹主分栏面板（SessionLogDrawer） =======================================
 
 /** 渲染工作区右侧单会话 20 位 ID 无遮罩按需执行轨迹分栏面板。 */
-export function SessionLogDrawer(): react.JSX.Element | null {
+export function SessionLogDrawer({ maxWidth }: { readonly maxWidth: number }): react.JSX.Element | null {
   const { message: antdMsg } = antd.App.useApp();
   const [branchExpandedIds, setBranchExpandedIds] = react.useState<Record<string, true>>({});
   const [detailExpandedIds, setDetailExpandedIds] = react.useState<Record<string, true>>({});
@@ -239,7 +258,10 @@ export function SessionLogDrawer(): react.JSX.Element | null {
     storageKey: viewMode === 'matrix' ? TRACE_MATRIX_WIDTH_KEY : TRACE_TIMELINE_WIDTH_KEY,
     defaultWidth: viewMode === 'matrix' ? DEFAULT_MATRIX_PANE_WIDTH : DEFAULT_TRACE_PANE_WIDTH,
     minWidth: MIN_TRACE_PANE_WIDTH,
-    getMaxWidth: () => Math.max(MIN_TRACE_PANE_WIDTH, Math.floor(window.innerWidth * MAX_TRACE_VIEWPORT_RATIO)),
+    getMaxWidth: () => {
+      if (window.innerWidth <= 960) return window.innerWidth;
+      return Math.min(maxWidth, Math.floor(window.innerWidth * MAX_TRACE_VIEWPORT_RATIO));
+    },
     edge: 'left', disabled: !open, expanded: isExpandedWide,
     expandedViewportRatio: EXPANDED_VIEWPORT_RATIO, onExitExpanded: () => setExpanded({ expanded: false }),
   });
@@ -267,12 +289,18 @@ export function SessionLogDrawer(): react.JSX.Element | null {
   }, [sessionId, traceRoots]);
   react.useEffect(() => {
     if (!open || !isTargetRunning) return undefined;
-    const timerId = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      void refreshSessionLog({ silent: true });
-    }, LIVE_LOG_POLL_MS);
-    return () => window.clearInterval(timerId);
-  }, [open, isTargetRunning, refreshSessionLog]);
+    let stopped = false;
+    let timerId: number;
+    const poll = async (): Promise<void> => {
+      if (!document.hidden) await refreshSessionLog({ silent: true });
+      if (!stopped) timerId = window.setTimeout(() => void poll(), LIVE_LOG_POLL_MS);
+    };
+    timerId = window.setTimeout(() => void poll(), LIVE_LOG_POLL_MS);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timerId);
+    };
+  }, [open, sessionId, isTargetRunning, refreshSessionLog]);
 
   const toggleBranch = react.useCallback((id: string) => setBranchExpandedIds((p) => toggleKeyFlag(p, id)), []);
   const toggleDetail = react.useCallback((id: string) => setDetailExpandedIds((p) => toggleKeyFlag(p, id)), []);
@@ -313,15 +341,15 @@ export function SessionLogDrawer(): react.JSX.Element | null {
   if (!open) return null;
 
   let paneClass = 'jb-trace-pane jb-trace-pane--open';
-  let resizerClass = 'jb-pane-resizer jb-pane-resizer--left jb-trace-pane__resizer';
-  if (traceResize.isResizing) { paneClass += ' is-resizing'; resizerClass += ' is-active'; }
+  const separator = paneResize.buildPaneResizerProps(traceResize, 'left', '拖动调整执行轨迹分栏宽度（双击恢复默认）');
+  if (traceResize.isResizing) paneClass += ' is-resizing';
   let bodyClass = 'jb-trace-pane__body';
   let sessionLogClass = 'jb-session-log';
   if (viewMode === 'matrix') {
     bodyClass += ' jb-trace-pane__body--matrix';
     sessionLogClass += ' jb-session-log--matrix';
   }
-  let expandBtnTip = '展开至大屏宽度（85% 视口），方便浏览宽链路矩阵表格';
+  let expandBtnTip = '展开至可用宽度，方便浏览链路矩阵表格';
   let expandBtnIcon = <antdIcons.FullscreenOutlined />;
   if (isExpandedWide) { expandBtnTip = '还原为上次轨迹分栏宽度'; expandBtnIcon = <antdIcons.FullscreenExitOutlined />; }
   const hasTraceData = traceRoots.length > 0 || logLines.length > 0;
@@ -337,9 +365,7 @@ export function SessionLogDrawer(): react.JSX.Element | null {
 
   return (
     <aside className={paneClass} style={{ width: traceResize.width }} aria-label="工作区会话右侧执行轨迹分栏面板">
-      <div className={resizerClass} role="separator" aria-orientation="vertical"
-        aria-label="拖动调整执行轨迹分栏宽度（双击恢复默认）" title="拖动调整宽度，双击恢复默认宽度"
-        onPointerDown={traceResize.handlePointerDown} onDoubleClick={traceResize.handleResetWidth} />
+      <div {...separator} className={`${separator.className} jb-trace-pane__resizer`} />
       <div className="jb-trace-pane__inner">
         <header className="jb-trace-pane__header">
           <div className="jb-session-log__title">
@@ -392,7 +418,7 @@ export function SessionLogDrawer(): react.JSX.Element | null {
             {viewMode !== 'readable' && !loadingLog && !hasTraceData && !logError && (
               <div className="jb-empty-hint">当前会话尚未产生执行轨迹记录。</div>)}
             {viewMode === 'readable' && (
-              <SessionReadableMdPane sessionId={sessionId} isTargetRunning={isTargetRunning}
+              <SessionReadableMdPane key={sessionId} sessionId={sessionId} isTargetRunning={isTargetRunning}
                 externalRefreshTick={readableRefreshTick} onMarkdownLoaded={setCachedReadableMd} />)}
             {hasTraceData && viewMode === 'timeline' && (
               <div className="jb-trace-tree-wrap">
@@ -412,14 +438,7 @@ export function SessionLogDrawer(): react.JSX.Element | null {
             {hasTraceData && viewMode === 'matrix' && (
               <stepCards.TraceMatrixView nodes={matrixNodes} onInspectPayload={inspectPayload}
                 onOpenLocation={handleOpenLocation} />)}
-            {hasTraceData && viewMode === 'raw' && (
-              <div className="jb-session-log__lines" role="log" aria-label="单会话原始轨迹日志">
-                {logLines.length === 0 && <div className="jb-empty-hint">当前仅有结构化 JSON 轨迹，尚无纯文本切片行。</div>}
-                {logLines.map((lineText, idx) => (
-                  <div key={`${String(idx)}-${lineText.slice(0, 24)}`} className="jb-log-line">
-                    <span className="jb-log-line__no">{String(idx + 1).padStart(3, ' ')}</span>
-                    <span className="jb-log-line__text">{lineText}</span></div>
-                ))}</div>)}</div></div></div>
+            {hasTraceData && viewMode === 'raw' && <RawLogLines lines={logLines} />}</div></div></div>
       <antd.Modal title={payloadModal ? `载荷快照：${payloadModal.title}` : '载荷快照'}
         open={payloadModal !== undefined} onCancel={() => setPayloadModal(undefined)} footer={null} width={680}>
         <pre className="jb-trace-json-pre">{payloadModal?.text ?? ''}</pre></antd.Modal>

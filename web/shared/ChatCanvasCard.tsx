@@ -12,7 +12,8 @@ import * as react from 'react';
 import * as reactDom from 'react-dom';
 import { useMapStore } from '../stores/MapStore.ts';
 import type * as canvasTypes from '../types/DomainTypes.ts';
-import * as commonUtils from '../utils/CommonUtils.ts';
+import * as copyFeedback from './CopyFeedback.ts';
+import * as overlay from './OverlayKeyboard.ts';
 import * as canvasEngine from './ChatCanvasParser.ts';
 import * as jimuFlow from './flow/JimuFlowCanvas.tsx';
 
@@ -42,14 +43,7 @@ function ChatCanvasNodeView(props: xyflow.NodeProps<ChatCanvasFlowNode>): react.
 const CHAT_CANVAS_NODE_TYPES: xyflow.NodeTypes = { chatCanvasNode: ChatCanvasNodeView };
 
 function CanvasFallbackCodeBlock(props: { readonly rawCode: string; readonly reason: string }): react.JSX.Element {
-  const { message: antdMsg } = antd.App.useApp();
-  const [copied, setCopied] = react.useState(false);
-  const handleCopy = async (): Promise<void> => {
-    const ok = await commonUtils.copyTextSafe({ text: props.rawCode });
-    if (!ok) return;
-    setCopied(true); void antdMsg.success('代码已复制到剪贴板');
-    window.setTimeout(() => setCopied(false), 1500);
-  };
+  const { copied, copy } = copyFeedback.useCopyFeedback(props.rawCode);
   return (
     <div className="jb-canvas-fallback" onClick={(ev) => ev.stopPropagation()}>
       <div className="jb-canvas-fallback__notice"><antdIcons.InfoCircleOutlined />
@@ -57,7 +51,10 @@ function CanvasFallbackCodeBlock(props: { readonly rawCode: string; readonly rea
       <div className="jb-pre-wrap">
         <antd.Button size="small" type="text" className="jb-pre-copy" aria-label="复制代码块"
           icon={copied ? <antdIcons.CheckOutlined /> : <antdIcons.CopyOutlined />}
-          onClick={(ev) => { ev.stopPropagation(); void handleCopy(); }} />
+          onClick={(ev) => {
+            ev.stopPropagation();
+            void copy({ text: props.rawCode, success: '代码已复制到剪贴板' });
+          }} />
         <pre><code>{props.rawCode}</code></pre></div></div>
   );
 }
@@ -77,16 +74,19 @@ export function ChatCanvasCard(props: ChatCanvasCardProps): react.JSX.Element {
 function ChatCanvasInteractiveBody(props: {
   readonly spec: canvasTypes.ChatCanvasSpec; readonly rawCode: string;
 }): react.JSX.Element {
-  const { message: antdMsg } = antd.App.useApp();
   const layout = react.useMemo(() => canvasEngine.computeChatCanvasLayout({ spec: props.spec }), [props.spec]);
   const formattedSource = react.useMemo(() => {
     try { return JSON.stringify(JSON.parse(props.rawCode), null, 2); } catch { return props.rawCode; }
   }, [props.rawCode]);
 
-  const [viewMode, setViewMode] = react.useState<'canvas' | 'source'>('canvas');
+  const [inlineMode, setInlineMode] = react.useState<'canvas' | 'source'>('canvas');
+  const [fullscreenMode, setFullscreenMode] = react.useState<'canvas' | 'source'>('canvas');
   const [isFullscreen, setIsFullscreen] = react.useState(false);
+  const returnFocusRef = react.useRef<HTMLElement | null>(null);
   const [inFocusDock, setInFocusDock] = react.useState(false);
-  const [copiedSource, setCopiedSource] = react.useState(false);
+  const { copied: copiedSource, copy } = copyFeedback.useCopyFeedback(props.rawCode);
+  const [canProject, setCanProject] = react.useState(false);
+  const dialogRef = react.useRef<HTMLDivElement | null>(null);
   const [zoom, setZoom] = react.useState(1);
   const [inlineCardWidth, setInlineCardWidth] = react.useState(680);
   const [windowHeight, setWindowHeight] = react.useState(() => (
@@ -100,6 +100,7 @@ function ChatCanvasInteractiveBody(props: {
     const el = inlineCardRef.current;
     if (!el) return undefined;
     setInFocusDock(el.closest('.jb-focus-dock') !== null);
+    setCanProject(el.closest('.jb-chat-stage') !== null);
     if (typeof ResizeObserver === 'undefined') return undefined;
     const obs = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect.width;
@@ -110,12 +111,15 @@ function ChatCanvasInteractiveBody(props: {
   }, []);
 
   const openOnMainCanvas = (): void => {
-    useMapStore.getState().setWorkspaceView({ view: 'focus' });
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('jb:ui-command', {
-        detail: { workspaceView: 'focus', focusDiagramTitle: layout.title, at: Date.now() },
-      }));
-    }
+    const el = inlineCardRef.current;
+    const botId = el?.closest<HTMLElement>('[data-chat-stream]')?.dataset.chatStream;
+    const entryId = el?.closest<HTMLElement>('[data-chat-entry]')?.dataset.chatEntry;
+    if (!botId) return;
+    const diagram: canvasEngine.ExtractedChatDiagram = {
+      id: `project:${String(Date.now())}`, entryId, title: layout.title, kind: props.spec.type,
+      rawCode: props.rawCode.trim(), spec: props.spec, timestamp: Date.now(),
+    };
+    useMapStore.setState({ workspaceView: 'focus', pendingDiagram: { botId, diagram } });
   };
 
   react.useEffect(() => {
@@ -125,11 +129,13 @@ function ChatCanvasInteractiveBody(props: {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  react.useEffect(() => {
-    if (!isFullscreen || typeof window === 'undefined') return undefined;
-    const onKeyDown = (ev: KeyboardEvent): void => { if (ev.key === 'Escape') setIsFullscreen(false); };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+  overlay.useOverlayKeyboard({ open: isFullscreen, onClose: () => setIsFullscreen(false), ref: dialogRef });
+  react.useLayoutEffect(() => {
+    // 原卡片解除 inert 后再归还焦点，避免浏览器在切入全屏时已先清空 activeElement。
+    if (isFullscreen) return;
+    const trigger = returnFocusRef.current;
+    returnFocusRef.current = null;
+    if (trigger?.isConnected) trigger.focus({ preventScroll: true });
   }, [isFullscreen]);
 
   const rfNodes = react.useMemo<ChatCanvasFlowNode[]>(() => layout.nodes.map((node) => ({
@@ -137,15 +143,22 @@ function ChatCanvasInteractiveBody(props: {
   })), [layout.nodes]);
 
   const rfEdges = react.useMemo<xyflow.Edge[]>(() => layout.edges.map((edge) => {
+    const isNeg = edge.polarity === '-' || edge.isBackEdge;
+    const isPos = !isNeg && edge.polarity === '+';
+    let stroke = 'var(--jb-accent-border)';
+    if (isNeg) stroke = 'var(--jb-warn)';
+    else if (isPos) stroke = 'var(--jb-cyan)';
     let markerEnd: xyflow.EdgeMarkerType | undefined;
-    if (edge.hasArrow) markerEnd = { type: xyflow.MarkerType.ArrowClosed, width: 16, height: 16 };
+    if (edge.hasArrow) markerEnd = { type: xyflow.MarkerType.ArrowClosed, width: 16, height: 16, color: stroke };
+    const edgeType = layout.kind === 'flowchart' || layout.kind === 'causal' ? 'smoothstep' : 'default';
     return {
       id: edge.id, source: edge.source, target: edge.target,
-      type: layout.kind === 'flowchart' ? 'smoothstep' : 'default',
+      type: edgeType,
       label: edge.label || undefined, animated: edge.isBackEdge, markerEnd,
       style: {
-        stroke: edge.isBackEdge ? 'var(--jb-warn)' : 'var(--jb-accent-border)',
-        strokeWidth: 1.6, strokeDasharray: edge.isBackEdge ? '5 4' : undefined,
+        stroke,
+        strokeWidth: isNeg || isPos ? 1.8 : 1.6,
+        strokeDasharray: isNeg ? '5 4' : undefined,
       },
     };
   }), [layout.edges, layout.kind]);
@@ -154,16 +167,25 @@ function ChatCanvasInteractiveBody(props: {
     bounds: layout.bounds, containerWidth: inlineCardWidth, viewportHeight: windowHeight,
   }), [layout.bounds, inlineCardWidth, windowHeight]);
 
-  const handleCopySource = async (): Promise<void> => {
-    const ok = await commonUtils.copyTextSafe({ text: formattedSource });
-    if (!ok) return;
-    setCopiedSource(true); void antdMsg.success('画布 JSON 已复制');
-    window.setTimeout(() => setCopiedSource(false), 1500);
-  };
-
   const renderCard = (fullscreen: boolean): react.JSX.Element => {
-    const isFlow = layout.kind === 'flowchart';
-    const badgeCls = `jb-canvas-card__badge jb-canvas-card__badge--${isFlow ? 'flowchart' : 'mindmap'}`;
+    const viewMode = fullscreen ? fullscreenMode : inlineMode;
+    const setViewMode = fullscreen ? setFullscreenMode : setInlineMode;
+    const toggleFullscreen = (event: react.MouseEvent<HTMLElement>): void => {
+      if (!fullscreen) {
+        returnFocusRef.current = event.currentTarget;
+        setFullscreenMode(inlineMode);
+      }
+      setIsFullscreen(!fullscreen);
+    };
+    const isFlow = layout.kind === 'flowchart' || layout.kind === 'causal';
+    const isCausal = layout.kind === 'causal';
+    let badgeVariant = 'mindmap';
+    if (isCausal) badgeVariant = 'causal';
+    else if (isFlow) badgeVariant = 'flowchart';
+    const badgeCls = `jb-canvas-card__badge jb-canvas-card__badge--${badgeVariant}`;
+    let kindBadgeText = '🧠 思维导图';
+    if (isCausal) kindBadgeText = '🔄 因果回路';
+    else if (isFlow) kindBadgeText = '🔀 流程图';
     let statsText = `${String(layout.nodeCount)} 节点`;
     if (isFlow) statsText += ` · ${String(layout.edgeCount)} 连线`;
     const cardCls = `jb-canvas-card jb-canvas-card--${fullscreen ? 'fullscreen' : 'inline'}`;
@@ -183,14 +205,14 @@ function ChatCanvasInteractiveBody(props: {
         <div ref={inlineCardRef} className="jb-canvas-card jb-canvas-card--projected"
           onClick={(ev) => ev.stopPropagation()}>
           <div className="jb-canvas-card__meta">
-            <span className={badgeCls}>{isFlow ? '🔀 流程图' : '🧠 思维导图'}</span>
+            <span className={badgeCls}>{kindBadgeText}</span>
             <span className="jb-canvas-card__title" title={layout.title}>{layout.title}</span>
             <span className="jb-canvas-card__stats">{statsText} · 已在主画布展开</span></div>
           <div className="jb-canvas-card__tools">
             <antd.Button size="small" type="primary" ghost icon={<antdIcons.AimOutlined />}
               onClick={openOnMainCanvas}>定位画布</antd.Button>
             <antd.Button size="small" type="text" icon={srcIcon} onClick={() => setViewMode('source')}>源码</antd.Button>
-            <antd.Button size="small" type="text" icon={fsIcon} onClick={() => setIsFullscreen(true)}>全屏</antd.Button>
+            <antd.Button size="small" type="text" icon={fsIcon} onClick={toggleFullscreen}>全屏</antd.Button>
           </div></div>
       );
     }
@@ -199,11 +221,11 @@ function ChatCanvasInteractiveBody(props: {
       <div ref={cardRef} className={cardCls} style={cardStyle} onClick={(ev) => ev.stopPropagation()}>
         <header className="jb-canvas-card__head">
           <div className="jb-canvas-card__meta">
-            <span className={badgeCls}>{isFlow ? '🔀 流程图' : '🧠 思维导图'}</span>
+            <span className={badgeCls}>{kindBadgeText}</span>
             <span className="jb-canvas-card__title" title={layout.title}>{layout.title}</span>
             <span className="jb-canvas-card__stats">{statsText}</span></div>
           <div className="jb-canvas-card__tools">
-            {!fullscreen && <antd.Tooltip title="切到主画布直接展开并居中查看">
+            {!fullscreen && canProject && <antd.Tooltip title="切到主画布直接展开并居中查看">
               <antd.Button size="small" type="text" icon={<antdIcons.NodeIndexOutlined />}
                 onClick={openOnMainCanvas}>画布展开</antd.Button></antd.Tooltip>}
             {viewMode === 'canvas' && (<>
@@ -217,7 +239,8 @@ function ChatCanvasInteractiveBody(props: {
                 icon={<antdIcons.AimOutlined />} onClick={() => flowHandleRef.current?.fitView()}>居中适应</antd.Button>
               </antd.Tooltip></>)}
             {viewMode === 'source' && <antd.Tooltip title="复制画布 JSON 源码">
-              <antd.Button size="small" type="text" onClick={() => void handleCopySource()}
+              <antd.Button size="small" type="text"
+                onClick={() => void copy({ text: formattedSource, success: '画布 JSON 已复制' })}
                 icon={copyIcon}>复制</antd.Button></antd.Tooltip>}
             <antd.Tooltip title="在交互画布与原始 JSON 源码之间切换">
               <antd.Button size="small" type="text" icon={srcIcon}
@@ -225,31 +248,31 @@ function ChatCanvasInteractiveBody(props: {
                 {viewMode === 'source' ? '画布' : '源码'}</antd.Button></antd.Tooltip>
             <antd.Tooltip title={fsTooltip}>
               <antd.Button size="small" type="primary" ghost={!fullscreen} className="jb-canvas-card__fs-btn"
-                icon={fsIcon} onClick={() => setIsFullscreen((f) => !f)}>
+                icon={fsIcon} onClick={toggleFullscreen}>
                 {fullscreen ? '退出全屏' : '全屏放大'}</antd.Button></antd.Tooltip>
           </div></header>
 
         {viewMode === 'source' && <div className="jb-canvas-source"><pre><code>{formattedSource}</code></pre></div>}
-        {viewMode === 'canvas' && <div className="jb-canvas-stage" style={{ flex: '1 1 auto', minHeight: 0 }}>
-          <jimuFlow.JimuFlowCanvas<ChatCanvasFlowNode> nodes={rfNodes} edges={rfEdges}
-            nodeTypes={CHAT_CANVAS_NODE_TYPES} zoomOnScroll={fullscreen} preventScrolling={fullscreen}
-            minZoom={canvasEngine.CANVAS_MIN_SCALE} maxZoom={canvasEngine.CANVAS_MAX_SCALE}
-            autoFitKey={fitKey} onZoomChange={setZoom}
-            onPaneDoubleClick={() => flowHandleRef.current?.fitView()} onReady={handleReady} /></div>}
+        {viewMode === 'canvas' && (fullscreen || !isFullscreen) && (
+          <div className="jb-canvas-stage" style={{ flex: '1 1 auto', minHeight: 0 }}>
+            <jimuFlow.JimuFlowCanvas<ChatCanvasFlowNode> nodes={rfNodes} edges={rfEdges}
+              nodeTypes={CHAT_CANVAS_NODE_TYPES} zoomOnScroll={fullscreen} preventScrolling={fullscreen}
+              minZoom={canvasEngine.CANVAS_MIN_SCALE} maxZoom={canvasEngine.CANVAS_MAX_SCALE}
+              autoFitKey={fitKey} onZoomChange={setZoom}
+              onPaneDoubleClick={() => flowHandleRef.current?.fitView()} onReady={handleReady} /></div>)}
       </div>
     );
   };
 
-  if (isFullscreen && typeof document !== 'undefined') {
-    return (<>
-      <div className="jb-canvas-card jb-canvas-card--inline jb-canvas-card--placeholder">
-        <span>画布正在全屏查看中…（按 Esc 退出）</span>
-        <antd.Button size="small" onClick={() => setIsFullscreen(false)}>退出全屏</antd.Button>
-      </div>
-      {reactDom.createPortal(
-        <div className="jb-canvas-fullscreen-portal" role="dialog" aria-modal="true" aria-label={layout.title}>
+  // 原卡片和触发按钮保持挂载，避免虚拟列表高度跳变，并为关闭时的焦点回退保留节点。
+  return (
+    <>
+      <div inert={isFullscreen} className="jb-canvas-inline-slot">{renderCard(false)}</div>
+      {isFullscreen && reactDom.createPortal(
+        <div ref={dialogRef} className="jb-canvas-fullscreen-portal" role="dialog"
+          aria-modal="true" aria-label={layout.title} tabIndex={-1}>
           {renderCard(true)}</div>, document.body,
-      )}</>);
-  }
-  return renderCard(false);
+      )}
+    </>
+  );
 }

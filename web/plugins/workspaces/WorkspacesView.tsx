@@ -6,8 +6,10 @@
  * 4. 挂载方：web/App.tsx。
  */
 import { Drawer } from 'antd';
-import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'react';
-import { usePaneResize } from '../../shared/PaneResizeHook.ts';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from 'react';
+import {
+  buildPaneResizerProps, DEFAULT_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, useCompactSidebar, usePaneResize,
+} from '../../shared/PaneResizeHook.ts';
 import { SessionLogDrawer } from '../../shared/SessionLogDrawer.tsx';
 import { switchActiveBot, useChatStore } from '../../flow.ts';
 import { useMapStore } from '../../stores/MapStore.ts';
@@ -41,18 +43,33 @@ export function WorkspacesView(props: WorkspacesViewProps): JSX.Element {
   // 1. 挂载可拖宽侧栏与跨 Store 订阅
   const [focusForkTick, setFocusForkTick] = useState(0);
   const lastBadgeSyncRef = useRef('');
+  const compact = useCompactSidebar();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [availableWidth, setAvailableWidth] = useState(window.innerWidth);
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const measure = (): void => setAvailableWidth(container.clientWidth);
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    measure();
+    return () => observer.disconnect();
+  }, []);
+  const log = useSessionLogStore();
+  const traceReserve = log.open && window.innerWidth > 960 ? 360 : 0;
   const resize = usePaneResize({
-    storageKey: WS_SIDEBAR_WIDTH_STORAGE_KEY, defaultWidth: 312, minWidth: 260, getMaxWidth: () => 520, edge: 'right',
+    storageKey: WS_SIDEBAR_WIDTH_STORAGE_KEY, defaultWidth: DEFAULT_SIDEBAR_WIDTH,
+    minWidth: MIN_SIDEBAR_WIDTH, edge: 'right', disabled: compact,
+    getMaxWidth: () => Math.min(MAX_SIDEBAR_WIDTH, availableWidth - traceReserve - 320),
   });
 
   const stopSessionById = useChatStore((s) => s.stopSessionById);
   const locateSessionInStream = useChatStore((s) => s.locateSessionInStream);
   const setWorkspaceView = useMapStore((s) => s.setWorkspaceView);
   const setActiveNav = useUiStore((s) => s.setActiveNav);
-  const log = useSessionLogStore();
   const ws = useWorkspaceStore();
 
-  const wsIdsKey = ws.workspaces.map((w) => w.id).join(',');
+  const wsIdsKey = ws.workspaces.map((w) => w.id).join(',') || ws.selectedWorkspaceId;
 
 
   // 2. 维持全部工作区树形目录并行加载、2 秒静默轮询与运行徽标同步
@@ -63,25 +80,20 @@ export function WorkspacesView(props: WorkspacesViewProps): JSX.Element {
   }, [log.open, ws.selectedNodeId, log.targetSessionId, log.closeSessionLog]);
 
   useEffect(() => {
-    if (wsIdsKey.length > 0) void ws.loadAllWorkspaceMaps({ silent: false });
-  }, [wsIdsKey, ws.loadAllWorkspaceMaps]);
-
-  useEffect(() => {
-    if (ws.selectedWorkspaceId.length > 0 && ws.mapsByWorkspaceId[ws.selectedWorkspaceId] === undefined) {
-      void ws.loadWorkspaceMap({ workspaceId: ws.selectedWorkspaceId, silent: false });
-    }
-  }, [ws.selectedWorkspaceId, ws.mapsByWorkspaceId, ws.loadWorkspaceMap]);
-
-  useEffect(() => {
-    if (wsIdsKey.length === 0 && ws.selectedWorkspaceId.length === 0) return undefined;
-    const timerId = window.setInterval(() => {
-      if (wsIdsKey.length > 0) void ws.loadAllWorkspaceMaps({ silent: true });
-      else if (ws.selectedWorkspaceId.length > 0) {
-        void ws.loadWorkspaceMap({ workspaceId: ws.selectedWorkspaceId, silent: true });
-      }
-    }, WS_MAP_LIVE_POLL_MS);
-    return () => window.clearInterval(timerId);
-  }, [wsIdsKey, ws.selectedWorkspaceId, ws.loadAllWorkspaceMaps, ws.loadWorkspaceMap]);
+    if (!wsIdsKey) return;
+    let stopped = false;
+    const timers = new Map<string, number>();
+    const poll = async (workspaceId: string, silent: boolean): Promise<void> => {
+      await ws.loadWorkspaceMap({ workspaceId, silent });
+      if (stopped) return;
+      timers.set(workspaceId, window.setTimeout(() => void poll(workspaceId, true), WS_MAP_LIVE_POLL_MS));
+    };
+    for (const id of wsIdsKey.split(',')) void poll(id, false);
+    return () => {
+      stopped = true;
+      for (const timer of timers.values()) window.clearTimeout(timer);
+    };
+  }, [wsIdsKey, ws.loadWorkspaceMap]);
 
   const selectedWs = useMemo(
     () => ws.workspaces.find((it) => it.id === ws.selectedWorkspaceId),
@@ -92,7 +104,7 @@ export function WorkspacesView(props: WorkspacesViewProps): JSX.Element {
     if (selectedWs === undefined || ws.mapSnapshot?.workspaceId !== ws.selectedWorkspaceId) return;
     const mapRunning = ws.mapSnapshot.nodes.filter((n) => n.state === 'running').length;
     if (mapRunning === selectedWs.runningCount) { lastBadgeSyncRef.current = ''; return; }
-    const syncKey = `${ws.selectedWorkspaceId}:${String(ws.mapSnapshot.generatedAt)}:${String(mapRunning)}`;
+    const syncKey = `${ws.selectedWorkspaceId}:${String(selectedWs.runningCount)}:${String(mapRunning)}`;
     if (lastBadgeSyncRef.current === syncKey) return;
     lastBadgeSyncRef.current = syncKey;
     void ws.loadWorkspaces({ silent: true });
@@ -154,25 +166,26 @@ export function WorkspacesView(props: WorkspacesViewProps): JSX.Element {
   }, [stopSessionById, ws.selectedWorkspaceId, ws.loadWorkspaceMap, ws.loadWorkspaces]);
 
   let sidebarClass = 'jb-sidebar jb-ws-left-pane';
-  let resizerClass = 'jb-pane-resizer jb-pane-resizer--right';
-  if (resize.isResizing) { sidebarClass += ' is-resizing'; resizerClass += ' is-active'; }
+  if (resize.isResizing) sidebarClass += ' is-resizing';
+  const separator = buildPaneResizerProps(resize, 'right', '拖动调整工作区侧栏宽度（双击恢复默认）');
+  const traceWidth = availableWidth - (compact ? 0 : resize.width) - 320;
 
 
   // 4. 渲染桌面/移动工作区侧栏、右侧真多轮对话主舞台与文件/轨迹抽屉
   return (
-    <div className="jb-workspace">
-      <aside className={sidebarClass} style={{ width: resize.width, flexBasis: resize.width }}
-        aria-label="工作区与树形会话目录侧边栏">
-        <WorkspaceSidebar onForkNode={handleForkNode} />
-        <div className={resizerClass} role="separator" aria-orientation="vertical"
-          aria-label="拖动调整工作区侧栏宽度（双击恢复默认）" title="拖动调整工作区侧栏宽度，双击恢复默认"
-          onPointerDown={resize.handlePointerDown} onDoubleClick={resize.handleResetWidth} />
-      </aside>
-      <Drawer title="工作区与会话目录" placement="left" size={312} open={props.mobileSidebarOpen}
-        onClose={props.onCloseMobileSidebar}
-        styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', height: '100%' } }}>
-        <WorkspaceSidebar onForkNode={handleForkNode} onAfterSelect={props.onCloseMobileSidebar} />
-      </Drawer>
+    <div className="jb-workspace" ref={containerRef}>
+      {!compact && (
+        <aside className={sidebarClass} style={{ width: resize.width, flexBasis: resize.width }}
+          aria-label="工作区与树形会话目录侧边栏">
+          <WorkspaceSidebar onForkNode={handleForkNode} />
+          <div {...separator} />
+        </aside>)}
+      {compact && (
+        <Drawer title="工作区与会话目录" placement="left" size={312} open={props.mobileSidebarOpen}
+          onClose={props.onCloseMobileSidebar}
+          styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', height: '100%' } }}>
+          <WorkspaceSidebar onForkNode={handleForkNode} onAfterSelect={props.onCloseMobileSidebar} />
+        </Drawer>)}
       <WorkspaceSessionChatPane
         workspaceId={ws.selectedWorkspaceId} workspaceTitle={selectedWs?.name ?? '工作区'}
         workspaceRelPath={selectedWs?.rootRelPath ?? ''} defaultBotId={selectedWs?.defaultBotId ?? ''}
@@ -181,7 +194,7 @@ export function WorkspacesView(props: WorkspacesViewProps): JSX.Element {
         onInspectLog={handleInspectLog} onStopSession={handleStopNode}
       />
       <WorkspaceFilesDrawer />
-      {ws.selectedNodeId.length > 0 && <SessionLogDrawer />}
+      {ws.selectedNodeId.length > 0 && <SessionLogDrawer maxWidth={traceWidth} />}
     </div>
   );
 }

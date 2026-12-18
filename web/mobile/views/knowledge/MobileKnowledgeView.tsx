@@ -4,10 +4,11 @@
  * 2. 点击任意文档进入全屏 Markdown 阅读模式，适合手机端查阅深度复盘与精华帖原文。
  */
 import * as I from '@ant-design/icons';
-import { Empty, Input, Spin } from 'antd';
-import { useCallback, useEffect, useMemo, useState, type JSX } from 'react';
+import { App, Empty, Input, Spin } from 'antd';
+import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'react';
 import { fetchKbDocs } from '../../../core/ApiClient.ts';
 import { MarkdownBody } from '../../../shared/MarkdownBody.tsx';
+import * as links from '../../../utils/CommonUtils.ts';
 import { useBotStore } from '../../../stores/BotStore.ts';
 
 type KbDocItem = Awaited<ReturnType<typeof fetchKbDocs>>['items'][number];
@@ -32,19 +33,52 @@ export default function MobileKnowledgeView(props: { readonly refreshTick?: numb
   const [loading, setLoading] = useState(true);
   const [docs, setDocs] = useState<readonly KbDocItem[]>([]);
   const [query, setQuery] = useState('');
-  const [activeDoc, setActiveDoc] = useState<KbDocItem>();
+  const [activeDocId, setActiveDocId] = useState(() => links.readDeepLinkFromSearch().doc ?? '');
+  useEffect(() => {
+    const applyLink = (): void => {
+      const link = links.readDeepLinkFromSearch();
+      if (link.nav === 'knowledge') setActiveDocId(link.doc ?? '');
+    };
+    window.addEventListener(links.DEEP_LINK_EVENT, applyLink);
+    window.addEventListener('popstate', applyLink);
+    return () => {
+      window.removeEventListener(links.DEEP_LINK_EVENT, applyLink);
+      window.removeEventListener('popstate', applyLink);
+    };
+  }, []);
+  const openDoc = (doc: string): void => {
+    setActiveDocId(doc);
+    links.syncDeepLinkToUrl({ nav: 'knowledge', doc });
+  };
+  const activeDoc = docs.find((doc) => doc.id === activeDocId);
+  const reqSeq = useRef(0);
+  const cache = useRef(new Map<string, Awaited<ReturnType<typeof fetchKbDocs>>>());
+  const { message } = App.useApp();
 
   const loadDocs = useCallback(async (): Promise<void> => {
+    const request = ++reqSeq.current;
     setLoading(true);
-    try {
-      const botIds = bots.length > 0 ? bots.map((b) => b.id) : ['xiaohe'];
-      const tasks = botIds.map((botId) => fetchKbDocs({ botId, silent: true }).catch(() => undefined));
-      const results = await Promise.all(tasks);
-      setDocs(mergeKbDocs(results));
-    } finally { setLoading(false); }
-  }, [bots]);
+    const botIds = bots.length > 0 ? bots.map((bot) => bot.id) : ['all'];
+    const results = await Promise.allSettled(botIds.map((botId) => fetchKbDocs({ botId, silent: true })));
+    if (request !== reqSeq.current) return;
+    const snapshots = botIds.map((botId, index) => {
+      const result = results[index];
+      if (result?.status === 'fulfilled') cache.current.set(botId, result.value);
+      return cache.current.get(botId);
+    });
+    if (results.some((result) => result.status === 'rejected')) {
+      void message.warning('部分知识库读取失败，保留上次成功结果');
+    }
+    const merged = mergeKbDocs(snapshots);
+    setDocs(merged);
+    setActiveDocId((id) => merged.some((doc) => doc.id === id) ? id : '');
+    setLoading(false);
+  }, [bots, message]);
 
-  useEffect(() => { void loadDocs(); }, [loadDocs, props.refreshTick]);
+  useEffect(() => {
+    void loadDocs();
+    return () => { reqSeq.current += 1; };
+  }, [loadDocs, props.refreshTick]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -58,7 +92,7 @@ export default function MobileKnowledgeView(props: { readonly refreshTick?: numb
     return (
       <div className="jb-m-mt-detail">
         <div className="jb-m-mt-detail__bar">
-          <button type="button" className="jb-m-mt-back" onClick={() => setActiveDoc(undefined)}>
+          <button type="button" className="jb-m-mt-back" onClick={() => openDoc('')}>
             <I.LeftOutlined /> 返回列表
           </button>
           {activeDoc.category && <span className="jb-m-mt-tag is-axiom">{activeDoc.category}</span>}
@@ -81,7 +115,7 @@ export default function MobileKnowledgeView(props: { readonly refreshTick?: numb
       {filtered.length > 0 && (
         <div className="jb-m-mt-list">
           {filtered.map((doc) => (
-            <button key={doc.id} type="button" className="jb-m-kb-item" onClick={() => setActiveDoc(doc)}>
+            <button key={doc.id} type="button" className="jb-m-kb-item" onClick={() => openDoc(doc.id)}>
               <div className="jb-m-kb-item__head">
                 <span className="jb-m-kb-item__title">{doc.title}</span>
                 <I.RightOutlined className="jb-m-mt-card__arrow" />

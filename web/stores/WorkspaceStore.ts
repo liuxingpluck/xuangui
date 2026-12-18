@@ -25,6 +25,7 @@ interface WorkspaceStoreState {
   readonly mapsByWorkspaceId: Readonly<Record<string, domainTypes.WorkspaceSessionMapSnapshot>>;
   readonly loadingMap: boolean; readonly mapError: string; readonly selectedNodeId: string;
   readonly inSessionView: boolean; readonly searchKeyword: string; readonly includeArchived: boolean;
+  readonly navigationRevision: number; /** 每次选择或离开会话后递增，阻止旧回执覆盖新导航 */
   readonly filesDrawerOpen: boolean; readonly filesPath: string;
   readonly filesEntries: readonly domainTypes.WorkspaceFileEntry[];
   readonly filesTruncated: boolean; readonly loadingFiles: boolean; readonly filesError: string;
@@ -52,11 +53,29 @@ interface WorkspaceStoreState {
 
 let wsListSeq = 0;
 let wsMapSeq = 0;
-let wsAllMapsSeq = 0;
-let latestNonSilentAllSeq = 0;
 let wsFilesSeq = 0;
 const latestSeqByWsId = new Map<string, number>();
 const inFlightMapByKey = new Map<string, { readonly seq: number; readonly promise: Promise<void> }>();
+const snapshotVersions = new WeakMap<domainTypes.WorkspaceSessionMapSnapshot, string>();
+
+
+/** 生成时间每次都会变化，按实际树数据比较，复用旧快照时无需重新序列化。 */
+function getSnapshotVersion(snapshot: domainTypes.WorkspaceSessionMapSnapshot): string {
+  const known = snapshotVersions.get(snapshot);
+  if (known !== undefined) return known;
+  const { ok, workspaceId, count, archivedCount, nodes, edges } = snapshot;
+  const version = JSON.stringify([ok, workspaceId, count, archivedCount, nodes, edges]);
+  snapshotVersions.set(snapshot, version);
+  return version;
+}
+
+
+/** 写成功后丢弃写前快照，不能让旧请求在新请求开始前覆盖乐观节点。 */
+function invalidateMap(workspaceId: string): void {
+  latestSeqByWsId.delete(workspaceId);
+  inFlightMapByKey.delete(`${workspaceId}::1`);
+  inFlightMapByKey.delete(`${workspaceId}::0`);
+}
 
 const closeLogIfDifferent = (keepSessionId?: string): void => {
   const log = sessionLogStoreMod.useSessionLogStore.getState();
@@ -114,7 +133,8 @@ function applyPatchToSnap(
 export const useWorkspaceStore = zustand.create<WorkspaceStoreState>((set, get) => ({
   workspaces: [], selectedWorkspaceId: commonUtils.readStorageString({ key: SELECTED_WORKSPACE_KEY }).trim(),
   loadingWorkspaces: false, mapSnapshot: undefined, mapsByWorkspaceId: {}, loadingMap: false, mapError: '',
-  selectedNodeId: '', inSessionView: false, searchKeyword: '', includeArchived: false, filesDrawerOpen: false,
+  selectedNodeId: '', inSessionView: false, navigationRevision: 0, searchKeyword: '', includeArchived: false,
+  filesDrawerOpen: false,
   filesPath: '.', filesEntries: [], filesTruncated: false, loadingFiles: false, filesError: '',
 
   async loadWorkspaces(input): Promise<string> {
@@ -127,8 +147,12 @@ export const useWorkspaceStore = zustand.create<WorkspaceStoreState>((set, get) 
       const cur = get().selectedWorkspaceId;
       let resolvedId = list[0]?.id ?? '';
       if (cur && list.some((w) => w.id === cur)) resolvedId = cur;
-      if (resolvedId) commonUtils.writeStorageString({ key: SELECTED_WORKSPACE_KEY, value: resolvedId });
-      set({ workspaces: list, selectedWorkspaceId: resolvedId, loadingWorkspaces: false });
+      if (cur !== resolvedId) get().selectWorkspace({ workspaceId: resolvedId });
+      if (JSON.stringify(list) !== JSON.stringify(get().workspaces)) {
+        set({ workspaces: list, loadingWorkspaces: false });
+      } else if (get().loadingWorkspaces) {
+        set({ loadingWorkspaces: false });
+      }
       return resolvedId;
     } catch {
       if (mySeq === wsListSeq) set({ loadingWorkspaces: false });
@@ -138,16 +162,16 @@ export const useWorkspaceStore = zustand.create<WorkspaceStoreState>((set, get) 
 
   selectWorkspace(input): void {
     const id = input.workspaceId.trim();
-    if (!id || id === get().selectedWorkspaceId) return;
+    if (id === get().selectedWorkspaceId) return;
     commonUtils.writeStorageString({ key: SELECTED_WORKSPACE_KEY, value: id });
     wsFilesSeq += 1;
     closeLogIfDifferent();
     set({
       selectedWorkspaceId: id, selectedNodeId: '', inSessionView: false, mapSnapshot: get().mapsByWorkspaceId[id],
+      navigationRevision: get().navigationRevision + 1, filesDrawerOpen: false,
       loadingMap: false, mapError: '', filesPath: '.', filesEntries: [], filesTruncated: false,
       loadingFiles: false, filesError: '',
     });
-    if (get().filesDrawerOpen) void get().loadWorkspaceFiles({ workspaceId: id, subPath: '.' });
   },
 
   async createWorkspace(input): Promise<domainTypes.WorkspaceSummary> {
@@ -172,11 +196,8 @@ export const useWorkspaceStore = zustand.create<WorkspaceStoreState>((set, get) 
     const mySeq = ++wsMapSeq;
     latestSeqByWsId.set(cleanId, mySeq);
     if (!silent && cleanId === get().selectedWorkspaceId) set({ loadingMap: true, mapError: '' });
-    const checkStale = (): boolean => {
-      const stale = latestSeqByWsId.get(cleanId) !== mySeq || get().includeArchived !== includeArchived;
-      if (stale && !silent && cleanId === get().selectedWorkspaceId) set({ loadingMap: false });
-      return stale;
-    };
+    const checkStale = (): boolean => latestSeqByWsId.get(cleanId) !== mySeq
+      || get().includeArchived !== includeArchived;
     const promise = (async (): Promise<void> => {
       try {
         const data = await apiClient.fetchWorkspaceSessionMap({
@@ -184,8 +205,14 @@ export const useWorkspaceStore = zustand.create<WorkspaceStoreState>((set, get) 
         });
         if (checkStale()) return;
         set((s) => {
+          const prior = s.mapsByWorkspaceId[cleanId];
+          if (prior && getSnapshotVersion(prior) === getSnapshotVersion(data)) {
+            const busy = s.loadingMap || s.mapError.length > 0;
+            if (cleanId === s.selectedWorkspaceId && busy) return { loadingMap: false, mapError: '' };
+            return s;
+          }
           const nextMaps = { ...s.mapsByWorkspaceId, [cleanId]: data };
-          if (cleanId === s.selectedWorkspaceId || !s.selectedWorkspaceId) {
+          if (cleanId === s.selectedWorkspaceId) {
             return { mapsByWorkspaceId: nextMaps, mapSnapshot: data, loadingMap: false, mapError: '' };
           }
           return { mapsByWorkspaceId: nextMaps };
@@ -207,51 +234,24 @@ export const useWorkspaceStore = zustand.create<WorkspaceStoreState>((set, get) 
     const silent = input?.silent === true;
     const wsList = get().workspaces;
     if (wsList.length === 0 || (silent && typeof document !== 'undefined' && document.hidden)) return;
-    const includeArch = input?.includeArchived ?? get().includeArchived;
-    const mySeq = ++wsAllMapsSeq;
-    if (!silent) { latestNonSilentAllSeq = mySeq; set({ loadingMap: true, mapError: '' }); }
-    const results = await Promise.all(wsList.map(async (ws) => {
-      try {
-        const snap = await apiClient.fetchWorkspaceSessionMap({
-          workspaceId: ws.id, limit: 200, includeArchived: includeArch, silent,
-        });
-        return { wsId: ws.id, snap, errorMsg: '' };
-      } catch (err: unknown) {
-        const errorMsg = commonUtils.extractErrorMessage({ err, fallback: '拉取工作区会话目录失败' });
-        return { wsId: ws.id, snap: undefined, errorMsg };
-      }
-    }));
-    if (mySeq !== wsAllMapsSeq || get().includeArchived !== includeArch) {
-      if (mySeq === latestNonSilentAllSeq) set({ loadingMap: false });
-      return;
-    }
-    set((s) => {
-      const nextMaps = { ...s.mapsByWorkspaceId };
-      let selectedErr = '';
-      for (const r of results) {
-        if (r.snap) nextMaps[r.wsId] = r.snap;
-        else if (r.wsId === s.selectedWorkspaceId && r.errorMsg) selectedErr = r.errorMsg;
-      }
-      return {
-        mapsByWorkspaceId: nextMaps, mapSnapshot: nextMaps[s.selectedWorkspaceId] ?? s.mapSnapshot,
-        loadingMap: false, mapError: selectedErr,
-      };
-    });
+    if (input?.includeArchived !== undefined && input.includeArchived !== get().includeArchived) return;
+    // 单区与批量共用在途请求，每个工作区完成时立即提交，不等待最慢的工作区。
+    await Promise.all(wsList.map(({ id }) => get().loadWorkspaceMap({ workspaceId: id, silent })));
   },
 
   insertStartedSession({ started, text, thinkingEffort }) {
     const ws = started.workspaceId;
+    invalidateMap(ws);
     set((s) => {
       const selected = s.selectedWorkspaceId === ws;
-      const existing = s.mapsByWorkspaceId[ws];
-      const source = existing ?? (selected ? s.mapSnapshot : undefined);
-      const node = source && insertOptimisticNode(source, started, text, thinkingEffort);
-      let mapsByWorkspaceId = s.mapsByWorkspaceId;
-      if (existing && node) mapsByWorkspaceId = { ...mapsByWorkspaceId, [ws]: node };
+      const source = s.mapsByWorkspaceId[ws] ?? {
+        workspaceId: ws, count: 0, generatedAt: started.createdAt, nodes: [], edges: [], ok: true,
+      };
+      const node = insertOptimisticNode(source, started, text, thinkingEffort);
+      const mapsByWorkspaceId = { ...s.mapsByWorkspaceId, [ws]: node };
       if (!selected) return { mapsByWorkspaceId };
-      return { selectedNodeId: started.sessionId, inSessionView: true, mapSnapshot: node, mapsByWorkspaceId };
+      return { mapSnapshot: node, mapsByWorkspaceId, loadingMap: false, mapError: '' };
     });
-    inFlightMapByKey.clear();
   },
 
   async patchSession(input): Promise<types.PatchSessionResult> {
@@ -281,11 +281,14 @@ export const useWorkspaceStore = zustand.create<WorkspaceStoreState>((set, get) 
         mapsByWorkspaceId: nextMaps, mapSnapshot: nextSel,
         selectedNodeId: hideSelected ? '' : s.selectedNodeId,
         inSessionView: hideSelected ? false : s.inSessionView,
+        navigationRevision: hideSelected ? s.navigationRevision + 1 : s.navigationRevision,
       };
     });
-    inFlightMapByKey.clear();
-    for (const wsId of affected) void get().loadWorkspaceMap({ workspaceId: wsId, silent: true });
-    if (affected.length === 0 && curWsId) void get().loadWorkspaceMap({ workspaceId: curWsId, silent: true });
+    if (affected.length === 0 && curWsId) affected.push(curWsId);
+    for (const wsId of affected) {
+      invalidateMap(wsId);
+      void get().loadWorkspaceMap({ workspaceId: wsId, silent: true });
+    }
     void get().loadWorkspaces({ silent: true });
     return res;
   },
@@ -322,23 +325,28 @@ export const useWorkspaceStore = zustand.create<WorkspaceStoreState>((set, get) 
   selectNode(input): void {
     const id = input.sessionId.trim();
     closeLogIfDifferent(id);
-    set({ selectedNodeId: id });
+    set({ selectedNodeId: id, navigationRevision: get().navigationRevision + 1 });
   },
   enterSessionView(input): void {
     const id = input.sessionId.trim();
     if (!id) return;
     closeLogIfDifferent(id);
-    set({ selectedNodeId: id, inSessionView: true });
+    set({ selectedNodeId: id, inSessionView: true, navigationRevision: get().navigationRevision + 1 });
   },
-  enterNewSessionView(): void { closeLogIfDifferent(); set({ selectedNodeId: '', inSessionView: true }); },
-  exitSessionView(): void { closeLogIfDifferent(); set({ inSessionView: false }); },
+  enterNewSessionView(): void {
+    closeLogIfDifferent();
+    set({ selectedNodeId: '', inSessionView: true, navigationRevision: get().navigationRevision + 1 });
+  },
+  exitSessionView(): void {
+    closeLogIfDifferent();
+    set({ inSessionView: false, navigationRevision: get().navigationRevision + 1 });
+  },
   setSearchKeyword(input): void { set({ searchKeyword: input.keyword }); },
   setIncludeArchived(input): void {
     if (get().includeArchived === input.includeArchived) return;
-    wsMapSeq += 1;
-    wsAllMapsSeq += 1;
+    latestSeqByWsId.clear();
     inFlightMapByKey.clear();
-    set({ includeArchived: input.includeArchived });
+    set({ includeArchived: input.includeArchived, loadingMap: false });
     void get().loadAllWorkspaceMaps({ includeArchived: input.includeArchived, silent: false });
   },
 }));

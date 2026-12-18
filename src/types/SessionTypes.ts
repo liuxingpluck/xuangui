@@ -139,12 +139,24 @@ export interface SessionInstanceFilter {
   readonly state?: SessionState;    /** 可选按会话运行状态过滤 */
 }
 
+/** 已解析的下一次模型请求设置。 */
+export interface TurnSettings {
+  readonly bot?: SwitchCurrentBotInput;             /** 下一步处理机器人 */
+  readonly model?: string;                          /** 下一步模型 */
+  readonly thinkingEffort?: ThinkingEffort;         /** 下一步思考强度 */
+  readonly executionMode?: 'auto' | 'approve';      /** 下一步执行权限 */
+}
+
+
 /** 单场会话对外暴露的运行接口契约。 */
 export interface SessionInstance {
   readonly row: SessionRow;                                          /** 当前会话状态行快照 */
   readonly messages: SessionMessage[];                               /** 会话内存消息历史 */
   readonly appendMessages: QueuedAppendMessage[];                    /** 待搬运进正式历史的追加消息队列 */
   readonly runStartedAt: number;                                     /** 最近一次进入 running 的毫秒时间戳（从未运行为 0） */
+  readonly hasActiveOrPendingRun: boolean;                           /** 是否正在执行、收尾或等待重跑 */
+  waitSettled(): Promise<void>;                                      /** 等待已发起的任务退出 */
+  queueTurnSettings(settings: TurnSettings): void;                   /** 在下一步接收消息时应用配置 */
   readonly loopRunning: boolean;                                     /** 内部主循环是否仍在执行中（仅在 finally 释放） */
   getWorkspaceId(): string;                                          /** 归一化读取当前会话生效的工作区编号 */
   applyExternalMessage(input: ExternalSessionMessageInput): void;    /** 同步外置中继消息与状态至内存快照 */
@@ -171,6 +183,7 @@ export interface RunningSessionQuery {
 
 /** 连发合并派发后真正开跑的单轮会话句柄。 */
 export interface MergedTurn {
+  readonly control?: boolean;                 /** 仅执行即时停止，不启动新一轮 */
   readonly session: SessionInstance;          /** 合并后开跑的会话实例 */
   readonly runResult: Promise<SessionRow>;    /** 会话主循环收工承诺 */
   readonly baseTranscriptLen?: number;        /** 复用会话追加前的历史条数 */
@@ -260,11 +273,25 @@ export interface FindCustomerSessionQuery {
   readonly customerKey: string;    /** 清洗后的客户唯一会话键（如 ins_17842910_sarah） */
 }
 
+/** 前台会话作用域匹配特征（用于内存索引、冷启动回查与话题自动分发隔离）。 */
+export interface FrontScopeTarget {
+  readonly channel: string;                      /** 来源渠道标识 */
+  readonly botId: string;                        /** 机器人 ID */
+  readonly workspace: string;                    /** 归一化工作区 ID */
+  readonly scopeKey: string;                     /** 隔离域键 */
+  readonly sender: string;                       /** 发信人标识 */
+  readonly model: string;                        /** 生效模型标识 */
+  readonly executionMode: 'auto' | 'approve';    /** 工具执行权限模式 */
+  readonly isOwner: boolean;                     /** 是否为主人会话 */
+  readonly sessionAudience: string;              /** 会话受众标记 */
+}
+
 /** 会话摘要查询过滤条件。 */
 export interface SessionListQuery {
-  readonly botId?: string;               /** 可选按机器人 ID 筛选 */
-  readonly limit?: number;               /** 可选返回条数上限 */
-  readonly includeArchived?: boolean;    /** 可选是否包含已归档隐藏会话（默认 false） */
+  readonly frontScope?: FrontScopeTarget;    /** 话题路由只查询同一隔离域的前台记录 */
+  readonly botId?: string;                   /** 可选按机器人 ID 筛选 */
+  readonly limit?: number;                   /** 可选返回条数上限 */
+  readonly includeArchived?: boolean;        /** 可选是否包含已归档隐藏会话（默认 false） */
 }
 
 /** 会话标题来源分类（自动提炼 / 手动修改 / 未设置空串）。 */
@@ -342,32 +369,36 @@ export interface UpdateSessionMapMetaResult {
 
 /** 持久化会话列表项摘要结构。 */
 export interface StoredSessionSummary {
-  readonly id: string;                          /** 20 位时间有序会话主键 */
-  readonly botId: string;                       /** 关联机器人 ID */
-  readonly botName: string;                     /** 关联机器人名称 */
-  readonly originBotId: string;                 /** 来源机器人 ID */
-  readonly currentBotId: string;                /** 当前正在处理的机器人 ID */
-  readonly handledBotIds: readonly string[];    /** 历史已处理过的机器人 ID 列表 */
-  readonly workspace: string;                   /** 绑定工作区名 */
-  readonly workspaceId?: string;                /** 关联工作区编号（兼容老库回退读取） */
-  readonly kind: string;                        /** 会话类型 */
-  readonly channel: string;                     /** 来源渠道标识 */
-  readonly model: string;                       /** 模型标识 */
-  readonly state: SessionState;                 /** 当前会话状态 */
-  readonly steps: number;                       /** 累计推理步数 */
-  readonly reply: string;                       /** 最近一轮回复摘要 */
-  readonly title?: string;                      /** 可选会话简短目的标题 */
-  readonly titleSource?: 'auto' | 'manual';     /** 可选标题来源标记 */
-  readonly note?: string;                       /** 可选地图节点备注说明 */
-  readonly struck?: boolean;                    /** 可选地图节点划掉删除线状态 */
-  readonly struckReason?: string;               /** 可选地图节点划掉原因 */
-  readonly aiPosition?: MapNodePosition;        /** 可选 AI 决策分配的地图坐标 */
-  readonly archived?: boolean;                  /** 可选是否已归档隐藏 */
-  readonly archivedAt?: number;                 /** 可选归档隐藏毫秒时间戳 */
-  readonly thinkingEffort?: ThinkingEffort;     /** 可选模型思考强度档位 */
-  readonly meta: SessionMeta;                   /** 扩展元数据对象 */
-  readonly createdAt: number;                   /** 创建毫秒时间戳 */
-  readonly updatedAt: number;                   /** 更新毫秒时间戳 */
+  readonly id: string;                            /** 20 位时间有序会话主键 */
+  readonly botId: string;                         /** 关联机器人 ID */
+  readonly botName: string;                       /** 关联机器人名称 */
+  readonly originBotId: string;                   /** 来源机器人 ID */
+  readonly currentBotId: string;                  /** 当前正在处理的机器人 ID */
+  readonly handledBotIds: readonly string[];      /** 历史已处理过的机器人 ID 列表 */
+  readonly workspace: string;                     /** 绑定工作区名 */
+  readonly workspaceId?: string;                  /** 关联工作区编号（兼容老库回退读取） */
+  readonly kind: string;                          /** 会话类型 */
+  readonly channel: string;                       /** 来源渠道标识 */
+  readonly model: string;                         /** 模型标识 */
+  readonly state: SessionState;                   /** 当前会话状态 */
+  readonly steps: number;                         /** 累计推理步数 */
+  readonly reply: string;                         /** 最近一轮回复摘要 */
+  readonly title?: string;                        /** 可选会话简短目的标题 */
+  readonly titleSource?: 'auto' | 'manual';       /** 可选标题来源标记 */
+  readonly note?: string;                         /** 可选地图节点备注说明 */
+  readonly struck?: boolean;                      /** 可选地图节点划掉删除线状态 */
+  readonly struckReason?: string;                 /** 可选地图节点划掉原因 */
+  readonly aiPosition?: MapNodePosition;          /** 可选 AI 决策分配的地图坐标 */
+  readonly archived?: boolean;                    /** 可选是否已归档隐藏 */
+  readonly archivedAt?: number;                   /** 可选归档隐藏毫秒时间戳 */
+  readonly thinkingEffort?: ThinkingEffort;       /** 可选模型思考强度档位 */
+  readonly sessionRole?: string;                  /** 可选会话角色标识（如 dispatcher） */
+  readonly dispatcherSessionId?: string;          /** 可选关联的 20 位分配对话会话编号 */
+  readonly dispatcherTargetSessionId?: string;    /** 可选分配对话指向的目标主题会话编号 */
+  readonly dispatcherAction?: string;             /** 可选分配动作类型（append_topic / new_topic / queued_running） */
+  readonly meta: SessionMeta;                     /** 扩展元数据对象 */
+  readonly createdAt: number;                     /** 创建毫秒时间戳 */
+  readonly updatedAt: number;                     /** 更新毫秒时间戳 */
 }
 
 /** 持久化完整会话详情（含消息轨迹）。 */
@@ -377,6 +408,7 @@ export interface StoredSessionDetail extends StoredSessionSummary {
 
 /** 读取单场会话详情查询入参。 */
 export interface SessionDetailQuery {
+  readonly limit?: number;       /** 缺省返回最近五百条，零表示完整历史 */
   readonly sessionId: string;    /** 20 位会话唯一编号 */
 }
 
@@ -413,6 +445,9 @@ export interface BotChatMessage {
   readonly sessionSteps?: number;                                   /** 关联并发会话累计推理步数 */
   readonly sessionModel?: string;                                   /** 关联并发会话模型标识 */
   readonly thinkingEffort?: ThinkingEffort;                         /** 关联并发会话思考强度档位 */
+  readonly dispatcherSessionId?: string;                            /** 可选关联的 20 位分配对话会话编号 */
+  readonly topicTitle?: string;                                     /** 可选所属主题会话简短标题 */
+  readonly sessionRole?: string;                                    /** 可选所属会话角色标识（如 dispatcher） */
 }
 
 /** 单步完整合并系统提示词磁盘快照描述项。 */

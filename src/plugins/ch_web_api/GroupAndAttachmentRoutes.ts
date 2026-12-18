@@ -13,6 +13,10 @@ import type { Bus } from '../../Bus.ts';
 import { createGroupFlow } from '../../flow/C3_Group.ts';
 import * as tracer from '../../trace/Tracer.ts';
 import * as boardUtils from '../../utils/BoardAndRoomUtils.ts';
+import * as configUtils from '../../utils/ConfigUtils.ts';
+import {
+  ATTACHMENT_ID_RE, SAFE_STORAGE_EXT_RE, SAFE_CHANNEL_ATT_DIR_RE, resolveStorageExt,
+} from '../../utils/DocTextUtils.ts';
 import * as docTextUtils from '../../utils/DocTextUtils.ts';
 import * as pathGuard from '../../utils/PathGuard.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
@@ -25,9 +29,6 @@ import * as relayRoutes from './RelayDelivery.ts';
 /** 附件上传大小、文件名、编号与 MIME 校验常量。 */
 const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024;
 const MAX_FILE_NAME_LENGTH = 120;
-const ATTACHMENT_ID_RE = /^att_(\d{8})_([a-f0-9]{12})$/u;
-const SAFE_STORAGE_EXT_RE = /^\.[a-z0-9]{1,16}$/u;
-const SAFE_CHANNEL_ATT_DIR_RE = /^(?:ch_feishu_|ch_bot_|ws_)[\p{Script=Han}A-Za-z0-9._-]{1,80}$/u;
 const SAFE_CHANNEL_DAY_RE = /^\d{4}-\d{2}-\d{2}$/u;
 const SAFE_MIME_RE = new RegExp(
   '^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}(?:;\\s*charset=[a-z0-9_-]+)?$', 'iu',
@@ -67,16 +68,6 @@ function parseNonNegInt(raw: unknown): number {
   return 0;
 }
 
-/** 复核目标文件真实路径严格位于受控根目录之内，越界或不可解析时返回空串。 */
-async function resolveRealPathInside(rootPath: string, targetPath: string): Promise<string> {
-  try {
-    const realRoot = await fsp.realpath(rootPath);
-    const realTarget = await fsp.realpath(targetPath);
-    if (pathGuard.严格位于目录内({ rootPath: realRoot, targetPath: realTarget, allowRoot: false })) return realTarget;
-  } catch { /* 忽略不可解析路径 */ }
-  return '';
-}
-
 /** 抛出携带 HTTP 状态码的附件路由错误。 */
 function attErr(statusCode: number, message: string): never {
   throw httpCore.createRouteError({ statusCode, message });
@@ -104,12 +95,6 @@ function sanitizeAttachmentFileName(rawName: string): string {
     }
   }
   return normalized.slice(0, MAX_FILE_NAME_LENGTH);
-}
-
-/** 从清洗后的安全文件名提取磁盘存储扩展名（无合法扩展名时回退 .bin）。 */
-function resolveStorageExt(cleanFileName: string): string {
-  const ext = path.posix.extname(cleanFileName).toLowerCase();
-  return SAFE_STORAGE_EXT_RE.test(ext) ? ext : '.bin';
 }
 
 /** 综合显式 mimeType、DataURL 头部类型、扩展名与魔数，推断最终安全 MIME 类型与 isImage 标记。 */
@@ -168,7 +153,7 @@ async function writeAttachmentAtomic(targetPath: string, content: Buffer | strin
   await fsp.mkdir(dirPath, { recursive: true });
   const tempPath = path.join(dirPath, `.tmp-jimu-${String(process.pid)}-${crypto.randomBytes(4).toString('hex')}`);
   try {
-    await fsp.writeFile(tempPath, content);
+    await fsp.writeFile(tempPath, content, { flag: 'wx', mode: 0o600 });
     await fsp.rename(tempPath, targetPath);
   } catch (err) {
     await fsp.unlink(tempPath).catch(() => undefined);
@@ -191,61 +176,36 @@ function resolveAttachmentPathBounds(bus: Bus, rawId: string, botId?: string, wo
   if (!pathGuard.严格位于目录内({ rootPath: attachmentsRoot, targetPath: metaPath, allowRoot: false })) {
     attErr(400, '非法的附件编号');
   }
-  return { id: rawId, dayFolder, dayDir, metaPath, attachmentsRoot };
+  return { id: rawId, chFolder, dayDir, metaPath, attachmentsRoot };
 }
 
-/** 在 `channels/ch_bot_*` 或 `ws_*` 当日目录中查找附件元数据与实体文件，并经 `realpath` 复核未越界。 */
-async function findStoredAttachment(paths: ReturnType<typeof resolveAttachmentPathBounds>) {
-  let activeDayDir = paths.dayDir;
-  let rawMetaText = await fsp.readFile(paths.metaPath, 'utf8').catch(() => '');
-  if (rawMetaText.length === 0) {
-    const entries = await fsp.readdir(paths.attachmentsRoot, { withFileTypes: true }).catch(() => []);
-    for (const ch of entries) {
-      if (!ch.isDirectory() || (!ch.name.startsWith('ch_bot_') && !ch.name.startsWith('ws_'))) continue;
-      const candDir = path.resolve(paths.attachmentsRoot, ch.name, paths.dayFolder, 'attachments');
-      const loaded = await fsp.readFile(path.resolve(candDir, `${paths.id}.meta.json`), 'utf8').catch(() => '');
-      if (loaded.length === 0) continue;
-      rawMetaText = loaded;
-      activeDayDir = candDir;
-      break;
-    }
+function attachmentAccess(bus: Bus, req: FastifyRequest) {
+  const config = httpCore.readConfig(bus, '核验站内附件访问范围');
+  const auth = httpCore.requestAuth(bus, req);
+  if (!auth.verified) attErr(401, '未授权的附件请求');
+  function permits(dir: string): boolean {
+    if (!SAFE_CHANNEL_ATT_DIR_RE.test(dir)) return false;
+    if (auth.role === 'boss_admin') return true;
+    if (dir.startsWith('ws_')) return httpCore.allows(auth.allowedWorkspaces, dir.slice(3));
+    return httpCore.canUseBot(auth, config, dir.replace(/^ch_(?:feishu|bot)_/u, ''));
   }
-  if (rawMetaText.length === 0) return undefined;
-  const metaObj = recordUtils.toPlainObject(JSON.parse(rawMetaText) as unknown);
-  const fileName = recordUtils.readStringField({ record: metaObj, keys: ['fileName'] }) || 'attachment.bin';
-  const mimeType = recordUtils.readStringField({ record: metaObj, keys: ['mimeType'] }) || 'application/octet-stream';
-  const preferredPath = path.resolve(activeDayDir, `${paths.id}${resolveStorageExt(fileName)}`);
-  let entityPath = '';
-  try { if ((await fsp.stat(preferredPath)).isFile()) entityPath = preferredPath; } catch { /* 回退目录扫描 */ }
-  if (entityPath.length === 0) {
-    const metaBase = `${paths.id}.meta.json`;
-    const prefix = `${paths.id}.`;
-    const dayEntries = await fsp.readdir(activeDayDir, { withFileTypes: true }).catch(() => []);
-    const hit = dayEntries.find((e) => e.isFile() && e.name.startsWith(prefix) && e.name !== metaBase);
-    if (hit !== undefined) entityPath = path.resolve(activeDayDir, hit.name);
-  }
-  if (entityPath.length === 0) return undefined;
-  const realEntity = await resolveRealPathInside(paths.attachmentsRoot, entityPath);
-  if (realEntity.length === 0) return undefined;
-  return { fileName, mimeType, entityPath: realEntity, metaPath: path.resolve(activeDayDir, `${paths.id}.meta.json`) };
+  return permits;
 }
 
-/** 核验附件读取鉴权：优先 checkHttpAuth，远端无 Authorization 头时按 ?token= 严格比对。 */
-function verifyAttachmentReadAuth(bus: Bus, req: FastifyRequest): void {
-  const config = httpCore.readConfig(bus, '读取配置快照核验附件访问鉴权边界');
-  const auth = httpCore.checkHttpAuth({ req, config });
-  if (auth.verified) return;
-  const hasAuthHeader = typeof req.headers.authorization === 'string' && req.headers.authorization.trim().length > 0;
-  const expectedToken = recordUtils.readStringField({
-    record: recordUtils.toPlainObject(config.raw.server), keys: ['token'],
-  });
-  const rawQueryToken = recordUtils.toPlainObject(req.query).token;
-  if (!auth.isLocal && !hasAuthHeader && expectedToken.length > 0 && rawQueryToken === expectedToken) return;
-  attErr(401, '未授权的远端请求');
+async function findStoredAttachment(bus: Bus, req: FastifyRequest) {
+  const permits = attachmentAccess(bus, req);
+  const attId = httpCore.readParam(req, 'id');
+  if (!ATTACHMENT_ID_RE.test(attId)) attErr(400, '非法的附件编号');
+  const channelsRoot = httpCore.getRuntimeDir(bus, 'channels', '查找已授权的渠道附件');
+  await pathGuard.解析受控已存在实路径({ rootPath: channelsRoot, targetPath: channelsRoot });
+  const channelNames = await fsp.readdir(channelsRoot);
+  const allowedChannelDirs = new Set(channelNames.filter(permits));
+  return docTextUtils.locateScopedWebAttachment({ channelsRoot, allowedChannelDirs, attId });
 }
 
 /** 校验并解析 `GET /api/attachments/channel` 的受控相对路径。 */
-async function resolveSafeChannelAttachment(bus: Bus, rawPath: string) {
+async function resolveSafeChannelAttachment(bus: Bus, req: FastifyRequest, rawPath: string) {
+  const permits = attachmentAccess(bus, req);
   const trimmed = rawPath.trim();
   if (trimmed.length === 0) attErr(400, '参数 path 不能为空');
   let segments: string[];
@@ -260,21 +220,21 @@ async function resolveSafeChannelAttachment(bus: Bus, rawPath: string) {
     || normalized[3] !== 'attachments' || fileName.length === 0
     || normalized.some((s) => pathGuard.是否敏感文件名({ fileName: s }) || s.startsWith(pathGuard.TEMP_FILE_PREFIX));
   if (invalid) attErr(400, '非法的渠道附件路径参数');
+  if (!permits(chDir)) attErr(403, '无权访问该渠道的附件');
   const channelsRoot = httpCore.getRuntimeDir(bus, 'channels', '定位 channels 根目录以安全读取渠道附件');
   const candidate = path.resolve(channelsRoot, chDir, dayDir, 'attachments', fileName);
-  if (!pathGuard.严格位于目录内({ rootPath: channelsRoot, targetPath: candidate, allowRoot: false })) {
-    attErr(400, '非法的渠道附件路径参数');
-  }
-  const stat = pathGuard.安全读取链接状态({ targetPath: candidate });
-  if (stat === undefined || stat.isSymbolicLink() || !stat.isFile()) attErr(404, 'attachment_not_found');
-  const realEntity = await resolveRealPathInside(channelsRoot, candidate);
-  if (realEntity.length === 0) attErr(400, '非法的渠道附件路径参数');
+  const file = await pathGuard.解析受控已存在实路径({
+    rootPath: channelsRoot, targetPath: candidate,
+  }).catch(() => undefined);
+  if (!file?.stat.isFile()) attErr(404, 'attachment_not_found');
+  const { realPath: realEntity, stat } = file;
   return { relPath: normalized.join('/'), fileName, realEntity, size: stat.size };
 }
 
 /** 统一输出附件二进制响应（强制 SVG/HTML 走 attachment 下载，附带 RFC5987 文件名与 nosniff 头）。 */
 async function sendAttachmentBytes(
-  reply: FastifyReply, fileName: string, mimeType: string, bytes: Buffer, forceDownload: boolean,
+  req: FastifyRequest, reply: FastifyReply, fileName: string, mimeType: string,
+  filePath: string, size: number, forceDownload: boolean,
 ): Promise<void> {
   const baseMime = (mimeType.split(';')[0] ?? '').trim().toLowerCase();
   const isSvg = fileName.toLowerCase().endsWith('.svg') || baseMime.includes('svg');
@@ -284,12 +244,12 @@ async function sendAttachmentBytes(
   const utf8Encoded = encodeURIComponent(fileName).replace(
     /[!'()*]/gu, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
   );
-  void reply.header('content-type', mimeType);
+  void reply.header('content-type', SAFE_MIME_RE.test(mimeType) ? mimeType : 'application/octet-stream');
   const dispVal = `${disposition}; filename="${asciiFallback}"; filename*=UTF-8''${utf8Encoded}`;
   void reply.header('content-disposition', dispVal);
   void reply.header('x-content-type-options', 'nosniff');
   void reply.header('cache-control', 'private, max-age=86400');
-  await reply.code(200).send(bytes);
+  await httpCore.sendControlledFileStream(req, reply, filePath, size);
 }
 
 
@@ -304,16 +264,13 @@ export function registerGroupAndAttachmentRoutes(deps: {
   readonly notifyRelayWaiters: (input: { readonly workerId: string }) => void;             /** 唤醒中继等待器 */
 }): { readonly handleRelayGroupReply: relayRoutes.GroupReplyHandler } {
   const { app, bus, io, notifyRelayWaiters } = deps;
-  const auth = httpCore.createAuthRouter(app, bus);
+  const auth = httpCore.createRoleAuthRouter(app, bus, ['boss_admin']);
   const attRoute = (fn: (req: FastifyRequest, reply: FastifyReply) => Promise<void>) => (
     async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
       try { await fn(req, reply); }
       catch (err) {
-        const status = httpCore.readErrorStatusCode(err);
-        if (status === 401) await httpCore.fail(reply, 401, '未授权的远端请求');
-        else if (status === 400 || status === 404 || status === 413) {
-          await httpCore.fail(reply, status, recordUtils.getErrorMessage(err));
-        } else await httpCore.fail(reply, 500, '附件服务内部处理失败，请稍后重试');
+        const mapped = httpCore.mapPluginRouteError({ err, fallbackMessage: '附件服务内部处理失败，请稍后重试' });
+        await httpCore.fail(reply, mapped.statusCode, mapped.errorText);
       }
     }
   );
@@ -366,11 +323,8 @@ export function registerGroupAndAttachmentRoutes(deps: {
     const mergedMembers = rawMembers.map((rawM) => {
       const mObj = recordUtils.toPlainObject(rawM);
       const oldM = existing.members.find((om) => om.id === mObj.id);
-      const rawTok = recordUtils.readStringField({ record: mObj, keys: ['webhookToken', 'webhook_token', 'token'] });
-      if (rawTok === '******' && oldM !== undefined) {
-        return { ...mObj, webhookToken: oldM.webhookToken, webhook_token: undefined, token: undefined };
-      }
-      return mObj;
+      const webhookToken = configUtils.resolveWebhookToken(mObj, oldM);
+      return { ...mObj, webhookToken, webhook_token: undefined, token: undefined };
     });
     const updated = boardUtils.normalizeGroupRoom({
       ...existing, ...patchObj, id: existing.id, members: mergedMembers,
@@ -411,7 +365,7 @@ export function registerGroupAndAttachmentRoutes(deps: {
   });
 
   app.post('/api/groups/:groupId/member-reply', async (req, reply) => {
-    const authRes = httpCore.checkHttpAuth({ req, config: httpCore.readConfig(bus, '校验群成员异步回调请求鉴权') });
+    const authRes = httpCore.requestAuth(bus, req);
     let rawAuth = '';
     if (typeof req.headers.authorization === 'string') rawAuth = req.headers.authorization.trim();
     const hookHeader = req.headers['x-webhook-token'];
@@ -430,16 +384,33 @@ export function registerGroupAndAttachmentRoutes(deps: {
     const body = req.body;
     const memberId = recordUtils.readStringField({ record: body, keys: ['memberId', 'member_id'] });
     const matched = room?.members.find((m) => m.id === memberId || m.workerId === memberId || m.name === memberId);
-    const tokenOk = matched !== undefined && matched.webhookToken.length > 0 && suppliedTok === matched.webhookToken;
-    if (!authRes.verified && !tokenOk) { await httpCore.fail(reply, 401, '未授权的群成员回调请求'); return; }
+    const tokenOk = matched?.enabled && matched.webhookToken.length > 0
+      && httpCore.safeTokenMatch(suppliedTok, matched.webhookToken);
+    if (authRes.verified && authRes.role !== 'boss_admin') {
+      await httpCore.fail(reply, 403, '无权代替群成员回调');
+      return;
+    }
+    const webhook = req.headers['x-webhook-token'] !== undefined;
+    if ((!authRes.verified || webhook) && !tokenOk) {
+      await httpCore.fail(reply, 401, '未授权的群成员回调请求');
+      return;
+    }
     if (room === undefined) { await httpCore.fail(reply, 404, `找不到群聊：${groupId}`); return; }
+    if (!matched?.enabled) { await httpCore.fail(reply, 403, '该群成员未启用'); return; }
     const memberName = recordUtils.readStringField({ record: body, keys: ['memberName', 'member_name', 'sender'] })
       || matched?.name || memberId || 'AI成员';
+    const sessionId = recordUtils.readStringField({ record: body, keys: ['sessionId', 'session_id'] });
+    if (sessionId) {
+      const session = await bus.CallFn({
+        from: 'ch_web_api', plugin: 'sessionStore', fn: 'getSessionDetail', args: [{ sessionId, limit: 1 }],
+        reason: '群成员回调只能写入本群会话',
+      });
+      if (session?.currentBotId !== room.id) { await httpCore.fail(reply, 403, '无权写入目标群会话'); return; }
+    }
     const outcome = await acceptMemberReply({
       room, memberId: matched?.id || memberId, memberName, hop: parseNonNegInt(body.hop),
       text: recordUtils.readStringField({ record: body, keys: ['text', 'reply', 'message'] }),
-      sessionId: recordUtils.readStringField({ record: body, keys: ['sessionId', 'session_id'] }),
-      focusCards: body.focusCards,
+      sessionId, focusCards: body.focusCards,
     });
     await reply.code(200).send({ ok: true, ...outcome });
   });
@@ -465,27 +436,35 @@ export function registerGroupAndAttachmentRoutes(deps: {
       httpCore.readOptionalBodyString({ body, keys: ['botId'], label: 'botId' }),
       httpCore.readOptionalBodyString({ body, keys: ['workspaceId'], label: 'workspaceId' }),
     );
+    const permits = attachmentAccess(bus, req);
+    const botId = recordUtils.readStringField({ record: body, keys: ['botId'] });
+    if (!permits(paths.chFolder) || (botId && !permits('ch_bot_' + botId))) attErr(403, '无权上传到该渠道');
     const entityPath = path.resolve(paths.dayDir, `${id}${storageExt}`);
-    if (!pathGuard.严格位于目录内({ rootPath: paths.attachmentsRoot, targetPath: entityPath, allowRoot: false })) {
-      attErr(400, '非法的附件存储路径');
-    }
+    const bounds = { rootPath: paths.attachmentsRoot, targetPath: entityPath };
+    await pathGuard.校验受控写入祖先(bounds);
+    await fsp.mkdir(paths.dayDir, { recursive: true });
+    await pathGuard.校验受控写入祖先(bounds);
     const metaRecord = {
-      id, fileName: cleanFileName, mimeType: mimeInfo.mimeType,
+      id, fileName: cleanFileName, ext: storageExt, mimeType: mimeInfo.mimeType,
       size: parsedPayload.buffer.length, isImage: mimeInfo.isImage, createdAt,
     };
     await writeAttachmentAtomic(entityPath, parsedPayload.buffer);
-    await writeAttachmentAtomic(paths.metaPath, JSON.stringify(metaRecord, null, 2));
+    try {
+      await writeAttachmentAtomic(paths.metaPath, JSON.stringify(metaRecord, null, 2));
+    } catch (err) {
+      await fsp.unlink(entityPath).catch(() => undefined);
+      throw err;
+    }
     await reply.code(201).send({
       ok: true, attachment: { ...metaRecord, url: `./api/attachments/${id}`, apiPath: `/api/attachments/${id}` },
     });
   }));
 
   app.get('/api/attachments/channel', attRoute(async (req, reply) => {
-    verifyAttachmentReadAuth(bus, req);
     const q = recordUtils.toPlainObject(req.query);
     const rawPath = recordUtils.readStringField({ record: q, keys: ['path'] });
     const format = recordUtils.readStringField({ record: q, keys: ['format'] }).toLowerCase();
-    const target = await resolveSafeChannelAttachment(bus, rawPath);
+    const target = await resolveSafeChannelAttachment(bus, req, rawPath);
     if (format === 'text') {
       const maxChars = httpCore.parseBoundedPosInt(q.maxChars, 60_000, 200_000, 100);
       const extracted = docTextUtils.extractDocTextFromFile({
@@ -499,39 +478,35 @@ export function registerGroupAndAttachmentRoutes(deps: {
       });
       return;
     }
-    const fileBytes = await fsp.readFile(target.realEntity);
+    const fileBytes = await pathGuard.读取文件前缀(target.realEntity, Math.min(target.size, 12));
     const mimeInfo = resolveAttachmentMime(undefined, '', resolveStorageExt(target.fileName), fileBytes);
-    await sendAttachmentBytes(reply, target.fileName, mimeInfo.mimeType, fileBytes, httpCore.parseBoolFlag(q.download));
+    await sendAttachmentBytes(
+      req, reply, target.fileName, mimeInfo.mimeType, target.realEntity, target.size,
+      httpCore.parseBoolFlag(q.download),
+    );
   }));
 
   const handleGetAttachment = attRoute(async (req, reply) => {
-    verifyAttachmentReadAuth(bus, req);
-    const stored = await findStoredAttachment(resolveAttachmentPathBounds(bus, httpCore.readParam(req, 'id')));
+    const stored = await findStoredAttachment(bus, req);
     if (stored === undefined) { await httpCore.fail(reply, 404, 'attachment_not_found'); return; }
     const rawDownload = httpCore.readScalarQueryString({
       query: recordUtils.toPlainObject(req.query), key: 'download', maxLength: 16,
     });
-    const fileBytes = await fsp.readFile(stored.entityPath);
-    await sendAttachmentBytes(reply, stored.fileName, stored.mimeType, fileBytes, httpCore.parseBoolFlag(rawDownload));
+    await sendAttachmentBytes(
+      req, reply, stored.displayName, stored.mimeType, stored.filePath, stored.size,
+      httpCore.parseBoolFlag(rawDownload),
+    );
   });
   app.get('/api/attachments/:id', handleGetAttachment);
   app.get('/api/attachments/:id/:fileName', handleGetAttachment);
 
   app.delete('/api/attachments/:id', attRoute(async (req, reply) => {
     httpCore.assertSessionRequestAuthorized({ bus, req });
-    const paths = resolveAttachmentPathBounds(bus, httpCore.readParam(req, 'id'));
-    const found = await findStoredAttachment(paths);
-    if (found === undefined) { await httpCore.fail(reply, 404, 'attachment_not_found'); return; }
-    const targetDayDir = path.dirname(found.metaPath);
-    const dirEntries = await fsp.readdir(targetDayDir, { withFileTypes: true }).catch(() => undefined);
-    if (dirEntries === undefined) { await httpCore.fail(reply, 404, 'attachment_not_found'); return; }
-    const targets = dirEntries
-      .filter((e) => e.isFile() && e.name.startsWith(`${paths.id}.`))
-      .map((e) => path.resolve(targetDayDir, e.name))
-      .filter((f) => pathGuard.严格位于目录内({ rootPath: paths.attachmentsRoot, targetPath: f, allowRoot: false }));
-    if (targets.length === 0) { await httpCore.fail(reply, 404, 'attachment_not_found'); return; }
-    for (const filePath of targets) await fsp.unlink(filePath);
-    await reply.code(200).send({ ok: true, id: paths.id });
+    const found = await findStoredAttachment(bus, req);
+    if (!found) { await httpCore.fail(reply, 404, 'attachment_not_found'); return; }
+    await fsp.unlink(found.filePath);
+    await fsp.unlink(found.metaPath);
+    await reply.code(200).send({ ok: true, id: httpCore.readParam(req, 'id') });
   }));
 
   return {
@@ -543,7 +518,8 @@ export function registerGroupAndAttachmentRoutes(deps: {
       const memberName = recordUtils.readStringField({ record: input.groupMeta, keys: ['memberName'] })
         || memberId || 'AI成员';
       const res = await acceptMemberReply({
-        room, memberId, memberName, text: input.text, hop: parseNonNegInt(input.groupMeta.hop),
+        room, memberId, memberName, sessionId: input.sessionId, text: input.text,
+        hop: parseNonNegInt(input.groupMeta.hop),
       });
       return { skipped: res.skipped, deliveredCount: res.deliveredCount };
     },

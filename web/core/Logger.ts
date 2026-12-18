@@ -47,22 +47,14 @@ function formatConsoleLine(e: types.ClientLogEntry): string {
   return `│ ${e.ts}  ${tagText} ${targetHead} | ${reasonText}${detailPart}`;
 }
 
-function resolveApiBasePrefix(): string {
-  if (typeof window === 'undefined') return '';
-  const p = window.location.pathname;
-  const idx = p.lastIndexOf('/m');
-  if (idx < 0) return '';
-  const tail = p.slice(idx + 2);
-  return tail === '' || tail.startsWith('/') ? p.slice(0, idx) : '';
-}
-
+/** 统一拼接部署内的接口和资源。保留绝对地址，已带部署前缀的路径不会再次拼接。 */
 export function resolveApiRequestPath(rawPath: string): string {
-  let clean = rawPath.trim();
-  if (typeof window === 'undefined' || !/(?:^|\/)m(?:\/|$)/u.test(window.location.pathname)) return clean;
-  if (clean.startsWith('./api/')) clean = clean.slice(1);
-  if (clean.startsWith('api/')) clean = `/${clean}`;
-  const prefix = resolveApiBasePrefix();
-  return prefix && clean.startsWith('/api/') ? `${prefix}${clean}` : clean;
+  const clean = rawPath.trim();
+  if (!clean || /^(?:[a-z][\w+.-]*:|\/\/)/iu.test(clean)) return clean;
+  if (typeof window === 'undefined') return clean;
+  const prefix = commonUtils.resolveDeploymentRoot(window.location.pathname);
+  if (prefix && (clean === prefix || clean.startsWith(`${prefix}/`))) return clean;
+  return `${prefix}/${clean.replace(/^(?:\.\/|\/)/u, '')}`;
 }
 
 

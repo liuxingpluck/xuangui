@@ -26,7 +26,7 @@ export interface UseThinkingGraphDataResult {
   readonly loadingThinking: boolean;                              /** 当前是否处于首次或手动触发的加载中态 */
   readonly refreshThinkingGraph: (args?: {
     readonly silent?: boolean; /** 是否静默刷新 */
-  }) => void;                                                     /** 手动立即刷新思考网快照回调 */
+  }) => Promise<boolean>;                                                     /** 手动立即刷新思考网快照回调 */
 }
 
 
@@ -44,67 +44,52 @@ export function useThinkingGraphData(input: UseThinkingGraphDataInput): UseThink
   const isEnabled = input.enabled !== false;
   const [snapshot, setSnapshot] = react.useState<mapTypes.ThinkingGraphSnapshot | undefined>(undefined);
   const [loadingThinking, setLoadingThinking] = react.useState<boolean>(() => isEnabled && cleanBotId.length > 0);
-  const reqSeqRef = react.useRef<number>(0);
-  const activeBotRef = react.useRef<string>(cleanBotId);
-  activeBotRef.current = cleanBotId;
-  const mountedRef = react.useRef<boolean>(true);
+  const flight = react.useRef<Promise<boolean> | undefined>(undefined);
+  const activeBotRef = react.useRef('');
 
-  react.useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      reqSeqRef.current += 1;
-    };
-  }, []);
-
-
-  // 2. 定义防乱序数据拉取方法，并在 botId/开关变化时触发首次拉取
-  /** 按当前机器人 ID 执行防乱序思考网拉取。 */
-  const fetchNow = react.useCallback((targetBotId: string, silent: boolean): void => {
-    if (targetBotId.length === 0) return;
-    reqSeqRef.current += 1;
-    const mySeq = reqSeqRef.current;
+  // 同一机器人只保留一个请求，手动刷新复用当前结果。切换后旧请求不得清掉新请求的加载态。
+  const refreshThinkingGraph = react.useCallback((args?: { readonly silent?: boolean }): Promise<boolean> => {
+    if (!isEnabled || !cleanBotId || activeBotRef.current !== cleanBotId) return Promise.resolve(false);
+    const silent = args?.silent === true;
     if (!silent) setLoadingThinking(true);
-    void apiClient.fetchThinkingGraph({ botId: targetBotId, silent }).then(
-      (res) => {
-        if (!mountedRef.current || reqSeqRef.current !== mySeq || activeBotRef.current !== targetBotId) return;
-        setSnapshot(res);
-        setLoadingThinking(false);
-      },
-      () => {
-        if (mountedRef.current && reqSeqRef.current === mySeq) setLoadingThinking(false);
-      },
-    );
-  }, []);
+    if (flight.current) return flight.current;
+
+    const request = apiClient.fetchThinkingGraph({ botId: cleanBotId, silent }).then((res) => {
+      if (flight.current !== request || res.botId !== cleanBotId) return false;
+      setSnapshot(res);
+      return true;
+    }, () => false).finally(() => {
+      if (flight.current !== request) return;
+      flight.current = undefined;
+      setLoadingThinking(false);
+    });
+    flight.current = request;
+    return request;
+  }, [cleanBotId, isEnabled]);
 
   react.useEffect(() => {
-    if (!isEnabled || cleanBotId.length === 0) {
+    if (!isEnabled || !cleanBotId) {
       setLoadingThinking(false);
       return;
     }
-    fetchNow(cleanBotId, false);
-  }, [isEnabled, cleanBotId, fetchNow]);
-
-
-  // 3. 挂载页面可见态 2 秒静默轮询与全局自定义刷新事件监听，并返回按当前 botId 匹配的快照
-  react.useEffect(() => {
-    if (!isEnabled || cleanBotId.length === 0) return undefined;
-    const timerId = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      fetchNow(cleanBotId, true);
-    }, THINKING_GRAPH_POLL_MS);
-    const onGlobalRefresh = (): void => fetchNow(cleanBotId, false);
+    activeBotRef.current = cleanBotId;
+    let timerId: number | undefined;
+    let stopped = false;
+    const poll = async (silent: boolean): Promise<void> => {
+      if (!silent || !document.hidden) await refreshThinkingGraph({ silent });
+      if (!stopped) timerId = window.setTimeout(() => void poll(true), THINKING_GRAPH_POLL_MS);
+    };
+    void poll(false);
+    const onGlobalRefresh = (): void => { void refreshThinkingGraph(); };
     window.addEventListener('jimubots:refresh-thinking-graph', onGlobalRefresh);
     return () => {
-      window.clearInterval(timerId);
+      stopped = true;
+      activeBotRef.current = '';
+      flight.current = undefined;
+      window.clearTimeout(timerId);
       window.removeEventListener('jimubots:refresh-thinking-graph', onGlobalRefresh);
     };
-  }, [isEnabled, cleanBotId, fetchNow]);
-
-  const refreshThinkingGraph = react.useCallback(
-    (args?: { readonly silent?: boolean }): void => fetchNow(cleanBotId, args?.silent === true),
-    [cleanBotId, fetchNow],
-  );
+  }, [isEnabled, cleanBotId, refreshThinkingGraph]);
 
   const matched = snapshot?.botId === cleanBotId;
   return {

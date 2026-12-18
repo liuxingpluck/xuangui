@@ -21,6 +21,7 @@ import type {
   WorkspaceSessionStartResult, WorkspaceSummary,
 } from '../../types/Types.ts';
 import * as pathGuard from '../../utils/PathGuard.ts';
+import { 校验同工作区分叉 } from '../bots/ChannelInbox.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 
 
@@ -413,7 +414,9 @@ export class Workspaces extends cordis.Service {
     const kind = recordUtils.readNonEmptyText({ value: input.kind, fallback: 'front' });
     if (!VALID_SESSION_KINDS.has(kind)) throw createWorkspaceError(400, `无效的会话类型：${kind}（仅支持 front 或 work）`);
     const forkFromSessionId = recordUtils.readNonEmptyText({ value: input.forkFromSessionId });
-    if (forkFromSessionId) await this.assertForkParentInWorkspace(safeWsId, forkFromSessionId);
+    if (forkFromSessionId) {
+      await 校验同工作区分叉({ bus: this.bus, from: 'workspaces', forkFromSessionId, targetWorkspace: safeWsId });
+    }
     return startOrForkSession({ bus: this.bus, workspace, input: { ...input, text, kind, forkFromSessionId } });
   }
 
@@ -505,25 +508,6 @@ export class Workspaces extends cordis.Service {
       } catch (err: unknown) {
         if (!isSqliteUniqueConstraintError(err)) throw err;
       }
-    }
-  }
-
-  /** 校验分叉来源父会话存在、未归档且严格归属于当前目标工作区（违规抛 400/404/409）。 */
-  private async assertForkParentInWorkspace(workspaceId: string, forkFromSessionId: string): Promise<void> {
-    if (!recordUtils.ID20_RE.test(forkFromSessionId)) {
-      throw createWorkspaceError(400, '无效的 forkFromSessionId，必须为 20 位数字');
-    }
-    const parentInfo = await this.bus.CallFn({
-      from: 'workspaces', plugin: 'sessionStore', fn: 'getSessionWorkspaceInfo', args: [forkFromSessionId],
-      reason: '经 session-store 查询分叉来源父会话状态及所属工作区',
-    });
-    if (parentInfo === undefined) throw createWorkspaceError(404, `未找到分叉来源会话：${forkFromSessionId}`);
-    if (parentInfo.workspaceId !== workspaceId) {
-      const actualWs = parentInfo.workspaceId || '未知';
-      throw createWorkspaceError(409, `禁止跨工作区分叉会话：父会话属于 ${actualWs}，目标工作区为 ${workspaceId}`);
-    }
-    if (parentInfo.state === 'archived' || parentInfo.archived === true) {
-      throw createWorkspaceError(409, `禁止分叉已归档会话：${forkFromSessionId}`);
     }
   }
 

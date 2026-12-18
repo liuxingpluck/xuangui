@@ -6,9 +6,11 @@
  */
 import * as I from '@ant-design/icons';
 import { Alert, App as AntdApp, Button, Modal, Segmented, Spin, Tag } from 'antd';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactPortal } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactPortal } from 'react';
 import { createPortal } from 'react-dom';
 import { fetchLogPayload } from '../../core/ApiClient.ts';
+import { useOverlayKeyboard } from '../../shared/OverlayKeyboard.ts';
+import { RawLogLines, toggleKeyFlag } from '../../shared/TraceLogParts.tsx';
 import { TraceTreeView } from '../../shared/TraceStepCards.tsx';
 import {
   buildTraceTree, collectDefaultExpandedBranchIds, computeTreeStats, type TraceTreeNode,
@@ -35,13 +37,6 @@ function formatPrettyJson(data: unknown, truncate = false): string {
   return full;
 }
 
-/** 翻转展开集合中的单个节点状态。 */
-function flipKey(prev: Record<string, true>, id: string): Record<string, true> {
-  const next: Record<string, true> = { ...prev };
-  if (next[id] === true) delete next[id]; else next[id] = true;
-  return next;
-}
-
 
 // ======================================= 手机端全屏树形执行轨迹弹层主组件 =======================================
 
@@ -53,6 +48,8 @@ export function MobileTraceOverlay(): ReactPortal | null {
   const [detailIds, setDetailIds] = useState<Record<string, true>>({});
   const [jsonModal, setJsonModal] = useState<{ readonly title: string; readonly text: string } | undefined>();
   const initSidRef = useRef('');
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const reqSeq = useRef(0);
 
   const {
     open, targetSessionId: sid, sessionModel, targetRunning: isRunning, viewMode,
@@ -67,22 +64,36 @@ export function MobileTraceOverlay(): ReactPortal | null {
     if (!sid || roots.length === 0 || initSidRef.current === sid) return;
     initSidRef.current = sid; setBranchIds(collectDefaultExpandedBranchIds({ roots }));
   }, [sid, roots]);
-  useVisiblePoll(open && isRunning, LIVE_LOG_POLL_MS, () => void refreshSessionLog({ silent: true }));
+  useVisiblePoll(open && isRunning, LIVE_LOG_POLL_MS, () => refreshSessionLog({ silent: true }));
+  useLayoutEffect(() => {
+    setJsonModal(undefined);
+    return () => { reqSeq.current += 1; };
+  }, [open, sid, viewMode]);
+  const closeJson = (): void => {
+    reqSeq.current += 1;
+    setJsonModal(undefined);
+  };
+  useOverlayKeyboard({ open, ref: overlayRef, onClose: jsonModal ? closeJson : closeSessionLog });
 
 
   // 2. 定义分支/摘要切换及脱敏载荷与单步 JSON 查看弹窗回调
-  const toggleBranch = useCallback((id: string) => setBranchIds((p) => flipKey(p, id)), []);
-  const toggleDetail = useCallback((id: string) => setDetailIds((p) => flipKey(p, id)), []);
+  const toggleBranch = useCallback((id: string) => setBranchIds((p) => toggleKeyFlag(p, id)), []);
+  const toggleDetail = useCallback((id: string) => setDetailIds((p) => toggleKeyFlag(p, id)), []);
   const expandAll = useCallback(() => {
     const map: Record<string, true> = {}; for (const id of stats.branchIds) map[id] = true; setBranchIds(map);
   }, [stats.branchIds]);
   const inspectPayload = useCallback((ref: TracePayloadRef) => {
+    const seq = ++reqSeq.current;
     void fetchLogPayload({ date: ref.date, file: ref.file }).then(
-      (data) => setJsonModal({ title: `载荷快照：${ref.file}`, text: formatPrettyJson(data, true) }),
-      () => { void antdMsg.error('读取载荷 JSON 快照失败'); },
+      (data) => {
+        if (seq !== reqSeq.current) return;
+        setJsonModal({ title: `载荷快照：${ref.file}`, text: formatPrettyJson(data, true) });
+      },
+      () => { if (seq === reqSeq.current) void antdMsg.error('读取载荷 JSON 快照失败'); },
     );
   }, [antdMsg]);
   const inspectStepJson = useCallback((n: TraceTreeNode) => {
+    reqSeq.current += 1;
     const payload: unknown = n.rawStep ?? {
       id: n.id, time: n.time, tag: n.tag, from: n.from, target: n.target, source: n.source,
       reason: n.reason, durationText: n.durationText, summary: n.summary, template: n.template,
@@ -100,7 +111,7 @@ export function MobileTraceOverlay(): ReactPortal | null {
   const resetMain = (): void => setBranchIds(collectDefaultExpandedBranchIds({ roots }));
 
   return createPortal(
-    <div className="jb-m-trace-overlay" role="dialog" aria-modal="true" aria-label="会话全屏执行轨迹">
+    <div ref={overlayRef} className="jb-m-trace-overlay" role="dialog" aria-modal="true" aria-label="会话全屏执行轨迹">
       <header className="jb-m-trace-overlay__head">
         <MobileIconBtn label="关闭执行轨迹" onClick={closeSessionLog} icon={<I.LeftOutlined />} />
         <div className="jb-m-trace-overlay__title-wrap">
@@ -142,18 +153,10 @@ export function MobileTraceOverlay(): ReactPortal | null {
               onToggleBranch={toggleBranch} onToggleDetail={toggleDetail}
               onInspectPayload={inspectPayload} onInspectStepJson={inspectStepJson} /></div>
         )}
-        {hasTrace && viewMode === 'raw' && (
-          <div className="jb-session-log__lines" role="log" aria-label="单会话原始轨迹日志">
-            {lines.length === 0 && <div className="jb-empty-hint">当前仅有结构化 JSON 轨迹，尚无纯文本切片行。</div>}
-            {lines.map((lineText, idx) => (
-              <div key={`${String(idx)}-${lineText.slice(0, 24)}`} className="jb-log-line">
-                <span className="jb-log-line__no">{String(idx + 1).padStart(3, ' ')}</span>
-                <span className="jb-log-line__text">{lineText}</span></div>
-            ))}</div>
-        )}
+        {hasTrace && viewMode === 'raw' && <RawLogLines lines={lines} />}
       </div>
       <Modal title={jsonModal?.title ?? '完整 JSON'} open={jsonModal !== undefined}
-        onCancel={() => setJsonModal(undefined)} width="94vw" footer={<Button type="primary" icon={<I.CopyOutlined />}
+        onCancel={closeJson} width="94vw" footer={<Button type="primary" icon={<I.CopyOutlined />}
           onClick={() => copyWithToast(antdMsg, modalText, 'JSON 内容已复制')}>复制 JSON</Button>}>
         <pre className="jb-trace-json-pre">{modalText}</pre></Modal>
     </div>, document.body,

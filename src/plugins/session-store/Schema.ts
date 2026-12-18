@@ -4,6 +4,7 @@ import type {
   BotChatMessage, MapNodePosition, SessionInstance, SessionMessage,
   SessionMeta, SessionState, StoredSessionSummary, ThinkingEffort, ToolCall,
 } from '../../types/Types.ts';
+import { extractDispatcherMetaFields } from '../../sessions/SessionDetails.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 import { buildCreateTableSql } from '../store/Index.ts';
 
@@ -190,13 +191,14 @@ export function buildSessionSummary(dbRow: typeof sessionsTable.$inferSelect): S
   if (!extState.hasThinkingEffort && Object.hasOwn(parsedMeta, 'thinkingEffort')) {
     thinkingEffort = recordUtils.normalizeThinkingEffort({ value: parsedMeta.thinkingEffort });
   }
+  const dispatcherFields = extractDispatcherMetaFields(parsedMeta);
   return {
     id: dbRow.id, botId: dbRow.botId, botName: dbRow.botName, originBotId, currentBotId, handledBotIds,
     workspace: dbRow.workspace, workspaceId, kind: dbRow.kind, channel: dbRow.channel, model: dbRow.model,
     state: parseOptionalSessionState(dbRow.state) ?? 'idle', steps: dbRow.steps, reply: dbRow.reply,
     title: extState.title, titleSource: extState.titleSource, note: extState.note, struck: extState.struck,
     struckReason: extState.struckReason, aiPosition: extState.aiPosition, archived: extState.archived,
-    archivedAt: extState.archivedAt, thinkingEffort, meta: parsedMeta,
+    archivedAt: extState.archivedAt, thinkingEffort, ...dispatcherFields, meta: parsedMeta,
     createdAt: dbRow.createdAt, updatedAt: dbRow.updatedAt,
   };
 }
@@ -249,6 +251,8 @@ export function buildBotChatMessage(row: Record<string, unknown>): BotChatMessag
   const sessionExt = parseExtJsonObject(row.session_ext_json);
   const sessionMeta = parseExtJsonObject(row.session_meta_json);
   const rawEffort = optStr(sessionExt.thinkingEffort) ?? sessionMeta.thinkingEffort;
+  const dispatcherFields = extractDispatcherMetaFields(sessionMeta);
+  const topicTitle = optStr(sessionExt.title) ?? optStr(sessionMeta.title);
   let sessionSteps: number | undefined;
   if (typeof row.session_steps === 'number' && Number.isFinite(row.session_steps)) sessionSteps = row.session_steps;
   let createdAt = 0;
@@ -262,6 +266,11 @@ export function buildBotChatMessage(row: Record<string, unknown>): BotChatMessag
     sessionState: parseOptionalSessionState(row.session_state), sessionSteps,
     sessionModel: optStr(row.session_model),
     thinkingEffort: recordUtils.normalizeThinkingEffort({ value: rawEffort }),
+    ...(dispatcherFields.dispatcherSessionId !== undefined && {
+      dispatcherSessionId: dispatcherFields.dispatcherSessionId,
+    }),
+    ...(topicTitle !== undefined ? { topicTitle } : {}),
+    ...(dispatcherFields.sessionRole !== undefined ? { sessionRole: dispatcherFields.sessionRole } : {}),
   };
 }
 

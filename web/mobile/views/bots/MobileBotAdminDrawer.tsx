@@ -6,7 +6,7 @@
  */
 import * as I from '@ant-design/icons';
 import { App as AntdApp, Button, Input, Tag } from 'antd';
-import { useEffect, useMemo, useState, type JSX } from 'react';
+import { useEffect, useMemo, useRef, useState, type JSX } from 'react';
 import { fetchFeishuStatus, patchBotConfig } from '../../../core/ApiClient.ts';
 import { BotChannelsSection } from '../../../plugins/bots-chat/BotChannelsSection.tsx';
 import { BotSchedulerSection } from '../../../plugins/bots-chat/BotSchedulerSection.tsx';
@@ -80,7 +80,16 @@ export function MobileBotAdminDrawer(p: { readonly open: boolean; readonly onClo
   const [feishuApps, setFeishuApps] = useState<readonly FeishuAppStatus[]>([]);
   const patch = (next: Partial<BotAdminDraft>): void => setDraft((prev) => ({ ...prev, ...next }));
 
-  useEffect(() => { if (p.open && bot !== undefined) setDraft(buildInitialDraft(bot)); }, [p.open, bot]);
+  const initialized = useRef('');
+  useEffect(() => {
+    if (!p.open || !bot) {
+      initialized.current = '';
+      return;
+    }
+    if (initialized.current === bot.id) return;
+    initialized.current = bot.id;
+    setDraft(buildInitialDraft(bot));
+  }, [p.open, bot]);
   useEffect(() => {
     if (!p.open) return;
     if (workspaces.length === 0) void loadWorkspaces({ silent: true });
@@ -110,14 +119,18 @@ export function MobileBotAdminDrawer(p: { readonly open: boolean; readonly onClo
       if (!whUrl.startsWith('http://') && !whUrl.startsWith('https://')) {
         void antdMsg.warning(`Webhook「${whName}」的 URL 必须以 http:// 或 https:// 开头`); return;
       }
-      webhooks.push({ id: item.id, name: whName, url: whUrl, enabled: item.enabled });
+      webhooks.push({ ...item, name: whName, url: whUrl });
     }
     await runWithToast(antdMsg, async () => {
       const res = await patchBotConfig({
         botId: bot.id, name, model: draft.model.trim(), workspace: draft.workspace.trim() || 'default',
         systemPrompt: draft.systemPrompt, relayWorker: draft.relayWorker.trim(), webhooks,
       });
-      upsertBotProfile({ bot: res.bot }); await loadBots({ silent: true });
+      if (useBotStore.getState().selectedBotId === bot.id) {
+        setDraft((current) => current === draft ? buildInitialDraft(res.bot) : current);
+      }
+      upsertBotProfile({ bot: res.bot });
+      await loadBots({ silent: true });
     }, { ok: '机器人配置已保存生效', fallback: '保存机器人配置失败', setBusy: setSaving });
   };
 
@@ -168,7 +181,7 @@ export function MobileBotAdminDrawer(p: { readonly open: boolean; readonly onClo
                 ))}</div>
             </div>
           </section>
-          <BotSchedulerSection botId={bot.id} defaultWorkspace={draft.workspace} workspaces={workspaces}
+          <BotSchedulerSection key={bot.id} botId={bot.id} defaultWorkspace={draft.workspace} workspaces={workspaces}
             onAfterJump={p.onClose} />
           <BotChannelsSection botId={bot.id} feishuBinding={bot.feishu} feishuApps={feishuApps}
             relayWorker={draft.relayWorker} webhooks={draft.webhooks}

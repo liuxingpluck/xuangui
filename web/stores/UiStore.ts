@@ -6,6 +6,8 @@
  */
 import * as zustand from 'zustand';
 import * as apiClient from '../core/ApiClient.ts';
+import * as localPreview from '../shared/LocalFsPreviewModal.tsx';
+import * as contentPreview from '../shared/InAppContentModal.tsx';
 import * as logger from '../core/Logger.ts';
 import type * as types from '../types/Types.ts';
 import * as commonUtils from '../utils/CommonUtils.ts';
@@ -59,7 +61,6 @@ async function loadNormalizedPrefs(fallbackTheme: types.ThemeMode): Promise<{
   try {
     const prefs = await apiClient.fetchPreferences({ silent: true });
     const nextTheme = prefs.theme !== undefined ? normalizeThemeMode(prefs.theme) : fallbackTheme;
-    applyThemeToDom(nextTheme);
     let guideCompleted: readonly string[] = [];
     if (Array.isArray(prefs.guideCompleted)) {
       guideCompleted = prefs.guideCompleted.filter((i): i is string => typeof i === 'string');
@@ -98,7 +99,20 @@ interface UiStoreState {
   readonly reloadServerConfig: () => Promise<void>;
 }
 
-const UNAUTH_STATE = { authState: 'unauthorized' as const, authMe: undefined, authSubmitting: false };
+const UNAUTH_STATE = {
+  authState: 'unauthorized' as const, authMe: undefined, authSubmitting: false,
+  settingsSnapshot: undefined, reloadingSettings: false, guideOpen: false,
+};
+let reloadSeq = 0;
+
+
+/** 在清除身份时同步失效所有在途预览，避免旧正文随下次登录恢复。 */
+function clearIdentity(): void {
+  apiClient.saveAuthToken({ token: '' });
+  sessionLogStoreMod.useSessionLogStore.getState().closeSessionLog();
+  localPreview.useLocalFsPreviewStore.getState().close();
+  contentPreview.useInAppModalStore.getState().close();
+}
 
 /** 全局界面状态 Zustand 5 Store 实例。 */
 export const useUiStore = zustand.create<UiStoreState>((set, get) => ({
@@ -128,7 +142,7 @@ export const useUiStore = zustand.create<UiStoreState>((set, get) => ({
     logger.logLine({
       tag: 'ACTION', from: 'UiStore', target: 'setTheme', reason: '用户切换界面外观主题', detail: nextTheme,
     });
-    void syncPrefsPatch({ theme: nextTheme });
+    if (get().authState === 'authenticated') void syncPrefsPatch({ theme: nextTheme });
   },
 
   toggleTheme(): void { get().setTheme({ theme: get().theme === 'light' ? 'dark-tech' : 'light' }); },
@@ -157,17 +171,28 @@ export const useUiStore = zustand.create<UiStoreState>((set, get) => ({
   clearAuthError(): void { if (get().authError) set({ authError: '' }); },
 
   async checkAuthAndLoadPrefs(): Promise<boolean> {
+    // 先消费入口导入的凭据，再记录该次请求所属的身份。
+    apiClient.getSavedAuthToken();
+    const epoch = apiClient.getAuthEpoch();
     try {
       const authMe = await apiClient.fetchAuthMe({ silent: true });
+      if (epoch !== apiClient.getAuthEpoch()) return false;
       if (authMe.authenticated !== true) {
-        apiClient.saveAuthToken({ token: '' });
+        clearIdentity();
         set(UNAUTH_STATE);
         return false;
       }
       set({ authState: 'authenticated', authMe, authError: '', authSubmitting: false });
-    } catch { set(UNAUTH_STATE); return false; }
+    } catch {
+      if (epoch === apiClient.getAuthEpoch()) set(UNAUTH_STATE);
+      return false;
+    }
     const loaded = await loadNormalizedPrefs(get().theme);
-    if (loaded) set(loaded);
+    if (epoch !== apiClient.getAuthEpoch()) return false;
+    if (loaded) {
+      applyThemeToDom(loaded.theme);
+      set(loaded);
+    }
     return true;
   },
 
@@ -176,10 +201,12 @@ export const useUiStore = zustand.create<UiStoreState>((set, get) => ({
     if (!cleanToken) { set({ authError: '请输入访问令牌' }); return false; }
     set({ authSubmitting: true, authError: '' });
     apiClient.saveAuthToken({ token: cleanToken, remember: input.remember });
+    const epoch = apiClient.getAuthEpoch();
     try {
       const authMe = await apiClient.fetchAuthMe({ silent: false });
+      if (epoch !== apiClient.getAuthEpoch()) return false;
       if (authMe.authenticated !== true) {
-        apiClient.saveAuthToken({ token: '' });
+        clearIdentity();
         set({ ...UNAUTH_STATE, authError: '令牌未通过校验，请核对 server.token 后重试' });
         return false;
       }
@@ -188,10 +215,15 @@ export const useUiStore = zustand.create<UiStoreState>((set, get) => ({
         tag: 'ACTION', from: 'UiStore', target: 'loginWithToken', reason: '令牌鉴权登录成功', detail: authMe.role,
       });
       const loaded = await loadNormalizedPrefs(get().theme);
-      if (loaded) set(loaded);
+      if (epoch !== apiClient.getAuthEpoch()) return false;
+      if (loaded) {
+        applyThemeToDom(loaded.theme);
+        set(loaded);
+      }
       return true;
     } catch (err: unknown) {
-      apiClient.saveAuthToken({ token: '' });
+      if (epoch !== apiClient.getAuthEpoch()) return false;
+      clearIdentity();
       const msg = commonUtils.extractErrorMessage({ err, fallback: '令牌校验失败，请确认访问令牌正确且服务在线' });
       set({ ...UNAUTH_STATE, authError: msg });
       return false;
@@ -199,23 +231,28 @@ export const useUiStore = zustand.create<UiStoreState>((set, get) => ({
   },
 
   logout(): void {
-    apiClient.saveAuthToken({ token: '' });
-    sessionLogStoreMod.useSessionLogStore.getState().closeSessionLog();
+    clearIdentity();
     logger.logLine({ tag: 'ACTION', from: 'UiStore', target: 'logout', reason: '用户主动退出登录', detail: 'clear token' });
     set({ ...UNAUTH_STATE, authError: '' });
   },
   setUnauthorized(): void {
     if (get().authState === 'unauthorized') return;
-    apiClient.saveAuthToken({ token: '' });
-    sessionLogStoreMod.useSessionLogStore.getState().closeSessionLog();
+    clearIdentity();
     set({ ...UNAUTH_STATE, authError: '访问令牌未配置或已失效，请重新验证' });
   },
 
   async reloadServerConfig(): Promise<void> {
+    const epoch = apiClient.getAuthEpoch();
+    const seq = ++reloadSeq;
     set({ reloadingSettings: true });
     try {
       const settingsSnapshot = await apiClient.reloadSettings();
-      set({ settingsSnapshot, reloadingSettings: false });
-    } catch { set({ reloadingSettings: false }); }
+      if (epoch !== apiClient.getAuthEpoch()) throw new Error('登录身份已切换');
+      if (seq !== reloadSeq) throw new Error('已重新发起配置重载');
+      set({ settingsSnapshot });
+    } finally {
+      // 保存令牌会改变身份版本，即使没有退出登录，当前请求也必须释放重载锁。
+      if (seq === reloadSeq) set({ reloadingSettings: false });
+    }
   },
 }));

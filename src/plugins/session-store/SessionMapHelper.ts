@@ -7,6 +7,7 @@ import type {
   SessionState, SessionWorkspaceInfo, StoredSessionSummary, ThinkingEffort, WorkspaceSessionStat,
 } from '../../types/Types.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
+import { extractDispatcherMetaFields } from '../../sessions/SessionDetails.ts';
 import * as sessionSchema from './Schema.ts';
 
 
@@ -14,35 +15,39 @@ import * as sessionSchema from './Schema.ts';
 
 /** 会话地图单节点结构（对应单个 20 位并发会话）。 */
 export type SessionMapNode = {
-  readonly id: string;                          /** 20 位时间有序会话编号 */
-  readonly botId: string;                       /** 归属机器人 ID */
-  readonly botName: string;                     /** 归属机器人展示名称 */
-  readonly originBotId: string;                 /** 来源机器人 ID */
-  readonly currentBotId: string;                /** 当前正在处理的机器人 ID */
-  readonly handledBotIds: readonly string[];    /** 历史处理过的机器人 ID 列表 */
-  readonly workspaceId: string;                 /** 所属工作区编号 */
-  readonly kind: string;                        /** 会话类型 */
-  readonly state: SessionState;                 /** 运行状态 */
-  readonly steps: number;                       /** 累计推理步数 */
-  readonly model: string;                       /** 模型标识 */
-  readonly thinkingEffort: ThinkingEffort;      /** 思考强度档位 */
-  readonly createdAt: number;                   /** 创建毫秒时间戳 */
-  readonly updatedAt: number;                   /** 更新毫秒时间戳 */
-  readonly elapsedMs: number;                   /** 运行耗时毫秒数 */
-  readonly promptPreview: string;               /** 首条用户提问短预览 */
-  readonly replyPreview: string;                /** 最终回复短预览 */
-  readonly messageCount: number;                /** 消息总条数 */
-  readonly toolCallCount: number;               /** 工具调用总次数 */
-  readonly title?: string;                      /** 可选目的标题 */
-  readonly titleSource?: 'auto' | 'manual';     /** 可选标题来源 */
-  readonly note?: string;                       /** 可选地图节点备注 */
-  readonly struck?: boolean;                    /** 是否已划掉作废 */
-  readonly struckReason?: string;               /** 可选划掉原因 */
-  readonly aiPosition?: MapNodePosition;        /** 可选 AI 分配坐标 */
-  readonly archived?: boolean;                  /** 是否已归档隐藏 */
-  readonly archivedAt?: number;                 /** 可选归档时间戳 */
-  readonly forkFromSessionId: string | null;    /** 分叉来源会话编号 */
-  concurrentGroup: string;                      /** 并发波次分组标识 */
+  readonly id: string;                            /** 20 位时间有序会话编号 */
+  readonly botId: string;                         /** 归属机器人 ID */
+  readonly botName: string;                       /** 归属机器人展示名称 */
+  readonly originBotId: string;                   /** 来源机器人 ID */
+  readonly currentBotId: string;                  /** 当前正在处理的机器人 ID */
+  readonly handledBotIds: readonly string[];      /** 历史处理过的机器人 ID 列表 */
+  readonly workspaceId: string;                   /** 所属工作区编号 */
+  readonly kind: string;                          /** 会话类型 */
+  readonly state: SessionState;                   /** 运行状态 */
+  readonly steps: number;                         /** 累计推理步数 */
+  readonly model: string;                         /** 模型标识 */
+  readonly thinkingEffort: ThinkingEffort;        /** 思考强度档位 */
+  readonly createdAt: number;                     /** 创建毫秒时间戳 */
+  readonly updatedAt: number;                     /** 更新毫秒时间戳 */
+  readonly elapsedMs: number;                     /** 运行耗时毫秒数 */
+  readonly promptPreview: string;                 /** 首条用户提问短预览 */
+  readonly replyPreview: string;                  /** 最终回复短预览 */
+  readonly messageCount: number;                  /** 消息总条数 */
+  readonly toolCallCount: number;                 /** 工具调用总次数 */
+  readonly title?: string;                        /** 可选目的标题 */
+  readonly titleSource?: 'auto' | 'manual';       /** 可选标题来源 */
+  readonly note?: string;                         /** 可选地图节点备注 */
+  readonly struck?: boolean;                      /** 是否已划掉作废 */
+  readonly struckReason?: string;                 /** 可选划掉原因 */
+  readonly aiPosition?: MapNodePosition;          /** 可选 AI 分配坐标 */
+  readonly archived?: boolean;                    /** 是否已归档隐藏 */
+  readonly archivedAt?: number;                   /** 可选归档时间戳 */
+  readonly sessionRole?: string;                  /** 可选会话角色标识（如 dispatcher） */
+  readonly dispatcherSessionId?: string;          /** 可选关联的 20 位分配对话会话编号 */
+  readonly dispatcherTargetSessionId?: string;    /** 可选分配对话指向的目标主题会话编号 */
+  readonly dispatcherAction?: string;             /** 可选分配动作类型 */
+  readonly forkFromSessionId: string | null;      /** 分叉来源会话编号 */
+  concurrentGroup: string;                        /** 并发波次分组标识 */
 };
 
 /** 会话地图边结构（fork 显式分叉线 / sequence 主干时序演进线）。 */
@@ -415,6 +420,9 @@ function assembleMapGraph(
     const workspaceId = item.workspaceId?.trim()
       || recordUtils.readStringField({ record: item.meta, keys: ['workspaceId', 'workspace'] })
       || item.workspace.trim();
+    const dispFields = extractDispatcherMetaFields(
+      mem !== undefined ? { ...item.meta, ...mem.row.meta } : item.meta,
+    );
     return {
       id: item.id, botId: item.botId, botName: item.botName, originBotId, currentBotId, handledBotIds,
       workspaceId, kind: item.kind.trim() || 'front', state: item.state, steps: item.steps, model: item.model,
@@ -426,7 +434,8 @@ function assembleMapGraph(
       toolCallCount: Math.max(dbStats?.toolCallCount ?? 0, memStats?.toolCallCount ?? 0),
       title: item.title, titleSource: item.titleSource, note: item.note,
       struck: item.struck === true, struckReason: item.struckReason, aiPosition: item.aiPosition,
-      archived: item.archived === true, archivedAt: item.archivedAt, forkFromSessionId, concurrentGroup: 'wave-1',
+      archived: item.archived === true, archivedAt: item.archivedAt, ...dispFields,
+      forkFromSessionId, concurrentGroup: 'wave-1',
     };
   });
   nodes.sort((a, b) => {
@@ -470,6 +479,14 @@ function assembleMapGraph(
   return { nodes, edges };
 }
 
+/** 与构造会话摘要的归档规则保持一致，旧库非法扩展字段按空对象处理。 */
+export function visibleSessionFilter(): drizzle.SQL {
+  const t = sessionSchema.sessionsTable;
+  const ext = drizzle.sql`CASE WHEN json_valid(${t.extJson}) THEN ${t.extJson} ELSE '{}' END`;
+  return drizzle.sql`(${t.state} <> 'archived' AND coalesce(json_type(${ext}, '$.archived'), '') <> 'true')`;
+}
+
+
 /** 统一组装机器人或工作区会话地图（Drizzle 索引查询 + 单次内存提取 + 独占 messages 统计）。 */
 export function buildSessionMapGraph(
   bus: busService.Bus,
@@ -486,19 +503,15 @@ export function buildSessionMapGraph(
   const filters: drizzle.SQL[] = [];
   if (botId.length > 0) filters.push(drizzle.eq(tbl.botId, botId));
   if (workspaceId.length > 0) filters.push(drizzle.eq(tbl.workspaceId, workspaceId));
-  const baseQ = db.select().from(tbl);
-  const filteredQ = filters.length > 0 ? (baseQ.where(drizzle.and(...filters)) as typeof baseQ) : baseQ;
-  const dbRows = filteredQ.orderBy(drizzle.desc(tbl.id)).all();
-
-  const storedList: StoredSessionSummary[] = [];
+  filters.push(drizzle.ne(tbl.channel, 'http_tool'));
+  const visible = visibleSessionFilter();
+  const condition = includeArchived ? undefined : visible;
+  const dbRows = db.select().from(tbl).where(drizzle.and(...filters, condition))
+    .orderBy(drizzle.desc(tbl.id)).limit(limit).all();
+  const storedList = dbRows.map(sessionSchema.buildSessionSummary);
   const archivedIds = new Set<string>();
-  for (const row of dbRows) {
-    const summary = sessionSchema.buildSessionSummary(row);
-    if (summary.channel === 'http_tool') continue;
-    if (summary.archived === true) archivedIds.add(summary.id);
-    if (summary.archived === true && !includeArchived) continue;
-    if (storedList.length < limit) storedList.push(summary);
-  }
+  const archived = db.select({ count: drizzle.count() }).from(tbl)
+    .where(drizzle.and(...filters, drizzle.not(visible))).get()?.count ?? 0;
   const memSessions = bus.CallFn({
     from: 'session-store', plugin: 'sessions', fn: 'listInstances',
     args: [{ botId: botId || undefined, workspaceId: workspaceId || undefined }],
@@ -507,6 +520,12 @@ export function buildSessionMapGraph(
   const nowMs = Date.now();
   const merged = mergeStoredAndMemorySessions({ storedList, memSessions, archivedIds, includeArchived, limit, nowMs });
   const dbStatsById = queryMapMessageStats(bus, merged.summaries.map((item) => item.id));
+  let archivedCount = archived + merged.archivedCount;
+  if (archivedIds.size) {
+    const overlapping = db.select({ count: drizzle.count() }).from(tbl)
+      .where(drizzle.and(...filters, drizzle.not(visible), drizzle.inArray(tbl.id, [...archivedIds]))).get();
+    archivedCount -= overlapping?.count ?? 0;
+  }
   const graph = assembleMapGraph(merged.summaries, merged.memById, dbStatsById, nowMs);
-  return { nodes: graph.nodes, edges: graph.edges, archivedCount: merged.archivedCount, generatedAt: nowMs };
+  return { nodes: graph.nodes, edges: graph.edges, archivedCount, generatedAt: nowMs };
 }

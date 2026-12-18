@@ -1,10 +1,11 @@
 /** Web B2 · 工作区新建、分叉、续聊、停止与轮询。两端只处理各自的输入和显示。 */
 import { App } from 'antd';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   appendSessionMessage, fetchSessionDetail, startOrForkWorkspaceSession, stopSession,
 } from '../core/ApiClient.ts';
 import { logLine } from '../core/Logger.ts';
+import { useScopedDraft } from '../shared/ComposerDraft.ts';
 import { useBotStore } from '../stores/BotStore.ts';
 import { useSessionLogStore } from '../stores/SessionLogStore.ts';
 import { useWorkspaceStore } from '../stores/WorkspaceStore.ts';
@@ -18,14 +19,17 @@ import { buildSessionTurnItems } from '../utils/DomainUtils.ts';
 
 // ======================================= 新建、分叉或继续已有会话 =======================================
 
+/** 新建和分叉只合入目录，调用方确认用户未切换目标后才进入详情。 */
 export async function sendWorkspaceMessage(input: StartWorkspaceSessionInput & { sessionId?: string }) {
   const { sessionId, ...start } = input;
   const { workspaceId, text, model, thinkingEffort } = input;
   let result;
   if (sessionId) {
     result = await appendSessionMessage({ sessionId, text, model: model || undefined, thinkingEffort });
+    if (!result.ok) throw new Error('会话未接受本次追加，请稍后重试');
   } else {
     result = await startOrForkWorkspaceSession({ ...start, kind: 'front' });
+    if (!result.ok || !result.accepted) throw new Error('工作区未接受本次会话，请稍后重试');
     useWorkspaceStore.getState().insertStartedSession({ started: result, text, thinkingEffort });
   }
   const target = sessionId ? 'appendSessionMessage' : 'startOrForkSession';
@@ -33,46 +37,55 @@ export async function sendWorkspaceMessage(input: StartWorkspaceSessionInput & {
     tag: 'ACTION', from: 'B2_Workspace', target,
     reason: '工作区发送消息', detail: `ws=${workspaceId} session=${result.sessionId} model=${result.model}`,
   });
-  const refresh = refreshWorkspace(workspaceId);
-  if (!sessionId) await refresh;
+  void refreshWorkspace(workspaceId);
   return result;
 }
 
 
 // ======================================= 双端发送防重与迟到回执处理 =======================================
 
+/** 双端输入区按会话防止重复提交，并隔离切区后的回执。 */
 export function useWorkspaceSender({ workspaceId, selectedSessionId: sessionId, isArchived }: {
   workspaceId: string; selectedSessionId: string; isArchived: boolean;
 }) {
   const { message } = App.useApp();
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState('');
-  const locked = useRef(false);
-  const current = useRef({ workspaceId, sessionId, mounted: true });
-  current.current = { workspaceId, sessionId, mounted: true };
-  useEffect(() => { current.current.mounted = true; return () => { current.current.mounted = false; }; }, []);
+  const scope = `${workspaceId}:${sessionId}`;
+  const [sending, setSending] = useScopedDraft(scope, false);
+  const [sendError, setSendError] = useScopedDraft(scope, '');
+  const locked = useRef(new Set<string>());
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   async function send(input: Pick<StartWorkspaceSessionInput, 'text' | 'botId' | 'model' | 'thinkingEffort'>) {
-    if (!input.text || !workspaceId || locked.current) return;
+    if (!input.text || !workspaceId || locked.current.has(scope)) return;
     if (sessionId && isArchived) { void message.warning('已归档会话处于冻结状态，请先恢复或开启新对话'); return; }
-    locked.current = true;
+    const revision = useWorkspaceStore.getState().navigationRevision;
+    locked.current.add(scope);
     setSending(true);
     setSendError('');
     try {
       const result = await sendWorkspaceMessage({ workspaceId, sessionId, ...input });
-      const active = current.current;
-      if (!active.mounted || active.workspaceId !== workspaceId) return;
-      if (active.sessionId === sessionId || (!sessionId && active.sessionId === result.sessionId)) return result;
+      const active = useWorkspaceStore.getState();
+      const sameView = mounted.current && active.navigationRevision === revision
+        && active.selectedWorkspaceId === workspaceId && active.selectedNodeId === sessionId;
+      if (sameView && !sessionId) active.enterSessionView({ sessionId: result.sessionId });
+      // 即使已切走，仍确认原作用域的草稿；当前详情的追加逻辑另行检查会话。
+      return result;
     } catch (err: unknown) {
       const msg = extractErrorMessage({ err, fallback: '发送消息失败，请稍后重试' });
-      const active = current.current;
-      if (active.mounted && active.workspaceId === workspaceId && active.sessionId === sessionId) setSendError(msg);
-      void message.error(msg);
-    } finally { locked.current = false; if (current.current.mounted) setSending(false); }
+      if (mounted.current) setSendError(msg);
+      if (mounted.current && useWorkspaceStore.getState().navigationRevision === revision) void message.error(msg);
+    } finally {
+      locked.current.delete(scope);
+      if (mounted.current) setSending(false);
+    }
     return undefined;
   }
 
-  return { sending, sendError, setSendError, send };
+  return { scope, sending, sendError, setSendError, send };
 }
 
 
@@ -104,6 +117,7 @@ export interface OptimisticUserTurn {
 export function useWorkspaceSessionDetail(input: {
   readonly workspaceId: string; readonly defaultBotId: string;
   readonly selectedSessionId?: string; readonly node: SessionMapNode | undefined;
+  readonly chatVisible?: boolean;
 }) {
   const { workspaceId, defaultBotId, node } = input;
   const bots = useBotStore((s) => s.bots);
@@ -118,6 +132,8 @@ export function useWorkspaceSessionDetail(input: {
   const [detailError, setDetailError] = useState('');
   const [optimisticTurns, setOptimisticTurns] = useState<readonly OptimisticUserTurn[]>([]);
   const [awaitingTurn, setAwaitingTurn] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const scroll = useRef({ sticky: true, top: 0 });
   const [runtimeModelOverride, setRuntimeModelOverride] = useState('');
   const [runtimeEffortOverride, setRuntimeEffortOverride] = useState<ThinkingEffort | undefined>(undefined);
 
@@ -138,7 +154,7 @@ export function useWorkspaceSessionDetail(input: {
     readonly targetSessionId: string; readonly showSpinner: boolean;
   }): Promise<void> => {
     const r = ref.current;
-    if (!args.targetSessionId || r.inFlight) return;
+    if (!r.mounted || !args.targetSessionId || r.inFlight || args.targetSessionId !== r.activeSession) return;
     const reqSeq = ++r.reqSeq;
     r.inFlight = true;
     if (args.showSpinner) { setLoadingDetail(true); setDetailError(''); }
@@ -146,11 +162,20 @@ export function useWorkspaceSessionDetail(input: {
       const loaded = await fetchSessionDetail({ sessionId: args.targetSessionId, silent: true });
       if (!r.mounted || r.reqSeq !== reqSeq || r.activeSession !== args.targetSessionId) return;
       r.loadedId = loaded.id;
-      setDetail(loaded);
+      setDetail((prev) => {
+        if (prev?.id !== loaded.id || prev.updatedAt !== loaded.updatedAt || prev.state !== loaded.state) return loaded;
+        if (prev.steps !== loaded.steps || prev.transcript.length !== loaded.transcript.length) return loaded;
+        if (prev.model !== loaded.model || prev.thinkingEffort !== loaded.thinkingEffort) return loaded;
+        if (prev.title !== loaded.title || prev.archived !== loaded.archived) return loaded;
+        if (prev.reply !== loaded.reply) return loaded;
+        if (prev.transcript.at(-1)?.text !== loaded.transcript.at(-1)?.text) return loaded;
+        return prev;
+      });
       setDetailError('');
       const curLen = loaded.transcript.length;
       setOptimisticTurns((prev) => {
         if (prev.length === 0) return prev;
+        if (prev.every((it) => curLen <= it.baselineTranscriptLen)) return prev;
         return prev.filter((it) => curLen <= it.baselineTranscriptLen);
       });
       if (TERMINAL_STATES.has(loaded.state)) setAwaitingTurn(false);
@@ -211,13 +236,38 @@ export function useWorkspaceSessionDetail(input: {
   if (nodeArchived === false && effectiveState === 'archived') effectiveState = nodeState;
   const isRunning = selectedId.length > 0 && (effectiveState === 'running' || awaitingTurn);
 
+  // 在内容更新前由滚动事件记录贴底意图。切回对话时恢复历史阅读位置。
+  const onScroll = (): void => {
+    const el = scrollRef.current;
+    if (!el) return;
+    scroll.current.top = el.scrollTop;
+    scroll.current.sticky = el.scrollHeight - el.scrollTop - el.clientHeight <= 72;
+  };
+  useLayoutEffect(() => {
+    scroll.current = { sticky: true, top: 0 };
+  }, [workspaceId, selectedId]);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && !scroll.current.sticky) el.scrollTop = scroll.current.top;
+  }, [input.chatVisible]);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && scroll.current.sticky) el.scrollTop = el.scrollHeight;
+  }, [selectedId, input.chatVisible, matchedDetail, optimisticTurns, isRunning]);
+
   useEffect(() => {
     if (!isRunning || !selectedId) return undefined;
-    const timerId = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      void pullSessionDetail({ targetSessionId: selectedId, showSpinner: false });
-    }, WS_SESSION_DETAIL_POLL_MS);
-    return () => window.clearInterval(timerId);
+    let stopped = false;
+    let timerId: number;
+    const poll = async (): Promise<void> => {
+      if (!document.hidden) await pullSessionDetail({ targetSessionId: selectedId, showSpinner: false });
+      if (!stopped) timerId = window.setTimeout(() => void poll(), WS_SESSION_DETAIL_POLL_MS);
+    };
+    timerId = window.setTimeout(() => void poll(), WS_SESSION_DETAIL_POLL_MS);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timerId);
+    };
   }, [isRunning, selectedId, pullSessionDetail]);
 
   const markAppendAccepted = useCallback((args: {
@@ -226,6 +276,7 @@ export function useWorkspaceSessionDetail(input: {
   }): void => {
     const r = ref.current;
     if (!r.mounted || r.activeSession !== args.sessionId) return;
+    scroll.current.sticky = true;
     r.reqSeq += 1;
     r.inFlight = false;
     r.prevRunning = true;
@@ -278,7 +329,8 @@ export function useWorkspaceSessionDetail(input: {
   });
 
   return {
-    selectedId, detail, loadingDetail, detailError, optimisticTurns, awaitingTurn, resolvedBotId, botDisplayName,
+    selectedId, detail: matchedDetail, loadingDetail, detailError, optimisticTurns, awaitingTurn, resolvedBotId,
+    botDisplayName, scrollRef, onScroll,
     botDefaultModel, displayModel, displayThinkingEffort, displayTitle, effectiveState, isRunning, isArchived,
     shownSteps, shownMessageCount, baselineTranscriptLen, activityLabel, turnItems, markAppendAccepted, retryLoadDetail,
   };

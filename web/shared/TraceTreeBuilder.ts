@@ -10,7 +10,8 @@ import type * as types from '../types/Types.ts';
 export type TracePayloadRef = types.TracePayloadRef;
 export interface TraceStepNode {
   readonly id: string; readonly lineNo: number; readonly time: string; readonly tag: string;
-  readonly target: string; readonly reason: string; readonly location: string; readonly durationMs: string;
+  readonly target: string; readonly reason: string; readonly location: string;
+  readonly durationMs?: number; /** 用于分栏统计的原始毫秒，缺失时不显示耗时 */
   readonly entryEndpoint?: string; readonly callChain?: readonly string[];
   readonly emittedEvent?: string; readonly handledEvent?: string;
   detail: string; payloadRef?: TracePayloadRef;
@@ -20,6 +21,7 @@ export interface TraceTreeNode {
   readonly id: string; readonly spanId: string; readonly parentSpanId: string; depth: number;
   readonly time: string; readonly tag: string; readonly from: string; readonly target: string;
   readonly source: string; readonly reason: string; readonly durationText: string; readonly summary: string;
+  readonly durationMs?: number; /** 保留原始毫秒精度，避免显示秒数的四舍五入影响汇总 */
   readonly handledEvent?: string; readonly entryEndpoint?: string; readonly callChain?: readonly string[];
   readonly payloadRef?: TracePayloadRef; readonly template?: types.TraceStepTemplate;
   readonly isError: boolean; readonly rawStep?: unknown; readonly children: TraceTreeNode[];
@@ -52,7 +54,7 @@ const LEADING_LOC_RE = /^([A-Za-z0-9_./-]+\.(?:js|ts|tsx|mjs):\d+)\s+(.*)$/u;
 const STANDALONE_LOC_RE = /^([A-Za-z0-9_./-]+\.(?:js|ts|tsx|mjs):\d+)(?:\s+->\s+(.*))?$/u;
 const REASON_PREFIX_RE = /^(说明|初始化|响应|监听|请求)：\s*/u;
 const HANDLED_EVENT_RE = /^响应\s*=\s*([A-Za-z0-9_./:-]+)$/u;
-const DURATION_RE = /^耗时\s+([\d.]+ms)(?:\s+->\s+(.*))?$/u;
+const DURATION_RE = /^耗时\s+([\d.]+m?s)(?:\s+->\s+(.*))?$/u;
 const JSON_REF_RE = /JSON:\s*(?:\.\.\/)?payloads\/(\d{8})\/([A-Za-z0-9_-]+\.json)/u;
 const PAYLOAD_PATH_RE = /payloads\/(\d{8})\/([A-Za-z0-9_-]+\.json)/u;
 const PHASE_TITLES: Readonly<Record<string, string>> = {
@@ -62,9 +64,24 @@ const PHASE_TITLES: Readonly<Record<string, string>> = {
 
 // ======================================= 1. 纯文本竖线日志解析（parseTraceTimeline） =======================================
 
-function formatTraceDuration(raw: number | string | undefined): string {
+
+/** 同时读取历史秒数、毫秒标签与结构化数值，内部统一使用毫秒。 */
+function parseMs(value: number | string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < 0) return undefined;
+    return value;
+  }
+  const match = /^(\d+(?:\.\d+)?)\s*(ms|s)?$/iu.exec(value.trim());
+  if (!match) return undefined;
+  const multiplier = match[2]?.toLowerCase() === 's' ? 1000 : 1;
+  const ms = Number(match[1]) * multiplier;
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+
+function formatTraceDuration(raw: number | undefined): string {
   if (raw === undefined) return '';
-  if (typeof raw === 'string') return raw.trim();
   if (!Number.isFinite(raw) || raw < 0) return '';
   if (raw < 10) return `${raw.toFixed(1)}ms`;
   return raw < 1000 ? `${String(Math.round(raw))}ms` : `${(raw / 1000).toFixed(2)}s`;
@@ -103,7 +120,7 @@ function parseStructuredSegments(input: {
   const emittedEvent = input.tag === 'EMIT' ? extractEmittedEvent(target) : undefined;
 
   let reason = '';
-  let durationMs = '';
+  let durationMs: number | undefined;
   let handledEvent: string | undefined;
   const detailParts: string[] = [];
   const callChain: string[] = [];
@@ -121,7 +138,7 @@ function parseStructuredSegments(input: {
     }
     const dm = DURATION_RE.exec(seg);
     if (dm) {
-      durationMs = dm[1] ?? '';
+      durationMs = parseMs(dm[1]);
       const out = (dm[2] ?? '').trim();
       if (out && out !== 'void' && out !== 'undefined') detailParts.push(`返回 -> ${out}`);
       continue;
@@ -191,7 +208,7 @@ export function parseTraceTimeline(input: { readonly lines: readonly string[] })
     }
     const fallback: TraceStepNode = {
       id: `step-${String(lineNo)}`, lineNo, time: '', tag: 'LOG', target: raw.replace(/^[│|]\s*/u, ''),
-      reason: '', location: '', durationMs: '', detail: '', isError: false, raw, children: [],
+      reason: '', location: '', detail: '', isError: false, raw, children: [],
     };
     roots.push(fallback);
     lastParent = fallback;
@@ -243,10 +260,11 @@ function buildFromStructuredSteps(steps: readonly types.StructuredTraceStep[]): 
     if (typeof step.depth === 'number' && Number.isFinite(step.depth) && step.depth > 0) {
       rawDepth = Math.floor(step.depth);
     }
+    const durationMs = parseMs(step.durationMs);
     const node: TraceTreeNode = {
       id: spanId || `span-${String(step.seq)}-${String(idx)}`, spanId, parentSpanId, depth: rawDepth,
       time: asStr(step.time), tag, from: asStr(step.from), target: asStr(step.target),
-      source: asStr(step.source), reason: asStr(step.reason), durationText: formatTraceDuration(step.durationMs),
+      source: asStr(step.source), reason: asStr(step.reason), durationMs, durationText: formatTraceDuration(durationMs),
       summary: asStr(step.summary), payloadRef: parseStructuredPayloadRef(step.payloadRef),
       template: step.template, isError: tag === 'ERROR' || isTemplateError(step.template), rawStep: step, children: [],
     };
@@ -273,7 +291,8 @@ function buildFromStructuredSteps(steps: readonly types.StructuredTraceStep[]): 
 function convertParsedStep(step: TraceStepNode, depth: number): TraceTreeNode {
   return {
     id: step.id, spanId: step.id, parentSpanId: '', depth, time: step.time, tag: step.tag,
-    from: '', target: step.target, source: step.location, reason: step.reason, durationText: step.durationMs,
+    from: '', target: step.target, source: step.location, reason: step.reason,
+    durationMs: step.durationMs, durationText: formatTraceDuration(step.durationMs),
     summary: step.detail, handledEvent: step.handledEvent, entryEndpoint: step.entryEndpoint,
     callChain: step.callChain, payloadRef: step.payloadRef, isError: step.isError, rawStep: step,
     children: step.children.map((c) => convertParsedStep(c, depth + 1)),
@@ -328,7 +347,7 @@ export function computeTreeStats(input: { readonly roots: readonly TraceTreeNode
 export function convertTreeToMatrixNodes(input: { readonly roots: readonly TraceTreeNode[] }): TraceStepNode[] {
   const toStep = (n: TraceTreeNode, lineNo: number, children: TraceStepNode[]): TraceStepNode => ({
     id: n.id, lineNo, time: n.time, tag: n.tag, target: n.target, reason: n.reason,
-    location: n.source, durationMs: n.durationText, entryEndpoint: n.entryEndpoint,
+    location: n.source, durationMs: n.durationMs ?? parseMs(n.durationText), entryEndpoint: n.entryEndpoint,
     callChain: n.callChain, handledEvent: n.handledEvent, detail: n.summary,
     payloadRef: n.payloadRef, isError: n.isError, raw: '', children,
   });
@@ -359,12 +378,6 @@ function parsePluginAndAction(node: TraceStepNode): { readonly plugin: string; r
   if (node.location.startsWith('Tools.js')) return { plugin: 'tools', action: clean };
   if (node.location.startsWith('Resources.js')) return { plugin: 'resources', action: clean };
   return { plugin: 'core', action: clean };
-}
-
-function parseMs(text: string): number {
-  if (!text.endsWith('ms')) return 0;
-  const num = Number(text.slice(0, -2));
-  return Number.isFinite(num) && num >= 0 ? num : 0;
 }
 
 function classifyPhase(
@@ -407,7 +420,7 @@ export function buildTraceMatrix(input: { readonly nodes: readonly TraceStepNode
     const list = (rowMap[stepKey] ??= []);
     list.push({
       id: node.id, tag: node.tag, action, handledEvent: node.handledEvent, reason: node.reason,
-      preview: node.detail, callChain: node.callChain, durationMs: node.durationMs,
+      preview: node.detail, callChain: node.callChain, durationMs: formatTraceDuration(node.durationMs),
       location: node.location, payloadRef: node.payloadRef, isError: node.isError,
     });
   };
@@ -427,10 +440,13 @@ export function buildTraceMatrix(input: { readonly nodes: readonly TraceStepNode
     if (topNode.target.includes('session/before-model')) bucket.hasBeforeModel = true;
     if (!bucket.startTime && topNode.time) bucket.startTime = topNode.time;
     pushCell(topNode, bucket.key);
-    const topMs = parseMs(topNode.durationMs);
+    const topMs = topNode.durationMs ?? 0;
     if (topMs > 0) bucket.totalMs += topMs;
     let childMs = 0;
-    for (const child of topNode.children) { pushCell(child, bucket.key); childMs += parseMs(child.durationMs); }
+    for (const child of topNode.children) {
+      pushCell(child, bucket.key);
+      childMs += child.durationMs ?? 0;
+    }
     if (topMs === 0 && childMs > 0) bucket.totalMs += childMs;
   }
 

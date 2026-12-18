@@ -19,7 +19,6 @@ interface KnowledgeSelectOption { readonly value: string; readonly label: string
 interface KnowledgeTreeRow {
   readonly node: mapTypes.ThinkingNodeItem; readonly depth: number; readonly hasChildren: boolean;
   readonly childCount: number; readonly isCollapsed: boolean; readonly isDirectMatch: boolean;
-  readonly guideContinues: readonly boolean[];
 }
 
 const KNOW_TYPE_LABELS: Readonly<Record<mapTypes.ThinkingNodeType, string>> = {
@@ -258,9 +257,7 @@ function buildKnowledgeTreeRows(input: {
 
   const rows: KnowledgeTreeRow[] = [];
   const visited = new Set<string>();
-  const visit = (
-    cur: mapTypes.ThinkingNodeItem, depth: number, isLastChild: boolean, guides: readonly boolean[],
-  ): void => {
+  const visit = (cur: mapTypes.ThinkingNodeItem, depth: number): void => {
     if (visited.has(cur.id)) return;
     visited.add(cur.id);
     const kids = childrenMap.get(cur.id);
@@ -268,13 +265,12 @@ function buildKnowledgeTreeRows(input: {
     const isCollapsed = hasChildren && !input.forceExpand && input.collapsedIds.has(cur.id);
     rows.push({
       node: cur, depth, hasChildren, childCount: totalChildCounts.get(cur.id) ?? 0,
-      isCollapsed, isDirectMatch: input.directMatchIds.has(cur.id), guideContinues: guides,
+      isCollapsed, isDirectMatch: input.directMatchIds.has(cur.id),
     });
     if (!hasChildren || isCollapsed || kids === undefined) return;
-    const nextGuides = depth > 0 ? [...guides, !isLastChild] : guides;
-    kids.forEach((kid, idx) => visit(kid, depth + 1, idx === kids.length - 1, nextGuides));
+    kids.forEach((kid) => visit(kid, depth + 1));
   };
-  roots.forEach((r, idx) => visit(r, 0, idx === roots.length - 1, []));
+  roots.forEach((r) => visit(r, 0));
   return rows;
 }
 
@@ -346,6 +342,15 @@ export function KnowledgeSidebar(props: KnowledgeSidebarProps): JSX.Element {
   return (
     <div className="jb-know-sidebar__inner">
       <div className="jb-know-sidebar__top">
+        {draggingNodeId.length > 0 && (
+          <div className="jb-know-sidebar__root-drop" data-drop-target={dropTargetId === ''}
+            onDragOver={(ev) => handleOver(ev, '', true)} onDragLeave={(ev) => handleLeave(ev, '')}
+            onDrop={(ev) => {
+              ev.preventDefault(); ev.stopPropagation();
+              const srcId = resolveDragId(ev); resetDrag();
+              if (srcId.length > 0) props.onReparentNode({ nodeId: srcId, nextParentId: '' });
+            }}>
+            <I.VerticalAlignTopOutlined /><span>拖放到此处设为顶层知识</span></div>)}
         <div className="jb-section-head">
           <button type="button" className="jb-know-title-btn" data-active={props.selectedNodeId === ''}
             aria-pressed={props.selectedNodeId === ''} title="点击返回全部知识总览"
@@ -370,16 +375,6 @@ export function KnowledgeSidebar(props: KnowledgeSidebarProps): JSX.Element {
           onChange={(ev) => props.onChangeSearch({ keyword: ev.target.value })} /></div>
 
       <div className="jb-know-sidebar__list" role="tree" aria-label="知识库树形文件夹目录">
-        {draggingNodeId.length > 0 && (
-          <div className="jb-know-sidebar__root-drop" data-drop-target={dropTargetId === ''}
-            onDragOver={(ev) => handleOver(ev, '', true)} onDragLeave={(ev) => handleLeave(ev, '')}
-            onDrop={(ev) => {
-              ev.preventDefault(); ev.stopPropagation();
-              const srcId = resolveDragId(ev); resetDrag();
-              if (srcId.length > 0) props.onReparentNode({ nodeId: srcId, nextParentId: '' });
-            }}>
-            <I.VerticalAlignTopOutlined /><span>拖放到此处设为顶层知识</span></div>)}
-
         {props.loading && treeRows.length === 0 && (
           <div className="jb-know-sidebar__empty"><Spin size="small" /><span>正在加载知识库…</span></div>)}
         {!props.loading && treeRows.length === 0 && (
@@ -399,6 +394,7 @@ export function KnowledgeSidebar(props: KnowledgeSidebarProps): JSX.Element {
               title={item.title}
               onClick={() => props.onSelectNode({ nodeId: item.id })}
               onKeyDown={(ev) => {
+                if (ev.nativeEvent.isComposing || ev.target !== ev.currentTarget) return;
                 if (ev.key === 'Enter' || ev.key === ' ') {
                   ev.preventDefault(); props.onSelectNode({ nodeId: item.id });
                 }

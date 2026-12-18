@@ -21,19 +21,27 @@ export function buildEntriesFromBotMessages({ messages, botId, botName }: {
   const infoBySid = new Map<string, {
     readonly state?: types.SessionState; readonly steps?: number; readonly model?: string;
     readonly thinkingEffort?: types.ThinkingEffort; readonly updatedAt: number;
+    readonly dispatcherSessionId?: string; readonly topicTitle?: string; readonly sessionRole?: string;
   }>();
 
   for (const msg of messages) {
     const sid = msg.sessionId;
     let effort = msg.thinkingEffort;
+    let dispSid = msg.dispatcherSessionId?.trim() || undefined;
+    let topicTitle = msg.topicTitle?.trim() || undefined;
+    let sessionRole = msg.sessionRole?.trim() || undefined;
     if (sid) {
       countBySid.set(sid, (countBySid.get(sid) ?? 0) + 1);
       lastRoleBySid.set(sid, msg.role);
       const prev = infoBySid.get(sid);
       effort = effort ?? prev?.thinkingEffort;
+      dispSid = dispSid ?? prev?.dispatcherSessionId;
+      topicTitle = topicTitle ?? prev?.topicTitle;
+      sessionRole = sessionRole ?? prev?.sessionRole;
       infoBySid.set(sid, {
         state: msg.sessionState, steps: msg.sessionSteps, model: msg.sessionModel,
         thinkingEffort: effort, updatedAt: msg.createdAt,
+        dispatcherSessionId: dispSid, topicTitle, sessionRole,
       });
     }
     const isUser = msg.role === 'user';
@@ -48,6 +56,7 @@ export function buildEntriesFromBotMessages({ messages, botId, botName }: {
       isError: isUser ? undefined : msg.isError, replyToText: originPrompt || undefined,
       turnState: msg.sessionState, steps: msg.sessionSteps, sessionModel: msg.sessionModel,
       thinkingEffort: effort, channel: msg.channel, sender: msg.sender,
+      dispatcherSessionId: dispSid, topicTitle, sessionRole,
     });
     if (sid) lastIdxBySid.set(sid, out.length - 1);
   }
@@ -66,6 +75,7 @@ export function buildEntriesFromBotMessages({ messages, botId, botName }: {
       runningEntries.push({
         id: entryId, sessionId: sid, role: 'running-turn', text: '', timestamp: info.updatedAt,
         replyToText: promptText, turnState: 'running', steps, sessionModel: model, thinkingEffort: info.thinkingEffort,
+        dispatcherSessionId: info.dispatcherSessionId, topicTitle: info.topicTitle, sessionRole: info.sessionRole,
       });
       runningTurns[sid] = {
         sessionId: sid, botId, botName, model, thinkingEffort: info.thinkingEffort, state: 'running', steps,
@@ -83,6 +93,7 @@ export function buildEntriesFromBotMessages({ messages, botId, botName }: {
       text: tailText, timestamp: info.updatedAt, replyToText: promptText,
       turnState: info.state, steps: info.steps, sessionModel: info.model, thinkingEffort: info.thinkingEffort,
       isError: info.state === 'failed',
+      dispatcherSessionId: info.dispatcherSessionId, topicTitle: info.topicTitle, sessionRole: info.sessionRole,
     };
     const anchor = lastIdxBySid.get(sid);
     if (anchor !== undefined) tailByIdx.set(anchor, card);
@@ -113,6 +124,10 @@ export function finalizeRunningEntry({ entries, meta, detail }: {
   const anchor = entries.find((i) => i.id === runEntryId);
   if (!anchor) return entries;
   const resolvedEffort = detail.thinkingEffort ?? anchor.thinkingEffort;
+  const rawMetaDisp = detail.meta.dispatcherSessionId;
+  let metaDisp: string | undefined;
+  if (typeof rawMetaDisp === 'string' && rawMetaDisp.trim().length > 0) metaDisp = rawMetaDisp.trim();
+  const resolvedDisp = metaDisp ?? anchor.dispatcherSessionId;
   const replacement: types.ChatStreamEntry[] = [];
   let skippedOwnUser = false;
   detail.transcript.slice(baseLen).forEach((msg, idx) => {
@@ -124,6 +139,7 @@ export function finalizeRunningEntry({ entries, meta, detail }: {
       text: msg.text, timestamp: msg.timestamp, toolCalls: msg.toolCalls, toolCallId: msg.toolCallId,
       isError: msg.isError, replyToText: replyOrigin, turnState: detail.state, steps: detail.steps,
       sessionModel: detail.model, thinkingEffort: msg.thinkingEffort ?? resolvedEffort,
+      dispatcherSessionId: resolvedDisp, topicTitle: anchor.topicTitle, sessionRole: anchor.sessionRole,
     });
   });
   if (replacement.length === 0) {
@@ -135,6 +151,7 @@ export function finalizeRunningEntry({ entries, meta, detail }: {
       id: `${runEntryId}-final`, sessionId: detail.id, role: 'assistant', text: fallbackText,
       timestamp: detail.updatedAt, replyToText: promptText, turnState: detail.state, steps: detail.steps,
       sessionModel: detail.model, thinkingEffort: resolvedEffort, isError: detail.state === 'failed',
+      dispatcherSessionId: resolvedDisp, topicTitle: anchor.topicTitle, sessionRole: anchor.sessionRole,
     });
   }
   const nextEntries = entries.flatMap((item) => item === anchor ? replacement : [item]);

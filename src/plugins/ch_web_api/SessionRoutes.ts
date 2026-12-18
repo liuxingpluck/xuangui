@@ -11,6 +11,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Bus } from '../../Bus.ts';
 import { appendMessage, postMessageAsync, stopSession } from '../../flow/D1_Http.ts';
 import { handleWorkspaceAgentReply } from '../../flow/E2_AgentReply.ts';
+import { extractDispatcherMetaFields } from '../../sessions/SessionDetails.ts';
 import * as traceCodec from '../../trace/TraceCodec.ts';
 import * as tracer from '../../trace/Tracer.ts';
 import type { StructuredTraceStep } from '../../types/BusTypes.ts';
@@ -76,6 +77,7 @@ function buildMemorySessionSnapshot(memSession: SessionInstance): Record<string,
   const workspace = memSession.getWorkspaceId() || 'default';
   const extras = readMemorySessionExtras(memSession);
   const nowMs = Date.now();
+  const dispFields = extractDispatcherMetaFields(memSession.row.meta);
   return {
     id: memSession.row.id,
     botId: recordUtils.readNonEmptyText({ value: memSession.读取扩展数据('botId'), fallback: 'default' }),
@@ -87,6 +89,7 @@ function buildMemorySessionSnapshot(memSession: SessionInstance): Record<string,
     reply: memSession.row.reply, title: extras.title, titleSource: extras.titleSource,
     archived: extras.archived, archivedAt: extras.archivedAt,
     thinkingEffort: recordUtils.normalizeThinkingEffort({ value: memSession.读取扩展数据('thinkingEffort') }),
+    ...dispFields,
     transcript: memSession.messages, meta: memSession.row.meta, createdAt: nowMs, updatedAt: nowMs,
   };
 }
@@ -106,13 +109,14 @@ function buildMergedSessionDetail(detail: StoredSessionDetail, memSession?: Sess
   if (extras.hasTitleOverride) { title = extras.title; titleSource = extras.titleSource; }
   if (extras.hasArchivedOverride) { archived = extras.archived; archivedAt = extras.archivedAt; }
   thinkingEffort = mergeLiveThinkingEffort(thinkingEffort, memSession);
+  const dispFields = extractDispatcherMetaFields({ ...detail.meta, ...memSession.row.meta });
   return {
     ...detail, state, steps, reply, model, currentBotId, handledBotIds,
-    title, titleSource, archived, archivedAt, thinkingEffort,
+    title, titleSource, archived, archivedAt, thinkingEffort, ...dispFields,
   };
 }
 
-/** 为持久化会话列表项叠加内存中仍在更新的思考强度。 */
+/** 为持久化会话列表项叠加内存中仍在更新的思考强度与分配会话关联字段。 */
 function mergeLiveEffortIntoSessionSummaries(
   bus: Bus, summaries: readonly StoredSessionSummary[],
 ): StoredSessionSummary[] {
@@ -121,11 +125,12 @@ function mergeLiveEffortIntoSessionSummaries(
     const mem = bus.CallFn({
       from: 'ch_web_api', plugin: 'sessions', fn: 'peek', args: [item.id], reason: '只读合并内存中活跃会话思考强度至会话列表',
     });
-    return { ...item, thinkingEffort: mergeLiveThinkingEffort(base, mem) };
+    const dispFields = extractDispatcherMetaFields({ ...item.meta, ...mem?.row.meta });
+    return { ...item, ...dispFields, thinkingEffort: mergeLiveThinkingEffort(base, mem) };
   });
 }
 
-/** 把内存中活跃 `running` 会话的最新 `state/steps/model` 合并进机器人连续聊天流。 */
+/** 把内存中活跃 `running` 会话的最新 `state/steps/model` 及主题/分配信息合并进机器人连续聊天流。 */
 function mergeLiveSessionStateIntoBotMessages(bus: Bus, messages: readonly BotChatMessage[]): BotChatMessage[] {
   const memById = new Map<string, SessionInstance | undefined>();
   return messages.map((msg) => {
@@ -144,7 +149,22 @@ function mergeLiveSessionStateIntoBotMessages(bus: Bus, messages: readonly BotCh
       sessionState = liveMem.row.state; sessionSteps = liveMem.row.steps; sessionModel = liveMem.row.model;
     }
     const thinkingEffort = mergeLiveThinkingEffort(baseEffort, liveMem);
-    return { ...msg, sessionState, sessionSteps, sessionModel, thinkingEffort };
+    const dispFields = extractDispatcherMetaFields(liveMem.row.meta);
+    const liveTitleRaw = liveMem.读取扩展数据('title');
+    let topicTitle;
+    if ((typeof liveTitleRaw === 'string' && liveTitleRaw.trim().length > 0)) {
+      topicTitle = liveTitleRaw.trim();
+    } else {
+      topicTitle = msg.topicTitle;
+    }
+    const dispatcherSessionId = dispFields.dispatcherSessionId ?? msg.dispatcherSessionId;
+    const sessionRole = dispFields.sessionRole ?? msg.sessionRole;
+    return {
+      ...msg, sessionState, sessionSteps, sessionModel, thinkingEffort,
+      ...(dispatcherSessionId !== undefined ? { dispatcherSessionId } : {}),
+      ...(topicTitle !== undefined ? { topicTitle } : {}),
+      ...(sessionRole !== undefined ? { sessionRole } : {}),
+    };
   });
 }
 
@@ -197,7 +217,7 @@ export function registerSessionRoutes(deps: {
   const auth = httpCore.createAuthRouter(app, bus);
   const replyMappedErr = async (reply: FastifyReply, err: unknown, extraHints: readonly string[]): Promise<void> => {
     const mapped = httpCore.mapPluginRouteError({
-      err, fallbackMessage: recordUtils.getErrorMessage(err), extraBadRequestHints: extraHints,
+      err, fallbackMessage: '会话处理失败', extraBadRequestHints: extraHints,
     });
     await httpCore.fail(reply, mapped.statusCode, mapped.errorText);
   };
@@ -206,6 +226,7 @@ export function registerSessionRoutes(deps: {
   ) => async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const sid = httpCore.readParam(req, 'id');
     if (!recordUtils.SAFE_SESSION_ID_RE.test(sid)) { await httpCore.fail(reply, 400, '无效的 sessionId'); return; }
+    await httpCore.assertSessionScope(bus, httpCore.requestAuth(bus, req), sid);
     await fn(sid, req, reply);
   };
 
@@ -220,7 +241,19 @@ export function registerSessionRoutes(deps: {
       from: 'ch_web_api', plugin: 'sessionStore', fn: 'listBotMessages', args: [{ botId, limit, before }],
       reason: '按时间升序查询机器人统一连续聊天消息流',
     });
-    const messages = mergeLiveSessionStateIntoBotMessages(bus, stored);
+    const identity = httpCore.requestAuth(bus, req);
+    let messages = mergeLiveSessionStateIntoBotMessages(bus, stored);
+    if (identity.role === 'invited_user') {
+      const summaries = await bus.CallFn({
+        from: 'ch_web_api', plugin: 'sessionStore', fn: 'listRecentSessions',
+        args: [{ botId, limit: 500, includeArchived: true }], reason: '按主体和机器人过滤历史聊天消息',
+      });
+      const visible = summaries.filter((row) => httpCore.canUseSession(
+        identity, row.meta.subjectId, row.currentBotId, row.workspaceId || row.workspace,
+      ));
+      const ids = new Set(visible.map((row) => row.id));
+      messages = messages.filter((msg) => ids.has(msg.sessionId));
+    }
     await reply.code(200).send({ ok: true, botId, count: messages.length, messages });
   });
 
@@ -258,7 +291,9 @@ export function registerSessionRoutes(deps: {
       from: 'ch_web_api', plugin: 'sessionStore', fn: 'listRecentSessions', args: [{ botId, limit, includeArchived }],
       reason: '从 SQLite 读取按 20 位时间 ID 倒序排列的最近会话列表',
     });
-    const sessions = mergeLiveEffortIntoSessionSummaries(bus, storedList);
+    const identity = httpCore.requestAuth(bus, req);
+    const sessions = mergeLiveEffortIntoSessionSummaries(bus, storedList).filter((row) =>
+      httpCore.canUseSession(identity, row.meta.subjectId, row.currentBotId, row.workspaceId || row.workspace));
     return { ok: true, count: sessions.length, sessions };
   });
 
@@ -386,8 +421,7 @@ export function registerSessionRoutes(deps: {
       });
       await reply.code(200).send({ ok: true, ...updated });
     } catch (err) {
-      const msg = recordUtils.getErrorMessage(err);
-      await httpCore.fail(reply, msg.includes('不存在') || msg.includes('未找到') ? 404 : 500, msg);
+      await replyMappedErr(reply, err, []);
     }
   }));
 
@@ -454,7 +488,9 @@ export function registerSessionRoutes(deps: {
   // 5. 异步对话提交与 1 秒连发合帧入口（POST /api/message/async）
   auth.post('/api/message/async', async (req, reply) => {
     const body = recordUtils.toPlainObject(req.body);
-    const requestedBotId = readOptionalBotId(body);
+    const identity = httpCore.requestAuth(bus, req);
+    const subjectId = identity.role === 'invited_user' ? identity.subjectId : undefined;
+    const requestedBotId = httpCore.authorizedBotId(bus, identity, readOptionalBotId(body));
     const requestedModel = recordUtils.readOptionalText({ record: body, key: 'model', trim: false });
     if (await workspaceAgentReply.replyPingIfRequested({ bus, body, requestedBotId, requestedModel, reply })) return;
     const messageText = recordUtils.readStringField({ record: body, keys: ['text', 'message', 'prompt'] });
@@ -467,15 +503,17 @@ export function registerSessionRoutes(deps: {
       if (!recordUtils.ID20_RE.test(trimmed)) {
         await httpCore.fail(reply, 400, '无效的 forkFromSessionId，必须为 20 位数字'); return;
       }
+      await httpCore.assertSessionScope(bus, identity, trimmed);
       cleanForkId = trimmed;
     }
 
     let outcome: MergeOutcome;
-    try { outcome = await postMessageAsync({ bus, body, requestedBotId, requestedModel, messageText, cleanForkId }); }
-    catch (err) {
-      const code = httpCore.readErrorStatusCode(err);
-      const status = code >= 400 && code < 600 ? code : 400;
-      await httpCore.fail(reply, status, recordUtils.getErrorMessage(err));
+    try {
+      outcome = await postMessageAsync({
+        bus, body, requestedBotId, requestedModel, messageText, cleanForkId, subjectId,
+      });
+    } catch (err) {
+      await replyMappedErr(reply, err, ['无效', '未配置', '找不到', '不支持']);
       return;
     }
 
@@ -497,6 +535,7 @@ export function registerSessionRoutes(deps: {
     await reply.code(202).send({
       ok: true, accepted: true, sessionId: session.row.id, botId, botName,
       model: session.row.model, thinkingEffort, forkFromSessionId,
+      control: outcome.turn.control,
       status: session.row.state, messageId: recordUtils.generateId20(), merged: false, mergedCount: outcome.count,
       baseTranscriptLen: outcome.turn.baseTranscriptLen ?? 0,
     });
@@ -514,10 +553,14 @@ export function registerSessionRoutes(deps: {
     if (Object.hasOwn(body, 'thinkingEffort') && body.thinkingEffort !== undefined) {
       requestedThinkingEffort = recordUtils.normalizeThinkingEffort({ value: body.thinkingEffort });
     }
+    const identity = httpCore.requestAuth(bus, req);
+    const requested = readOptionalBotId(body);
+    if (requested) httpCore.authorizedBotId(bus, identity, requested);
+    const executionMode = identity.role === 'invited_user' ? 'approve' : body.executionMode;
     const resolved = await appendMessage({
-      bus, sessionId, content: messageText, executionMode: body.executionMode,
+      bus, sessionId, content: messageText, executionMode,
       requestedModel: recordUtils.readOptionalText({ record: body, key: 'model', trim: false }),
-      requestedBotId: readOptionalBotId(body), requestedThinkingEffort,
+      requestedBotId: requested, requestedThinkingEffort,
     });
     if (!resolved.ok) { await httpCore.fail(reply, resolved.statusCode, resolved.error); return; }
     const session = resolved.session;

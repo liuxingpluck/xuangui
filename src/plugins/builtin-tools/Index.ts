@@ -100,7 +100,7 @@ export function 构造内建工具清单(deps: {
       name: 'create_work_session', owner: 'builtin-tools', requiredParams: ['task'], sessionKinds: FRONT_ONLY_KINDS,
       description: '从当前前台会话一键创建并执行一个完整 work 并发工作会话（继承工作区与模型并记录分叉血缘）。',
       parameters: objSchema({
-        title: pStr('必填：8~18 字明确简短的子会话任务标题（展示在工作区与会话树中）'),
+        title: pStr('必填：8~10 字明确简短的子会话任务标题（展示在工作区与会话树中）'),
         task: pStr('交由 work 子会话执行的完整任务说明'),
         thinkingEffort: pStr('可选：后台 work 会话的思考强度，默认取次高档', recordUtils.ORDERED_THINKING_LEVELS),
       }, ['task']),
@@ -138,6 +138,7 @@ export class BuiltinTools extends cordis.Service {
     exports: [
       { name: 'listRegisteredToolNames', kind: 'method', description: '列出本内置插件已登记的全部内建工具名称' },
       { name: 'listPendingApprovals', kind: 'method', description: '列出当前挂起等待用户确认的 CLI 命令审核卡片' },
+      { name: 'revokeSessionAutoApproval', kind: 'method', description: '撤销本会话命令免审资格' },
       { name: 'decideApproval', kind: 'method', description: '提交用户对 CLI 命令审核卡片的允许或拒绝裁决' },
     ],
   };
@@ -181,6 +182,11 @@ export class BuiltinTools extends cordis.Service {
   /** 列出当前挂起等待用户确认的 CLI 命令审核卡片。 */
   listPendingApprovals(query: ListPendingApprovalsInput | undefined): ToolApprovalItem[] {
     return this.approvalStore.listPending(query);
+  }
+
+  /** 显式切回审批后恢复逐条命令审查。 */
+  revokeSessionAutoApproval(sessionId: string): void {
+    this.approvalStore.revokeSessionAutoApproval(sessionId);
   }
 
   /** 提交用户对单条 CLI 命令审核卡片的允许或拒绝裁决。 */

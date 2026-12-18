@@ -11,6 +11,7 @@ import * as reactMarkdown from 'react-markdown';
 import * as remarkGfm from 'remark-gfm';
 import * as zustand from 'zustand';
 import * as apiClient from '../core/ApiClient.ts';
+import * as feedback from './CopyFeedback.ts';
 import * as commonUtils from '../utils/CommonUtils.ts';
 
 
@@ -90,7 +91,7 @@ export const useInAppModalStore = zustand.create<InAppModalStoreState>((set, get
   },
 
   setViewMode(input): void { set({ viewMode: input.viewMode }); },
-  close(): void { set({ open: false, loading: false, reqSeq: get().reqSeq + 1 }); },
+  close(): void { set({ ...BASE_MODAL_RESET, open: false, mode: 'markdown', title: '', reqSeq: get().reqSeq + 1 }); },
 }));
 
 
@@ -104,19 +105,15 @@ interface InAppContentModalProps {
 
 /** 渲染全站统一的零子窗口应用内内容浏览弹窗。 */
 export function InAppContentModal(props: InAppContentModalProps): react.JSX.Element {
-  const { message: antdMsg } = antd.App.useApp();
-  const [copied, setCopied] = react.useState(false);
   const st = useInAppModalStore();
+  const { copied, copy } = feedback.useCopyFeedback(st.reqSeq);
 
-  react.useEffect(() => setCopied(false), [st.open, st.mode, st.title, st.content, st.externalUrl]);
-
-  const handleCopy = async (): Promise<void> => {
+  const handleCopy = (): Promise<void> => {
     const isExt = st.mode === 'external-link';
-    const ok = await commonUtils.copyTextSafe({ text: isExt ? st.externalUrl : st.content });
-    if (!ok) { void antdMsg.error('复制失败，当前环境不支持剪贴板写入'); return; }
-    setCopied(true);
-    void antdMsg.success(isExt ? '已复制外部链接到剪贴板' : '已复制完整正文到剪贴板');
-    window.setTimeout(() => setCopied(false), 1600);
+    return copy({
+      text: isExt ? st.externalUrl : st.content,
+      success: isExt ? '已复制外部链接到剪贴板' : '已复制完整正文到剪贴板',
+    });
   };
 
   const isTextMode = st.mode === 'artifact' || st.mode === 'markdown';

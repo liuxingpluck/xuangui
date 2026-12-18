@@ -1,0 +1,98 @@
+/**
+ * 玄圭 AI 软件分发下载中心样式（downloads.scss）：
+ * 适配 dark-tech 与护眼柔绿 light 双主题，支持工作台内嵌与公网免登录独立视图。
+ */
+.jb-dl-page {
+  flex: 1 1 auto; width: 100%; height: 100%; min-width: 0; min-height: 0;
+  overflow-y: auto; padding: 28px 24px 36px; background: var(--jb-bg-stage);
+}
+.jb-dl-page--standalone {
+  height: 100vh; height: 100dvh;
+  background: radial-gradient(640px circle at 18% 12%, var(--jb-accent-soft), transparent 56%),
+    radial-gradient(560px circle at 84% 86%, var(--jb-cyan-soft), transparent 54%), var(--jb-bg-app);
+}
+.jb-dl-inner { width: 100%; max-width: 1020px; margin-inline: auto; display: flex; flex-direction: column; gap: 20px; }
+.jb-dl-header {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px;
+  padding: 18px 20px; border-radius: 16px; border: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-surface); box-shadow: var(--jb-shadow-panel);
+}
+.jb-dl-header__brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.jb-dl-header__logo { width: 44px; height: 44px; border-radius: 12px; overflow: hidden; flex: 0 0 44px; }
+.jb-dl-header__titles { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.jb-dl-header__title { margin: 0; font-size: 19px; font-weight: 700; color: var(--jb-text-primary); }
+.jb-dl-header__sub { margin: 0; font-size: 12.5px; color: var(--jb-text-secondary); line-height: 1.5; }
+.jb-dl-header__actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.jb-dl-header__logo img { width: 100%; height: 100%; object-fit: contain; }
+.jb-dl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(290px, 100%), 1fr)); gap: 16px; }
+.jb-dl-card {
+  display: flex; flex-direction: column; gap: 14px; padding: 18px; min-width: 0; overflow-wrap: anywhere; border-radius: 16px;
+  border: 1px solid var(--jb-border-strong); background: var(--jb-bg-card);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.jb-dl-card--ready:hover { border-color: var(--jb-cyan-border); box-shadow: var(--jb-shadow-panel); }
+.jb-dl-card--soon { opacity: 0.86; }
+.jb-dl-card__head { display: flex; align-items: flex-start; gap: 12px; }
+.jb-dl-card__icon {
+  display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 11px; flex: 0 0 40px;
+  border: 1px solid var(--jb-cyan-border); background: var(--jb-cyan-soft); color: var(--jb-cyan); font-size: 20px;
+}
+.jb-dl-card--soon .jb-dl-card__icon {
+  border-color: var(--jb-border-strong); background: var(--jb-bg-elevated); color: var(--jb-text-muted);
+}
+.jb-dl-card__titles { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.jb-dl-card__name { margin: 0; font-size: 15.5px; font-weight: 700; color: var(--jb-text-primary); line-height: 1.35; }
+.jb-dl-card__arch { font-size: 12px; color: var(--jb-text-muted); }
+.jb-dl-card__desc { margin: 0; font-size: 13px; line-height: 1.6; color: var(--jb-text-secondary); }
+.jb-dl-card__meta {
+  display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--jb-border); background: var(--jb-bg-elevated);
+}
+.jb-dl-card__kv { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; }
+.jb-dl-card__k { color: var(--jb-text-muted); }
+.jb-dl-card__v { color: var(--jb-text-primary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 600; }
+.jb-dl-card__sha {
+  display: flex; flex-direction: column; gap: 5px; padding: 9px 11px; border-radius: 10px;
+  border: 1px solid var(--jb-border); background: var(--jb-bg-code);
+}
+.jb-dl-card__sha-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--jb-text-secondary); }
+.jb-dl-card__copy-btn {
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 6px;
+  border: 1px solid var(--jb-border-strong); background: var(--jb-bg-surface); color: var(--jb-text-secondary);
+  font: inherit; font-size: 11px; cursor: pointer;
+}
+.jb-dl-card__copy-btn:hover { border-color: var(--jb-cyan-border); color: var(--jb-cyan); }
+.jb-dl-card__sha-val {
+  display: block; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px; line-height: 1.45; color: var(--jb-text-secondary); word-break: break-all;
+}
+.jb-dl-card__foot { margin-top: auto; padding-top: 4px; }
+.jb-dl-card__btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; width: 100%; height: 40px;
+  padding: 0 16px; border-radius: 11px; border: 1px solid var(--jb-cyan-border);
+  background: var(--jb-cyan-soft); color: var(--jb-cyan); font: inherit; font-size: 13.5px; font-weight: 700;
+  text-decoration: none; cursor: pointer; transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.jb-dl-card__btn:hover:not(:disabled) { border-color: var(--jb-cyan); background: var(--jb-cyan); color: #0f172a; }
+[data-theme=light] .jb-dl-card__btn:hover:not(:disabled) { color: #f4faf6; }
+.jb-dl-card__btn--disabled {
+  border-color: var(--jb-border-strong); background: var(--jb-bg-elevated);
+  color: var(--jb-text-muted); cursor: not-allowed;
+}
+.jb-dl-footer { font-size: 12px; color: var(--jb-text-muted); text-align: center; padding: 4px 0 8px; }
+.jb-auth-card__dl-link {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; padding: 8px 12px;
+  border-radius: 9px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-elevated);
+  color: var(--jb-cyan); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.jb-auth-card__dl-link:hover { border-color: var(--jb-cyan-border); background: var(--jb-bg-surface-hover); }
+@media (max-width: 768px) { .jb-dl-page { padding: 16px 14px 28px; } }
+
+[data-theme=light] .jb-dl-card__btn:not(:hover, :disabled) { color: #184d38; }
+@media (max-width: 480px) {
+  .jb-dl-page--standalone { padding-block: max(12px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-bottom)); }
+  .jb-dl-header, .jb-dl-card { padding: 14px; }
+  .jb-dl-header__actions { gap: 6px; }
+  .jb-dl-header__actions .ant-btn { padding-inline: 10px; }
+}

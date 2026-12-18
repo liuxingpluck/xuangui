@@ -1,4 +1,5 @@
 /** B5 · 主请求与摘要共用备用链和冷却池。 */
+import { classifyModelError } from '../plugins/model-runner/ModelError.ts';
 import type { Bus } from '../Bus.ts';
 import type { ResolvedModelTarget } from '../types/Types.ts';
 import * as recordUtils from '../utils/RecordUtils.ts';
@@ -6,10 +7,6 @@ import * as recordUtils from '../utils/RecordUtils.ts';
 
 /** 上游触发配额耗尽或鉴权失败后的自动冷却时长（毫秒，15 分钟）。 */
 const FAILOVER_COOLDOWN_MS = 15 * 60_000;
-/** 禁止触发备用切流的调用参数/响应格式错误特征正则（确保 400 快败与响应校验探针语义不变）。 */
-const NON_FAILOVER_ERR_RE = /\bHTTP\s+400\b|参数 JSON 解析失败|返回空 choices|缺少有效的 choice\.message/iu;
-/** 触发 15 分钟冷却池的配额/鉴权错误特征正则。 */
-const COOL = /\bHTTP\s+(?:401|402|403|429)\b|quota|exhausted|rate[\s_-]*limit|revoked|unauthenticated|unauthorized/iu;
 
 
 // ======================================= 模型选择与故障切换 =======================================
@@ -71,6 +68,9 @@ export class ModelFlow {
       }
     }
     const now = Date.now();
+    for (const [key, until] of this.cooldownUntil) {
+      if (until <= now) this.cooldownUntil.delete(key);
+    }
     const cooling = (t: ResolvedModelTarget) => Number((this.cooldownUntil.get(this.getCooldownKey(t)) ?? 0) > now);
     return [...candidates.values()].sort((a, b) => cooling(a) - cooling(b));
   }
@@ -86,10 +86,12 @@ export class ModelFlow {
     const primary = this.resolveAndValidateModel(input.model);
     const candidates = this.buildFailoverCandidates(primary);
     for (const [idx, candidate] of candidates.entries()) {
+      input.signal.throwIfAborted();
       const coolKey = this.getCooldownKey(candidate);
+      const observedUntil = this.cooldownUntil.get(coolKey);
       try {
         const result = await input.runCandidate(candidate);
-        this.cooldownUntil.delete(coolKey);
+        if (this.cooldownUntil.get(coolKey) === observedUntil) this.cooldownUntil.delete(coolKey);
         if (candidate.fullModel !== primary.fullModel) {
           console.warn(
             `[model-runner] 上游故障自动切流成功：${primary.fullModel} -> ${candidate.fullModel}`,
@@ -98,8 +100,9 @@ export class ModelFlow {
         return result;
       } catch (err: unknown) {
         const message = recordUtils.getErrorMessage(err);
-        if (input.signal.aborted || NON_FAILOVER_ERR_RE.test(message)) throw err;
-        if (COOL.test(message)) this.cooldownUntil.set(coolKey, Date.now() + FAILOVER_COOLDOWN_MS);
+        const kind = classifyModelError(message);
+        if (input.signal.aborted || kind === 'invalid') throw err;
+        if (kind === 'cooldown') this.cooldownUntil.set(coolKey, Date.now() + FAILOVER_COOLDOWN_MS);
         if (idx + 1 === candidates.length) throw err;
         console.warn(
           `[model-runner] 候选 ${candidate.fullModel} 调用失败，尝试备用切流：${message.slice(0, 160)}`,

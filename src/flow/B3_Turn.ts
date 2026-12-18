@@ -3,6 +3,7 @@ import type { Session } from './B2_Session.ts';
 import type * as types from '../types/Types.ts';
 import type { SessionInstance } from '../types/Types.ts';
 import * as recordUtils from '../utils/RecordUtils.ts';
+import { getExternalTurn } from '../utils/BoardAndRoomUtils.ts';
 import * as context from './B4_Summary.ts';
 
 
@@ -197,7 +198,8 @@ const DEFAULT_MAX_LOOP_STEPS = 40;
 
 /** 解析单场会话允许的最大推理步数上限（钳位在 1..DEFAULT_MAX_LOOP_STEPS 闭区间）。 建议英文：resolveSessionMaxSteps */
 function 读取推理步数上限(session: SessionInstance): number {
-  const rawMax = session.读取扩展数据('maxSteps');
+  const transient = getExternalTurn(session.row.id);
+  const rawMax = transient ? transient.maxTurnSteps + 4 : session.读取扩展数据('maxSteps');
   if (typeof rawMax === 'number' && Number.isFinite(rawMax)) {
     return Math.max(1, Math.min(DEFAULT_MAX_LOOP_STEPS, Math.floor(rawMax)));
   }

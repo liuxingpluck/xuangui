@@ -401,7 +401,7 @@ function resolveSessionTier(
 export function computeKnowledgeDotLayout(input: {
   readonly thinkingNodes: readonly mapTypes.ThinkingNodeItem[]; readonly tools: readonly types.ToolCatalogEntry[];
   readonly checks: readonly mapTypes.ThinkingCheckItem[]; readonly activeSessionId: string;
-  readonly savedPositions: Readonly<Record<string, mapTypes.MapPosition>>;
+  readonly mode: KnowledgeCanvasLayoutMode;
 }): KnowledgeDotLayoutResult {
   const hasActiveSession = input.activeSessionId.trim().length > 0;
   const checksByNode = new Map<string, mapTypes.ThinkingCheckItem[]>();
@@ -467,7 +467,8 @@ export function computeKnowledgeDotLayout(input: {
   const tagStats: KnowledgeTagStat[] = allTags.map((tag) => ({ tag, count: tagCounts.get(tag) ?? 0 }));
   const edges = [...edgeMap.values()];
   const pts: SimPt[] = rawList.map((d) => ({ id: d.id, primaryTag: d.primaryTag, x: 0, y: 0, dx: 0, dy: 0 }));
-  runStarLayout(pts, edges);
+  // 树形与金字塔自行计算位置，无需预先模拟全量星网。
+  if (input.mode === 'star') runStarLayout(pts, edges);
 
   const reserved = new Set<number>();
   const resolvedChecksList = rawList.map((dot) => collectDotSessionChecks(dot.id, dot.toolName, checksByNode));
@@ -500,10 +501,8 @@ export function computeKnowledgeDotLayout(input: {
       note: chk.note.trim(), actor: chk.actor, createdAt: chk.createdAt,
     }));
     const simPt = pts[idx] as SimPt;
-    const saved = input.savedPositions[dot.id];
-    const hasSaved = saved !== undefined && Number.isFinite(saved.x) && Number.isFinite(saved.y);
     return {
-      ...dot, x: Math.round(hasSaved ? saved.x : simPt.x), y: Math.round(hasSaved ? saved.y : simPt.y),
+      ...dot, x: Math.round(simPt.x), y: Math.round(simPt.y),
       tier: tierInfo.tier, orderIndex: finalOrder, usageNote: tierInfo.usageNote, invocations,
     };
   });

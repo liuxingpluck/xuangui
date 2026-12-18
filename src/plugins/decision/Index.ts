@@ -95,50 +95,10 @@ export interface ParsedDecision {
 
 // ======================================= 三、决策输出解析、目标会话匹配与 7 类标准动作处理器 =======================================
 
-/** 扫描文本中首个平衡 JSON 对象的闭合右大括号下标（未找到返回 -1）。 */
-function findBalancedObjectEnd(text: string, startBrace: number): number {
-  let depth = 0;
-  let inStr = false;
-  let escaped = false;
-  for (let i = startBrace; i < text.length; i += 1) {
-    const ch = text[i];
-    if (inStr && escaped) { escaped = false; continue; }
-    if (inStr && ch === '\\') { escaped = true; continue; }
-    if (inStr && ch === '"') { inStr = false; continue; }
-    if (inStr) continue;
-    if (ch === '"') { inStr = true; continue; }
-    if (ch === '{') { depth += 1; continue; }
-    if (ch === '}') {
-      depth -= 1;
-      if (depth === 0) return i;
-    }
-  }
-  return -1;
-}
-
-/** 从模型输出剥离 Markdown 代码围栏并提取首个平衡 JSON 对象（失败返回 undefined）。 */
-function extractJsonObject(rawText: string, allowGreedySpan: boolean): Record<string, unknown> | undefined {
-  const cleaned = (typeof rawText === 'string' ? rawText : '')
-    .trim().replace(/^```json\s*/iu, '').replace(/^```\s*/iu, '').replace(/\s*```$/iu, '').trim();
-  const first = cleaned.indexOf('{');
-  if (first < 0) return undefined;
-  const spans: string[] = [];
-  if (allowGreedySpan) {
-    const last = cleaned.lastIndexOf('}');
-    if (last > first) spans.push(cleaned.slice(first, last + 1));
-  }
-  const balancedEnd = findBalancedObjectEnd(cleaned, first);
-  if (balancedEnd > first) spans.push(cleaned.slice(first, balancedEnd + 1));
-  for (const cand of spans) {
-    try { return recordUtils.toPlainObject(JSON.parse(cand) as unknown); } catch { continue; }
-  }
-  return undefined;
-}
-
 /** 从模型输出文本中提取首个 JSON 对象并规整成结构化决策字段（任意解析失败保守降级为 `hold`）。 */
 function parseDecisionOutput(rawText: string, fallbackTranscript: string): ParsedDecision {
   const fallback = typeof fallbackTranscript === 'string' ? fallbackTranscript.trim() : '';
-  const obj = extractJsonObject(rawText, true);
+  const obj = recordUtils.extractJsonObject(rawText, true);
   if (obj === undefined) {
     return {
       action: 'hold', reason: '未能解析决策格式，保守保持等待',
@@ -248,7 +208,7 @@ function buildOutboundQaUserPrompt(
 
 /** 解析质检决策模型返回的严格 JSON 对象，并做确定性语种一致性代码层复核。 */
 function parseOutboundQaResult(rawText: string, reviewerModel: string): OutboundReplyReviewResult {
-  const obj = extractJsonObject(rawText, false);
+  const obj = recordUtils.extractJsonObject(rawText, false);
   if (obj === undefined) return makeQaFail('质检决策模型返回格式无效，保守拦截', reviewerModel, 'infra_error');
   if (typeof obj.pass !== 'boolean') return makeQaFail('质检决策结果缺少布尔字段 pass，保守拦截', reviewerModel, 'infra_error');
   const custLang = normalizePrimaryLangCode(recordUtils.readStringField({ record: obj, keys: ['customerLanguage'] }));

@@ -5,7 +5,8 @@ import * as path from 'node:path';
 import * as cordis from 'cordis';
 import type { Bus } from '../../Bus.ts';
 import type {
-  ModuleManifest, VoiceAsrApi, VoiceAsrStatusSnapshot, VoiceAsrStreamHandle,
+  ModuleManifest, VoiceAsrApi, VoiceAsrModelLoadedSnapshot,
+  VoiceAsrModelReadyResult, VoiceAsrStatusSnapshot, VoiceAsrStreamHandle,
 } from '../../types/Types.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 
@@ -17,10 +18,14 @@ const STREAMING_MODEL_FILES = [
   'encoder-epoch-99-avg-1.int8.onnx', 'decoder-epoch-99-avg-1.onnx',
   'joiner-epoch-99-avg-1.int8.onnx', 'tokens.txt',
 ] as const;
-const LEADING_ORAL_FILLER_RE = /^(?:[嗯呃啊哦诶唉]+[\s，,。.]*|那个[\s，,]+|就是说?[\s，,]+|然后那个[\s，,]+)+/u;
-const DUP_ORAL_WORD_RE = /(那个|就是|然后|嗯+|呃+)[，,\s]*\1+/gu;
-const WARMUP_COOLDOWN_MS = 60_000;
+const STATUS_PROBE_TIMEOUT_MS = 1_500;
+const WARMUP_TIMEOUT_MS = 45_000;
+const DEFAULT_COLD_ESTIMATE_SEC = 8;
 const SERVICE_TIMEOUT_MS = 25_000;
+const SILENCE_END_SAMPLES = 8_800;
+const STEADY_ESCAPE_SAMPLES = 13_600;
+const EARLY_SPEC_SAMPLES = 4_000;
+const COLD_START_PREVIEW_RACE_MS = 2_500;
 
 interface VoiceAsrConfig {
   readonly enabled: boolean;                                    /** 是否启用语音识别插件 */
@@ -74,8 +79,7 @@ let cachedOfflineKey = '';
 let cachedRecognizer: SherpaOnlineRecognizer | undefined;
 let cachedOnlineKey = '';
 let cachedInitError = '';
-const warmupAtByUrl = new Map<string, number>();
-const warmupInflightByUrl = new Map<string, Promise<void>>();
+const warmupInflightByUrl = new Map<string, Promise<VoiceAsrModelReadyResult>>();
 
 function readVoiceAsrConfig(rawRoot?: Record<string, unknown>): VoiceAsrConfig {
   const rec = recordUtils.toPlainObject(rawRoot?.voice_asr);
@@ -459,15 +463,114 @@ async function transcribeViaLocalService(
   }
 }
 
-function triggerLocalServiceWarmup(serviceUrl: string, model: string): void {
-  const now = Date.now();
-  if (now - (warmupAtByUrl.get(serviceUrl) ?? 0) < WARMUP_COOLDOWN_MS) return;
-  warmupAtByUrl.set(serviceUrl, now);
-  const silentWav = encodePcm16Wav(new Float32Array(3200), SAMPLE_RATE_HZ);
-  const task = postAudioTranscription(serviceUrl, model, silentWav)
-    .then(() => undefined, () => undefined)
-    .finally(() => { if (warmupInflightByUrl.get(serviceUrl) === task) warmupInflightByUrl.delete(serviceUrl); });
+function resolveServiceEndpoint(serviceUrl: string, pathname: string): string {
+  return new URL(pathname, serviceUrl).toString();
+}
+
+async function checkLocalServiceModelLoaded(
+  serviceUrl: string, serviceModel: string,
+): Promise<VoiceAsrModelLoadedSnapshot> {
+  try {
+    const statusUrl = new URL('/v1/models/status', serviceUrl);
+    statusUrl.searchParams.set('model', serviceModel);
+    const resp = await fetch(statusUrl, { method: 'GET', signal: AbortSignal.timeout(STATUS_PROBE_TIMEOUT_MS) });
+    if (resp.ok) {
+      const rawJson: unknown = await resp.json().catch(() => ({}));
+      const payload = recordUtils.toPlainObject(rawJson);
+      const loaded = payload.loaded === true;
+      let estimatedSec = DEFAULT_COLD_ESTIMATE_SEC;
+      if (loaded) estimatedSec = 0;
+      return { loaded, estimatedSec, model: serviceModel };
+    }
+    if (resp.status !== 404) {
+      return { loaded: false, estimatedSec: DEFAULT_COLD_ESTIMATE_SEC, model: serviceModel };
+    }
+    const modelsUrl = resolveServiceEndpoint(serviceUrl, '/v1/models');
+    const listResp = await fetch(modelsUrl, { method: 'GET', signal: AbortSignal.timeout(STATUS_PROBE_TIMEOUT_MS) });
+    if (!listResp.ok) return { loaded: false, estimatedSec: DEFAULT_COLD_ESTIMATE_SEC, model: serviceModel };
+    const rawList: unknown = await listResp.json().catch(() => ({}));
+    const listPayload = recordUtils.toPlainObject(rawList);
+    const items = Array.isArray(listPayload.data) ? listPayload.data : [];
+    const matched = items.some((entry) => {
+      const rec = recordUtils.toPlainObject(entry);
+      return recordUtils.readStringField({ record: rec, keys: ['id'] }) === serviceModel && rec.loaded === true;
+    });
+    let estimatedSec = DEFAULT_COLD_ESTIMATE_SEC;
+    if (matched) estimatedSec = 0;
+    return { loaded: matched, estimatedSec, model: serviceModel };
+  } catch { /* 探测超时或网络波动时按未加载处理，交由 ensureModelReady 正式校验 */ }
+  return { loaded: false, estimatedSec: DEFAULT_COLD_ESTIMATE_SEC, model: serviceModel };
+}
+
+async function runLocalServiceWarmup(
+  serviceUrl: string, serviceModel: string,
+): Promise<VoiceAsrModelReadyResult> {
+  const startedAt = Date.now();
+  try {
+    const warmupUrl = resolveServiceEndpoint(serviceUrl, '/v1/warmup');
+    const resp = await fetch(warmupUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: serviceModel }),
+      signal: AbortSignal.timeout(WARMUP_TIMEOUT_MS),
+    });
+    if (resp.ok) {
+      const rawWarm: unknown = await resp.json().catch(() => ({}));
+      const payload = recordUtils.toPlainObject(rawWarm);
+      const ok = payload.ok === true || payload.status === 'ok' || payload.loaded === true;
+      if (ok) {
+        return {
+          ready: true,
+          coldLoaded: payload.already_loaded !== true,
+          elapsedMs: Date.now() - startedAt,
+        };
+      }
+    }
+    if (resp.status !== 404) {
+      const rawErr: unknown = await resp.json().catch(() => ({}));
+      const errBody = recordUtils.toPlainObject(rawErr);
+      const detail = recordUtils.readStringField({ record: errBody, keys: ['detail', 'error', 'message'] });
+      return {
+        ready: false,
+        coldLoaded: false,
+        elapsedMs: Date.now() - startedAt,
+        reason: detail || `语音模型预热失败（HTTP ${String(resp.status)}）`,
+      };
+    }
+    const silentWav = encodePcm16Wav(new Float32Array(2_400), SAMPLE_RATE_HZ);
+    const fallbackRes = await postAudioTranscription(serviceUrl, serviceModel, silentWav);
+    if (fallbackRes.status >= 200 && fallbackRes.status < 300) {
+      return { ready: true, coldLoaded: true, elapsedMs: Date.now() - startedAt };
+    }
+    return {
+      ready: false,
+      coldLoaded: false,
+      elapsedMs: Date.now() - startedAt,
+      reason: `语音模型预热失败（HTTP ${String(fallbackRes.status)}）`,
+    };
+  } catch (err) {
+    return {
+      ready: false,
+      coldLoaded: false,
+      elapsedMs: Date.now() - startedAt,
+      reason: `语音模型加载失败：${recordUtils.getErrorMessage(err)}`,
+    };
+  }
+}
+
+async function ensureLocalServiceModelReady(
+  serviceUrl: string, serviceModel: string,
+): Promise<VoiceAsrModelReadyResult> {
+  const inflight = warmupInflightByUrl.get(serviceUrl);
+  if (inflight) return inflight;
+  const startedAt = Date.now();
+  const snap = await checkLocalServiceModelLoaded(serviceUrl, serviceModel);
+  if (snap.loaded) return { ready: true, coldLoaded: false, elapsedMs: Date.now() - startedAt };
+  const task = runLocalServiceWarmup(serviceUrl, serviceModel).finally(() => {
+    if (warmupInflightByUrl.get(serviceUrl) === task) warmupInflightByUrl.delete(serviceUrl);
+  });
   warmupInflightByUrl.set(serviceUrl, task);
+  return task;
 }
 
 function concatFloatChunks(chunks: readonly Float32Array[]): Float32Array {
@@ -493,7 +596,6 @@ function buildLocalServiceHandle(serviceUrl: string, serviceModel: string): Voic
   if (previewUrl === serviceUrl) previewUrl = `${serviceUrl.replace(/\/+$/u, '')}/preview`;
   let streamChunkUrl = serviceUrl.replace(/\/transcriptions(?=\?|$)/u, '/stream_chunk');
   if (streamChunkUrl === serviceUrl) streamChunkUrl = `${serviceUrl.replace(/\/+$/u, '')}/stream_chunk`;
-  triggerLocalServiceWarmup(serviceUrl, serviceModel);
   let preRoll: Float32Array[] = [];
   let preRollLen = 0;
   let speechChunks: Float32Array[] = [];
@@ -504,14 +606,69 @@ function buildLocalServiceHandle(serviceUrl: string, serviceModel: string): Voic
   let onsetLen = 0;
   let silenceLen = 0;
   let speaking = false;
+  let noiseFloorRms = 0.0025;
+  let peakVoiceRms = 0;
+  let steadyLowLen = 0;
+  let earlyTask: Promise<ServiceAsrResult> | undefined;
+  let earlyValid = false;
   let readySegments: Float32Array[] = [];
+  let readyPreviewQueue: string[] = [];
+  const previewBySegment = new WeakMap<Float32Array, string>();
+  const earlyBySegment = new WeakMap<Float32Array, Promise<ServiceAsrResult>>();
+  let latestPreviewText = '';
   let hotwordsPrompt = '';
   const speakerRegistry = createSpeakerRegistry();
   let freed = false;
+  const pushReadySegment = (samples: Float32Array, previewSnapshot: string): void => {
+    readySegments.push(samples);
+    readyPreviewQueue.push(previewSnapshot);
+    previewBySegment.set(samples, previewSnapshot);
+  };
   const commitSpeech = (): void => {
-    if (speechLen >= MIN_SEG) readySegments.push(concatFloatChunks(speechChunks));
+    if (speechLen >= MIN_SEG) {
+      const finalSamples = concatFloatChunks(speechChunks);
+      if (earlyTask !== undefined && earlyValid) earlyBySegment.set(finalSamples, earlyTask);
+      pushReadySegment(finalSamples, latestPreviewText);
+    }
     speechChunks = []; speechLen = 0; onsetLen = 0; silenceLen = 0; speaking = false;
-    pendingPreviewChunks = []; pendingPreviewLen = 0; needsStreamReset = true;
+    peakVoiceRms = 0; steadyLowLen = 0; earlyTask = undefined; earlyValid = false;
+    pendingPreviewChunks = []; pendingPreviewLen = 0; needsStreamReset = true; latestPreviewText = '';
+  };
+  const feedIdleFrame = (copy: Float32Array, rms: number): void => {
+    preRoll.push(copy); preRollLen += copy.length;
+    while (preRollLen > 3200 && preRoll.length > 1) preRollLen -= preRoll.shift()?.length ?? 0;
+    const onsetThresh = Math.max(0.0055, noiseFloorRms * 2.4);
+    if (rms < onsetThresh) {
+      onsetLen = 0;
+      noiseFloorRms = Math.min(0.025, Math.max(0.0012, noiseFloorRms * 0.95 + rms * 0.05));
+      return;
+    }
+    onsetLen += copy.length;
+    if (onsetLen < 640) return;
+    speaking = true; speechChunks = [...preRoll]; speechLen = preRollLen;
+    pendingPreviewChunks = [...speechChunks]; pendingPreviewLen = speechLen; needsStreamReset = true;
+    preRoll = []; preRollLen = 0; silenceLen = 0; peakVoiceRms = rms;
+    steadyLowLen = 0; earlyTask = undefined; earlyValid = false;
+  };
+  const feedSpeakingFrame = (copy: Float32Array, rms: number): void => {
+    speechChunks.push(copy); speechLen += copy.length;
+    pendingPreviewChunks.push(copy); pendingPreviewLen += copy.length;
+    if (rms > peakVoiceRms) peakVoiceRms = rms;
+    const quietThresh = Math.max(0.0045, noiseFloorRms * 1.45);
+    const resumeThresh = Math.max(0.0052, noiseFloorRms * 1.7);
+    if (rms < quietThresh) silenceLen += copy.length; else silenceLen = 0;
+    if (earlyValid && rms >= resumeThresh) { earlyValid = false; earlyTask = undefined; }
+    if (peakVoiceRms >= 0.012 && rms < peakVoiceRms * 0.32) steadyLowLen += copy.length; else steadyLowLen = 0;
+    if (speechLen >= MIN_SEG && silenceLen >= EARLY_SPEC_SAMPLES && earlyTask === undefined) {
+      const snap = concatFloatChunks(speechChunks);
+      const task = transcribeViaLocalService(serviceUrl, serviceModel, snap, hotwordsPrompt);
+      void task.catch(() => undefined);
+      earlyTask = task;
+      earlyValid = true;
+    }
+    if (silenceLen >= SILENCE_END_SAMPLES || steadyLowLen >= STEADY_ESCAPE_SAMPLES || speechLen >= 288_000) {
+      commitSpeech();
+    }
   };
   return {
     available: true, engine: 'local-service', reason: '',
@@ -519,23 +676,7 @@ function buildLocalServiceHandle(serviceUrl: string, serviceModel: string): Voic
       if (freed || input.samples.length === 0) return '';
       const copy = new Float32Array(input.samples);
       const rms = computeRms(copy);
-      if (!speaking) {
-        preRoll.push(copy); preRollLen += copy.length;
-        while (preRollLen > 3200 && preRoll.length > 1) preRollLen -= preRoll.shift()?.length ?? 0;
-        if (rms >= 0.0065) {
-          onsetLen += copy.length;
-          if (onsetLen >= 640) {
-            speaking = true; speechChunks = [...preRoll]; speechLen = preRollLen;
-            pendingPreviewChunks = [...speechChunks]; pendingPreviewLen = speechLen; needsStreamReset = true;
-            preRoll = []; preRollLen = 0; silenceLen = 0;
-          }
-        } else onsetLen = 0;
-        return '';
-      }
-      speechChunks.push(copy); speechLen += copy.length;
-      pendingPreviewChunks.push(copy); pendingPreviewLen += copy.length;
-      if (rms < 0.0055) silenceLen += copy.length; else silenceLen = 0;
-      if (silenceLen >= 5_120 || speechLen >= 288_000) commitSpeech();
+      if (!speaking) feedIdleFrame(copy, rms); else feedSpeakingFrame(copy, rms);
       return '';
     },
     isSpeaking: () => !freed && speaking,
@@ -544,8 +685,8 @@ function buildLocalServiceHandle(serviceUrl: string, serviceModel: string): Voic
       if (flush) {
         if (speechLen >= MIN_SEG) commitSpeech();
         else if (onsetLen > 0 && preRollLen >= MIN_SEG) {
-          readySegments.push(concatFloatChunks(preRoll));
-          preRoll = []; preRollLen = 0; onsetLen = 0;
+          pushReadySegment(concatFloatChunks(preRoll), latestPreviewText);
+          preRoll = []; preRollLen = 0; onsetLen = 0; latestPreviewText = '';
         }
       }
       const out = readySegments; readySegments = [];
@@ -563,15 +704,45 @@ function buildLocalServiceHandle(serviceUrl: string, serviceModel: string): Voic
         const all = concatFloatChunks(speechChunks);
         if (all.length === 0) return '';
         const tail = all.length > 96_000 ? all.subarray(all.length - 96_000) : all;
-        return postAudioPreview(previewUrl, encodePcm16Wav(tail, SAMPLE_RATE_HZ));
+        const previewText = (await postAudioPreview(previewUrl, encodePcm16Wav(tail, SAMPLE_RATE_HZ))).trim();
+        if (previewText.length > 0) latestPreviewText = previewText;
+        return previewText;
       }
+      const previewText = res.text.trim();
+      if (previewText.length > 0) latestPreviewText = previewText;
       return res.text;
     },
     decodeSegmentAsync: async (samples) => {
+      const mappedPreview = previewBySegment.get(samples);
+      if (mappedPreview !== undefined) {
+        previewBySegment.delete(samples);
+        if (readyPreviewQueue.length > 0) readyPreviewQueue.shift();
+      }
+      const fallbackPreview = (mappedPreview ?? readyPreviewQueue.shift() ?? '').trim();
       if (freed || samples.length < MIN_SEG) return '';
-      const res = await transcribeViaLocalService(serviceUrl, serviceModel, samples, hotwordsPrompt);
+      const preflight = earlyBySegment.get(samples);
+      if (preflight !== undefined) earlyBySegment.delete(samples);
+      const transcribeTask = preflight ?? transcribeViaLocalService(serviceUrl, serviceModel, samples, hotwordsPrompt);
+      let res: ServiceAsrResult;
+      if (fallbackPreview.length > 0) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const raced = await Promise.race([
+          transcribeTask.then(
+            (result) => ({ kind: 'result' as const, result }),
+            () => ({ kind: 'error' as const }),
+          ),
+          new Promise<{ readonly kind: 'timeout' }>((resolve) => {
+            timer = setTimeout(() => { resolve({ kind: 'timeout' }); }, COLD_START_PREVIEW_RACE_MS);
+            timer.unref?.();
+          }),
+        ]).finally(() => { if (timer !== undefined) clearTimeout(timer); });
+        if (raced.kind !== 'result') return fallbackPreview;
+        res = raced.result;
+      } else {
+        res = await transcribeTask;
+      }
       const text = res.text.trim();
-      if (!text) return '';
+      if (!text) return fallbackPreview;
       if (!res.multiSpeaker && res.embedding !== undefined) {
         const spkId = speakerRegistry.identify(res.embedding, samples.length);
         if (spkId > 0 && speakerRegistry.count() >= 2 && !/^\[说话人\d+\]/u.test(text)) {
@@ -587,12 +758,16 @@ function buildLocalServiceHandle(serviceUrl: string, serviceModel: string): Voic
     reset: () => {
       preRoll = []; preRollLen = 0; speechChunks = []; speechLen = 0;
       pendingPreviewChunks = []; pendingPreviewLen = 0; needsStreamReset = true;
-      onsetLen = 0; silenceLen = 0; speaking = false; readySegments = [];
+      onsetLen = 0; silenceLen = 0; speaking = false;
+      peakVoiceRms = 0; steadyLowLen = 0; earlyTask = undefined; earlyValid = false;
+      readySegments = []; readyPreviewQueue = []; latestPreviewText = '';
     },
     free: () => {
       if (freed) return;
       freed = true; preRoll = []; preRollLen = 0; speechChunks = []; speechLen = 0;
-      pendingPreviewChunks = []; pendingPreviewLen = 0; readySegments = []; speakerRegistry.reset();
+      pendingPreviewChunks = []; pendingPreviewLen = 0;
+      peakVoiceRms = 0; steadyLowLen = 0; earlyTask = undefined; earlyValid = false;
+      readySegments = []; readyPreviewQueue = []; latestPreviewText = ''; speakerRegistry.reset();
       const closeUrl = `${streamChunkUrl}?sid=${encodeURIComponent(streamId)}&close=1`;
       void fetch(closeUrl, { method: 'POST' }).catch(() => undefined);
     },
@@ -600,37 +775,12 @@ function buildLocalServiceHandle(serviceUrl: string, serviceModel: string): Voic
 }
 
 
-// ======================================= 四、0ms 热词口语清洗与独立 Cordis VoiceAsr 插件 =======================================
+// ======================================= 四、0ms 文本规整与独立 Cordis VoiceAsr 插件 =======================================
 
-function countCharDiff(a: string, b: string): number {
-  let diff = 0;
-  for (let k = 0; k < a.length; k += 1) { if (a[k] !== b[k]) diff += 1; }
-  return diff;
-}
-
-/** 0ms 极速口语清洗与当前聚焦画布热词对齐（纯确定性本地算法，零联网零 LLM 开销）。 */
-export function cleanOralAndAlignHotwords(rawText: string, hotwords: readonly string[]): string {
-  let text = rawText.replace(/<\|[^|>]{1,24}\|>/gu, '').replace(/\s+/gu, ' ').trim();
-  if (text.length === 0) return '';
-  text = text.replace(LEADING_ORAL_FILLER_RE, '').replace(DUP_ORAL_WORD_RE, '$1').trim();
-  if (text.length === 0) return '';
-  const uniqueHotwords = [...new Set(hotwords.map((w) => w.trim()).filter((w) => w.length >= 2 && w.length <= 16))]
-    .sort((a, b) => b.length - a.length).slice(0, 32);
-  for (const term of uniqueHotwords) {
-    if (/^[A-Za-z0-9_-]{2,16}$/u.test(term)) {
-      const escaped = term.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-      text = text.replace(new RegExp(`\\b${escaped}\\b`, 'giu'), term);
-      continue;
-    }
-    if (!/^[\p{Script=Han}]{3,10}$/u.test(term) || text.length < term.length || text.includes(term)) continue;
-    for (let i = 0; i <= text.length - term.length; i += 1) {
-      const seg = text.slice(i, i + term.length);
-      if (/^[\p{Script=Han}]+$/u.test(seg) && countCharDiff(seg, term) === 1) {
-        text = `${text.slice(0, i)}${term}${text.slice(i + term.length)}`; break;
-      }
-    }
-  }
-  return text.trim();
+/** 0ms 极速文本规整（仅清理 `<|...|>` 控制标签与多余连续空白，100% 原字保留用户口语字面）。 */
+export function cleanOralAndAlignHotwords(rawText: string, hotwords: readonly string[] = []): string {
+  void hotwords;
+  return rawText.replace(/<\|[^|>]{1,24}\|>/gu, '').replace(/\s+/gu, ' ').trim();
 }
 
 /** 查询当前本机本地语音识别就绪状态（绝不泄露宿主机绝对路径）。 */
@@ -699,6 +849,8 @@ export class VoiceAsr extends cordis.Service implements VoiceAsrApi {
       { name: 'getStatus', kind: 'method', description: '查询本机语音识别引擎就绪状态（脱敏零路径）' },
       { name: 'createStream', kind: 'method', description: '创建单条 WebSocket 实时语音识别解码流' },
       { name: 'cleanText', kind: 'method', description: '执行 0ms 本地口语清洗与画布热词纠偏' },
+      { name: 'checkModelLoaded', kind: 'method', description: '轻量探测语音模型当前是否已载入显存' },
+      { name: 'ensureModelReady', kind: 'method', description: '按需预热语音模型并等待显存加载就绪' },
     ],
   };
 
@@ -735,5 +887,31 @@ export class VoiceAsr extends cordis.Service implements VoiceAsrApi {
   /** 执行 0ms 口语清洗与热词纠偏。 */
   cleanText(rawText: string, hotwords: readonly string[] = []): string {
     return cleanOralAndAlignHotwords(rawText, hotwords);
+  }
+
+  /** 轻量探测目标语音模型当前是否已载入显存或内存。 */
+  async checkModelLoaded(): Promise<VoiceAsrModelLoadedSnapshot> {
+    const { root, raw } = this.readRuntime();
+    const status = getVoiceAsrCapabilityStatus(root, raw);
+    if (!status.available) return { loaded: false, estimatedSec: 0, model: 'none' };
+    if (status.engine === 'local-service') {
+      const cfg = readVoiceAsrConfig(raw);
+      return checkLocalServiceModelLoaded(cfg.serviceUrl, cfg.serviceModel);
+    }
+    return { loaded: true, estimatedSec: 0, model: status.engine };
+  }
+
+  /** 按需预热语音模型并等待其真正就绪（并发请求自动复用同一预热任务）。 */
+  async ensureModelReady(): Promise<VoiceAsrModelReadyResult> {
+    const { root, raw } = this.readRuntime();
+    const status = getVoiceAsrCapabilityStatus(root, raw);
+    if (!status.available) {
+      return { ready: false, coldLoaded: false, elapsedMs: 0, reason: status.reason || '本地语音识别未就绪' };
+    }
+    if (status.engine === 'local-service') {
+      const cfg = readVoiceAsrConfig(raw);
+      return ensureLocalServiceModelReady(cfg.serviceUrl, cfg.serviceModel);
+    }
+    return { ready: true, coldLoaded: false, elapsedMs: 0 };
   }
 }

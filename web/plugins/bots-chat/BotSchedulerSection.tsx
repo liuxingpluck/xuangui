@@ -62,27 +62,30 @@ function SchedulerJobForm(props: {
   return (
     <div className={cls}>
       <div className="jb-bot-cfg-field"><label className="jb-bot-cfg-label">任务名称</label>
-        <Input size="small" placeholder={inline ? undefined : '例如：每日仓库健康巡检'} value={draft.name}
+        <Input size="small" disabled={props.submitting}
+          placeholder={inline ? undefined : '例如：每日仓库健康巡检'} value={draft.name}
           onChange={(ev) => props.onChange({ ...draft, name: ev.target.value })} /></div>
       <div className="jb-bot-sched-form__row">
         <div className="jb-bot-cfg-field jb-bot-sched-form__min">
           <label className="jb-bot-cfg-label">间隔（分钟）</label>
-          <InputNumber size="small" min={1} max={43200} className="jb-full-width" value={draft.minutes}
+          <InputNumber size="small" disabled={props.submitting} min={1} max={43200}
+            className="jb-full-width" value={draft.minutes}
             onChange={(v) => {
               if (typeof v === 'number' && Number.isFinite(v)) props.onChange({ ...draft, minutes: v });
             }} /></div>
         <div className="jb-bot-cfg-field jb-bot-sched-form__ws">
           <label className="jb-bot-cfg-label">{inline ? '工作区' : '执行工作区'}</label>
-          <Select size="small" value={draft.workspaceId} options={props.wsOptions}
+          <Select size="small" disabled={props.submitting} value={draft.workspaceId} options={props.wsOptions}
             onChange={(v) => { if (typeof v === 'string') props.onChange({ ...draft, workspaceId: v }); }} />
         </div></div>
       <div className="jb-bot-cfg-field">
         <label className="jb-bot-cfg-label">{inline ? '触发指令' : '定时指令（Prompt）'}</label>
-        <Input.TextArea size="small" autoSize={{ minRows: 2, maxRows: 4 }} value={draft.prompt}
+        <Input.TextArea size="small" disabled={props.submitting}
+          autoSize={{ minRows: 2, maxRows: 4 }} value={draft.prompt}
           placeholder={inline ? undefined : '到点触发时自动发送给该机器人后台会话的指令…'}
           onChange={(ev) => props.onChange({ ...draft, prompt: ev.target.value })} /></div>
       <div className="jb-bot-sched-form__foot">
-        <Button size="small" onClick={props.onCancel}>取消</Button>
+        <Button size="small" disabled={props.submitting} onClick={props.onCancel}>取消</Button>
         <Button size="small" type="primary" loading={props.submitting} onClick={props.onSubmit}>{props.okText}</Button>
       </div></div>
   );
@@ -103,6 +106,13 @@ export function BotSchedulerSection(props: BotSchedulerSectionProps): JSX.Elemen
   const [editingJobId, setEditingJobId] = useState('');
   const [editDraft, setEditDraft] = useState<JobDraft>({ name: '', minutes: 30, workspaceId: '', prompt: '' });
   const fetchSeqRef = useRef(0);
+  const activeBot = useRef(props.botId);
+  const acceptJob = (job: ScheduledJob): boolean => {
+    if (job.botId !== activeBot.current) return false;
+    fetchSeqRef.current += 1;
+    setLoading(false);
+    return true;
+  };
 
   const fetchJobsForBot = useCallback(async (silent?: boolean): Promise<void> => {
     if (props.botId.length === 0) return;
@@ -120,7 +130,16 @@ export function BotSchedulerSection(props: BotSchedulerSectionProps): JSX.Elemen
   }, [props.botId]);
 
   useEffect(() => {
-    setCreateOpen(false); setEditingJobId(''); setBusyJobId(''); void fetchJobsForBot(false);
+    activeBot.current = props.botId;
+    setJobs([]);
+    setCreateOpen(false);
+    setEditingJobId('');
+    setBusyJobId('');
+    void fetchJobsForBot(false);
+    return () => {
+      activeBot.current = '';
+      fetchSeqRef.current += 1;
+    };
   }, [props.botId, fetchJobsForBot]);
   useEffect(() => {
     if (!createOpen) setNewDraft((prev) => ({ ...prev, workspaceId: props.defaultWorkspace }));
@@ -134,6 +153,7 @@ export function BotSchedulerSection(props: BotSchedulerSectionProps): JSX.Elemen
     } finally { setBusyJobId(''); }
   };
   const replaceJob = (updated: ScheduledJob): void => {
+    if (!acceptJob(updated)) return;
     setJobs((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
   };
 
@@ -146,12 +166,14 @@ export function BotSchedulerSection(props: BotSchedulerSectionProps): JSX.Elemen
         id: jobId, name: editDraft.name.trim(), intervalMinutes: normalizeMinutes(editDraft.minutes),
         workspaceId: editDraft.workspaceId, prompt: editDraft.prompt.trim(),
       });
-      replaceJob(updated); setEditingJobId(''); void antdMsg.success('已更新定时任务');
+      replaceJob(updated);
+      setEditingJobId((id) => id === jobId ? '' : id);
+      void antdMsg.success('已更新定时任务');
     });
   };
 
   const handleCreateSubmit = async (): Promise<void> => {
-    if (createSubmitting) return;
+    if (createSubmitting || loading || activeBot.current !== props.botId) return;
     if (newDraft.name.trim().length === 0 || newDraft.prompt.trim().length === 0) {
       void antdMsg.warning('请填写定时任务名称与触发指令'); return;
     }
@@ -161,7 +183,8 @@ export function BotSchedulerSection(props: BotSchedulerSectionProps): JSX.Elemen
         name: newDraft.name.trim(), intervalMinutes: normalizeMinutes(newDraft.minutes),
         prompt: newDraft.prompt.trim(), workspaceId: newDraft.workspaceId, botId: props.botId, enabled: true,
       });
-      setJobs((prev) => [created, ...prev]);
+      if (!acceptJob(created)) return;
+      setJobs((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
       setNewDraft({ name: '', minutes: 30, workspaceId: props.defaultWorkspace, prompt: '' });
       setCreateOpen(false); void antdMsg.success('已创建定时任务');
     } catch (err: unknown) {
@@ -176,18 +199,19 @@ export function BotSchedulerSection(props: BotSchedulerSectionProps): JSX.Elemen
           <ClockCircleOutlined className="jb-icon-cyan" /><span>自动与定时任务 ({String(jobs.length)})</span></span>
         <span className="jb-bot-cfg-section__actions">
           <Tooltip title="刷新定时任务"><Button size="small" type="text" icon={<ReloadOutlined />} loading={loading}
-            aria-label="刷新定时任务" onClick={() => void fetchJobsForBot(false)} /></Tooltip>
+            disabled={createSubmitting || Boolean(busyJobId)} aria-label="刷新定时任务"
+            onClick={() => void fetchJobsForBot(false)} /></Tooltip>
           <Tooltip title="一键预填「每日记忆巡检（15分钟）」静默任务">
-            <Button size="small" type="default" onClick={() => {
+            <Button size="small" type="default" disabled={createSubmitting} onClick={() => {
               setNewDraft({
                 name: '每日记忆巡检', minutes: 15, workspaceId: props.defaultWorkspace, prompt: DAILY_MEMORY_PROMPT,
               });
               setCreateOpen(true);
             }}>+ 每日记忆巡检</Button></Tooltip>
-          <Button size="small" type="primary" ghost icon={<PlusOutlined />}
+          <Button size="small" type="primary" ghost disabled={createSubmitting} icon={<PlusOutlined />}
             onClick={() => setCreateOpen((prev) => !prev)}>新建任务</Button></span></div>
 
-      {createOpen && <SchedulerJobForm draft={newDraft} submitting={createSubmitting} okText="创建定时任务"
+      {createOpen && <SchedulerJobForm draft={newDraft} submitting={createSubmitting || loading} okText="创建定时任务"
         wsOptions={buildJobWsOpts(props.workspaces, props.defaultWorkspace, newDraft.workspaceId)}
         onChange={setNewDraft} onCancel={() => setCreateOpen(false)} onSubmit={() => void handleCreateSubmit()} />}
       {loadError.length > 0 && <Alert type="warning" showIcon message={loadError} />}
@@ -233,7 +257,7 @@ export function BotSchedulerSection(props: BotSchedulerSectionProps): JSX.Elemen
                         replaceJob(triggered.job);
                         void antdMsg.success(`已触发执行（会话 #${triggered.sessionId.slice(-6)}）`);
                       })}>立即运行</Button>
-                    <Button size="small" icon={<EditOutlined />} disabled={isBusy} onClick={() => {
+                    <Button size="small" icon={<EditOutlined />} disabled={Boolean(busyJobId)} onClick={() => {
                       setEditingJobId(job.id);
                       setEditDraft({
                         name: job.name, minutes: job.intervalMinutes,
@@ -243,6 +267,7 @@ export function BotSchedulerSection(props: BotSchedulerSectionProps): JSX.Elemen
                     <Popconfirm title="确认删除该定时任务？" okText="删除" cancelText="取消"
                       onConfirm={() => void runJobBusy(job.id, '删除定时任务失败', async () => {
                         await apiClient.deleteSchedulerJob({ id: job.id });
+                        if (!acceptJob(job)) return;
                         setJobs((prev) => prev.filter((item) => item.id !== job.id));
                         if (editingJobId === job.id) setEditingJobId('');
                         void antdMsg.success('已删除定时任务');

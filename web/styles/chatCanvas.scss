@@ -10,7 +10,7 @@
  */
 @layer xyflow {
   .react-flow { direction: ltr; color-scheme: light dark; --xy-edge-stroke-default: light-dark(#b1b1b7, #3e3e3e); --xy-edge-stroke-width-default: 1; --xy-edge-stroke-selected-default: light-dark(#555, #727272); --xy-connectionline-stroke-default: #b1b1b7; --xy-connectionline-stroke-width-default: 1; --xy-attribution-background-color-default: light-dark(rgba(255, 255, 255, 0.5), rgba(150, 150, 150, 0.25)); --xy-minimap-background-color-default: light-dark(#fff, #141414); --xy-minimap-mask-background-color-default: light-dark(rgba(240, 240, 240, 0.6), rgba(60, 60, 60, 0.6)); --xy-minimap-mask-stroke-color-default: transparent; --xy-minimap-mask-stroke-width-default: 1; --xy-minimap-node-background-color-default: light-dark(#e2e2e2, #2b2b2b); --xy-minimap-node-stroke-color-default: transparent; --xy-minimap-node-stroke-width-default: 2; --xy-background-color-default: light-dark(transparent, #141414); --xy-background-pattern-dots-color-default: light-dark(#91919a, #555); --xy-background-pattern-lines-color-default: light-dark(#eee, #333); --xy-background-pattern-cross-color-default: light-dark(#e2e2e2, #333); background-color: var(--xy-background-color, var(--xy-background-color-default)); --xy-node-color-default: light-dark(CanvasText, #f8f8f8); --xy-node-border-default: 1px solid #bbb; --xy-node-border-selected-default: 1px solid #555; --xy-handle-background-color-default: #333; --xy-selection-background-color-default: rgba(150, 150, 180, 0.1); --xy-selection-border-default: 1px dotted rgba(155, 155, 155, 0.8); --xy-resize-background-color-default: #3367d9; }
-  [data-theme=dark] .react-flow, .dark .react-flow { color-scheme: dark; }
+  [data-theme=dark-tech] .react-flow, .dark .react-flow { color-scheme: dark; }
   [data-theme=light] .react-flow, .light .react-flow { color-scheme: light; }
   .react-flow.dark { color-scheme: dark; }
   .react-flow.light { color-scheme: light; }
@@ -113,8 +113,8 @@
 }
 .jb-flow-canvas { position: relative; width: 100%; height: 100%; min-width: 0; min-height: 0; }
 .jb-flow-canvas .react-flow__node { padding: 0; border: none; background: transparent; box-shadow: none; }
-.jb-flow-canvas .react-flow__edge-textbg { fill: var(--jb-bg-panel); }
-.jb-flow-canvas .react-flow__edge-text { fill: var(--jb-text-secondary); font-size: 11px; }
+.jb-flow-canvas .react-flow__edge-textbg, .jb-focus-flow .react-flow__edge-textbg { fill: var(--jb-bg-panel); }
+.jb-flow-canvas .react-flow__edge-text, .jb-focus-flow .react-flow__edge-text { fill: var(--jb-text-primary); font-size: 11px; }
 .jb-rf-chat-node { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 8px 12px; border-radius: 10px; border: 1.5px solid var(--jb-border-strong); background: var(--jb-bg-card); color: var(--jb-text-primary); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.16); line-height: 1.35; white-space: pre-wrap; word-break: break-word; }
 .jb-rf-chat-node--root, .jb-rf-chat-node--start { border-color: var(--jb-accent-border); background: var(--jb-accent-soft); font-weight: 700; }
 .jb-rf-chat-node--branch { background: var(--jb-bg-elevated); font-weight: 600; } .jb-rf-chat-node--sub, .jb-rf-chat-node--step { background: var(--jb-bg-card); } .jb-rf-chat-node--leaf { background: var(--jb-bg-surface); border-color: var(--jb-border); color: var(--jb-text-secondary); }
@@ -132,8 +132,8 @@
 .jb-kb-rf-dot--topic .jb-kb-rf-dot__orb { background: var(--jb-ok); }
 .jb-kb-hcard-rf { position: static !important; transform: none !important; }
 .jb-canvas-card { display: flex; flex-direction: column; min-width: 0; overflow: hidden; border-radius: 12px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-panel); box-shadow: 0 6px 22px rgba(0, 0, 0, 0.24); }
-.jb-canvas-card--inline { width: 100%; max-width: 90%; min-height: 300px; max-height: 50vh; margin: 10px 0; }
-.jb-canvas-card--placeholder { min-height: 0 !important; height: 48px !important; flex-direction: row; align-items: center; justify-content: center; gap: 12px; padding: 0 14px; font-size: 13px; color: var(--jb-text-secondary); }
+.jb-canvas-card--inline { width: 100%; max-width: 100%; min-height: 300px; max-height: 50vh; margin: 10px auto; }
+.jb-canvas-inline-slot { max-width: 100%; min-width: 0; }
 .jb-canvas-fullscreen-portal { position: fixed; inset: 0; z-index: 3100; display: flex; flex-direction: column; width: 100vw; height: 100vh; background: var(--jb-bg-base, var(--jb-bg-app)); }
 .jb-canvas-card--fullscreen { width: 100%; height: 100%; max-width: none; max-height: none; min-height: 0; margin: 0; border: none; border-radius: 0; box-shadow: none; }
 .jb-canvas-stage { position: relative; width: 100%; height: 100%; min-height: 220px; } .jb-canvas-source { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 12px; font-size: 12px; background: var(--jb-bg-code); color: var(--jb-text-primary); pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; } }
@@ -142,6 +142,7 @@
 .jb-canvas-card__badge { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; line-height: 1.4; white-space: nowrap; }
 .jb-canvas-card__badge--mindmap { border: 1px solid var(--jb-cyan-border); background: var(--jb-cyan-soft); color: var(--jb-cyan); }
 .jb-canvas-card__badge--flowchart { border: 1px solid var(--jb-accent-border); background: var(--jb-accent-soft); color: var(--jb-accent-bright); }
+.jb-canvas-card__badge--causal { border: 1px solid var(--jb-ok-border); background: var(--jb-ok-soft); color: var(--jb-ok); }
 .jb-canvas-card__title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 650; color: var(--jb-text-primary); }
 .jb-canvas-card__stats { flex: 0 0 auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--jb-text-muted); white-space: nowrap; }
 .jb-canvas-card__tools { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; flex: 0 0 auto; }
@@ -156,3 +157,24 @@
 /* 流程图连线中点条件标签徽章 */
 /* 浅色主题专属微调，确保卡片层次、点阵底纹与文字对比度清晰锐利 */
 [data-theme=light] .jb-canvas-card { box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08); }
+/* 对话内嵌可点击「选项卡片」样式（深浅主题自适应） */
+.jb-choice-card { display: flex; flex-direction: column; gap: 12px; margin: 10px 0; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-panel); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14); }
+.jb-choice-card[data-submitted='true'] { border-color: var(--jb-ok-border); }
+.jb-choice-card__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--jb-border); }
+.jb-choice-card__title { display: inline-flex; align-items: center; gap: 7px; font-size: 13.5px; font-weight: 650; color: var(--jb-text-primary); }
+.jb-choice-card__done { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; border: 1px solid var(--jb-ok-border); background: var(--jb-ok-soft); color: var(--jb-ok); }
+.jb-choice-card__list { display: flex; flex-direction: column; gap: 12px; }
+.jb-choice-card__q { display: flex; flex-direction: column; gap: 7px; }
+.jb-choice-card__q-title { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--jb-text-primary); line-height: 1.45; }
+.jb-choice-card__multi { padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 500; border: 1px solid var(--jb-cyan-border); background: var(--jb-cyan-soft); color: var(--jb-cyan); }
+.jb-choice-card__opts { display: flex; flex-direction: column; gap: 6px; }
+.jb-choice-card__opt { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 11px; border-radius: 9px; border: 1px solid var(--jb-border); background: var(--jb-bg-surface); color: var(--jb-text-primary); font-size: 12.5px; line-height: 1.45; text-align: left; cursor: pointer; transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease; }
+.jb-choice-card__opt:hover:not(:disabled) { border-color: var(--jb-accent-border); background: var(--jb-bg-elevated); }
+.jb-choice-card__opt[data-selected='true'] { border-color: var(--jb-accent-border); background: var(--jb-accent-soft); box-shadow: inset 0 0 0 1px var(--jb-accent-border); }
+.jb-choice-card__opt:disabled { cursor: default; opacity: 0.78; }
+.jb-choice-card__dot { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--jb-border-strong); background: var(--jb-bg-card); font-size: 10px; color: #fff; }
+.jb-choice-card__opt[data-selected='true'] .jb-choice-card__dot { border-color: var(--jb-accent); background: var(--jb-accent); }
+.jb-choice-card__opt-text { flex: 1 1 auto; min-width: 0; word-break: break-word; }
+.jb-choice-card__foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid var(--jb-border); }
+.jb-choice-card__note { flex: 1 1 180px; min-width: 0; }
+[data-theme=light] .jb-choice-card { box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06); }

@@ -60,7 +60,7 @@
 .jb-set-row__desc { margin-top: 2px; font-size: 12px; color: var(--jb-text-muted); line-height: 1.5; word-break: break-word; }
 .jb-set-row__control { flex: 0 0 auto; max-width: 100%; }
 .jb-set-empty { padding: 20px 18px; font-size: 12.5px; color: var(--jb-text-muted); }
-.jb-status-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: var(--jb-text-muted); }
+.jb-status-dot[data-state] { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: var(--jb-text-muted); }
 .jb-status-dot[data-state=on] { background: var(--jb-ok); }
 .jb-status-dot[data-state=warn] { background: var(--jb-warn); }
 .jb-mini-pill { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 550; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-elevated); color: var(--jb-text-secondary); white-space: nowrap; }

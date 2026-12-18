@@ -5,6 +5,13 @@ import * as recordUtils from './RecordUtils.ts';
 
 type Levels = readonly Exclude<ThinkingEffort, 'default'>[];
 type ModelLevels = ReadonlyMap<string, Levels>;
+const V100_DEFAULT_THINKING_LEVELS: Levels = ['none', 'low', 'medium', 'high'];
+
+/** 判断是否为 V100 本地推理供应商（providerId 为 v100_local 或 baseUrl 包含 :18080）。 */
+function isV100LocalProvider(providerId: string, provider: ProviderConfig | undefined): boolean {
+  if (providerId === 'v100_local') return true;
+  return typeof provider?.baseUrl === 'string' && provider.baseUrl.includes(':18080');
+}
 
 // 同一份供应商配置共享一次请求。配置重载或另一应用使用同名供应商时，缓存自然隔离。
 const cache = new WeakMap<ProviderConfig, { expiresAt: number; models?: ModelLevels }>();
@@ -54,7 +61,11 @@ async function 读取模型列表(provider: ProviderConfig): Promise<ModelLevels
         const supported = item.supported_reasoning_levels.map((e) => recordUtils.toPlainObject(e).effort);
         levels = recordUtils.normalizeThinkingLevelList(supported);
       }
-      models.set(id, item.reasoning === false ? [] : levels);
+      if (item.reasoning === false) {
+        models.set(id, []);
+      } else if (levels.length > 0) {
+        models.set(id, levels);
+      }
     }
     return models;
   } catch {
@@ -79,8 +90,12 @@ function 读取档位({ config, model }: { config: ConfigSnapshot; model: string
   }
   const providers = recordUtils.toPlainObject(config.raw.providers);
   const meta = recordUtils.toPlainObject(recordUtils.toPlainObject(providers[id]).model_meta);
-  const { thinking } = recordUtils.toPlainObject(meta[name]);
-  return Array.isArray(thinking) ? recordUtils.normalizeThinkingLevelList(thinking) : undefined;
+  const modelMetaEntry = recordUtils.toPlainObject(meta[name]);
+  if (modelMetaEntry.reasoning === false || modelMetaEntry.thinking === false) return [];
+  const { thinking } = modelMetaEntry;
+  if (Array.isArray(thinking)) return recordUtils.normalizeThinkingLevelList(thinking);
+  if (isV100LocalProvider(id, provider)) return V100_DEFAULT_THINKING_LEVELS;
+  return undefined;
 }
 
 

@@ -2,7 +2,7 @@
  * 积木 AI 独立手机端纯 TypeScript 工具与跳转辅助模块。
  * 1. 通用交互工具：提供安全复制提示（`copyWithToast`）、异步 Toast 包装（`runWithToast`）与 AntD 回调适配器（`onStr`/`onEv`）。
  * 2. 跨视图跳转：提供 `jumpToWorkspaceSessionTrace`，支持从机器人流一键跳入工作区 20 位会话二级页与全屏轨迹弹层。
- * 3. 附件与文案：提供剪贴板文件提取、头像首字与消息+附件 Markdown 拼合纯函数。
+ * 3. 附件与文案：提供头像首字与消息+附件 Markdown 拼合纯函数。
  * 4. 调用方：`MobileSharedParts.tsx` 及 `web/mobile/views/**` 全部移动端视图。
  */
 import type { MessageInstance } from 'antd/es/message/interface';
@@ -21,8 +21,6 @@ import { copyTextSafe, extractErrorMessage } from '../../utils/CommonUtils.ts';
 export interface PendingComposerAttachment {
   /** 服务端返回的已上传附件元信息 */
   readonly attachment: UploadedAttachment;
-  /** 附带鉴权查询参数的本地可预览地址 */
-  readonly previewUrl: string;
 }
 
 /** 适配 AntD 下拉/分段控件的字符串值回调。 */
@@ -66,16 +64,7 @@ export async function runWithToast<T>(
 }
 
 
-// ======================================= 剪贴板附件提取、Markdown 拼合与跨视图轨迹直跳 =======================================
-
-/** 从浏览器剪贴板事件对象中提取全部待上传图片或文件。 */
-export function extractClipboardFiles(cb: DataTransfer | null): File[] {
-  if (cb === null) return [];
-  if (cb.files?.length) return Array.from(cb.files);
-  return Array.from(cb.items ?? []).flatMap((it) => {
-    const f = it.kind === 'file' ? it.getAsFile() : null; return f !== null ? [f] : [];
-  });
-}
+// ======================================= Markdown 拼合与跨视图轨迹直跳 =======================================
 
 /** 将人类输入正文与已上传待发附件列表拼合为最终 Markdown 消息文本。 */
 export function composeMessageWithAttachments(text: string, atts: readonly PendingComposerAttachment[]): string {

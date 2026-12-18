@@ -5,65 +5,76 @@
  */
 import * as zustand from 'zustand';
 import type * as domainTypes from '../types/DomainTypes.ts';
+import type * as canvas from '../shared/ChatCanvasParser.ts';
 import * as commonUtils from '../utils/CommonUtils.ts';
 
 
 // ======================================= 坐标存储与拖拽位置合并工具 =======================================
 
-/** 从 localStorage 安全恢复按 scopeId 分组的手动节点坐标表（防原型链污染）。 */
-export function loadScopedPositionsFromStorage(input: {
+type ScopedCoordinates<T> = Readonly<Record<string, Readonly<Record<string, T>>>>;
+
+
+/** 主卡使用 x/y，子叶使用 dx/dy。读取时校验两级键名、坐标结构和有限数值。 */
+export function readScopedCoordinates<T>(input: {
   readonly storageKey: string;
-}): domainTypes.ScopedManualPositionsMap {
+  readonly axes: readonly [string, string];
+  readonly build: (x: number, y: number) => T;
+}): ScopedCoordinates<T> {
   const parsed = commonUtils.readStorageJsonObject({ key: input.storageKey });
   if (!parsed) return {};
-  const out: Record<string, Record<string, domainTypes.MapPosition>> = {};
+  const out: Record<string, Record<string, T>> = {};
   for (const [scopeId, scopeMap] of Object.entries(parsed)) {
     const invalidScope = commonUtils.isReservedProtoKey({ key: scopeId })
       || !scopeMap || typeof scopeMap !== 'object' || Array.isArray(scopeMap);
     if (invalidScope) continue;
-    const cleanScope: Record<string, domainTypes.MapPosition> = {};
+    const cleanScope: Record<string, T> = {};
     for (const [sid, rawPos] of Object.entries(scopeMap as Record<string, unknown>)) {
       const invalidPos = commonUtils.isReservedProtoKey({ key: sid })
         || !rawPos || typeof rawPos !== 'object' || Array.isArray(rawPos);
       if (invalidPos) continue;
-      const p = rawPos as { readonly x?: unknown; readonly y?: unknown };
-      if (typeof p.x === 'number' && typeof p.y === 'number' && Number.isFinite(p.x) && Number.isFinite(p.y)) {
-        cleanScope[sid] = { x: Math.round(p.x), y: Math.round(p.y) };
-      }
+      const point = rawPos as Record<string, unknown>;
+      const x = point[input.axes[0]];
+      const y = point[input.axes[1]];
+      if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) continue;
+      cleanScope[sid] = input.build(Math.round(x), Math.round(y));
     }
     out[scopeId] = cleanScope;
   }
   return out;
 }
 
-/** 更新并持久化单个作用域下指定节点的手动覆盖坐标。 */
-export function updateScopedPositionMap(input: {
-  readonly storageKey: string; readonly prevAll: domainTypes.ScopedManualPositionsMap;
-  readonly scopeId: string; readonly sessionId: string; readonly position: domainTypes.MapPosition;
+
+/** 从本地存储还原主卡或知识图谱手动坐标。 */
+export function loadScopedPositionsFromStorage(input: {
+  readonly storageKey: string;
 }): domainTypes.ScopedManualPositionsMap {
+  return readScopedCoordinates({ ...input, axes: ['x', 'y'], build: (x, y) => ({ x, y }) });
+}
+
+
+/** 回写指定作用域内已取整的主卡位置或子叶偏移。 */
+export function updateScopedPositionMap<T>(input: {
+  readonly storageKey: string; readonly prevAll: ScopedCoordinates<T>;
+  readonly scopeId: string; readonly sessionId: string; readonly position: T;
+}): ScopedCoordinates<T> {
   if (
     commonUtils.isReservedProtoKey({ key: input.scopeId })
     || commonUtils.isReservedProtoKey({ key: input.sessionId })
   ) {
     return input.prevAll;
   }
-  const nextScope: Record<string, domainTypes.MapPosition> = {
-    ...(input.prevAll[input.scopeId] ?? {}),
-    [input.sessionId]: { x: Math.round(input.position.x), y: Math.round(input.position.y) },
-  };
-  const nextAll: domainTypes.ScopedManualPositionsMap = { ...input.prevAll, [input.scopeId]: nextScope };
+  const nextScope = { ...input.prevAll[input.scopeId], [input.sessionId]: input.position };
+  const nextAll = { ...input.prevAll, [input.scopeId]: nextScope };
   commonUtils.writeStorageJson({ key: input.storageKey, value: nextAll });
   return nextAll;
 }
 
 /** 清空指定作用域的全部手动覆盖坐标并回写持久化存储。 */
-export function clearScopedPositionMap(input: {
-  readonly storageKey: string; readonly prevAll: domainTypes.ScopedManualPositionsMap; readonly scopeId: string;
-}): domainTypes.ScopedManualPositionsMap {
-  const nextAll: Record<string, Readonly<Record<string, domainTypes.MapPosition>>> = {};
-  for (const [k, v] of Object.entries(input.prevAll)) {
-    if (k !== input.scopeId) nextAll[k] = v;
-  }
+export function clearScopedPositionMap<T>(input: {
+  readonly storageKey: string; readonly prevAll: ScopedCoordinates<T>; readonly scopeId: string;
+}): ScopedCoordinates<T> {
+  const nextAll = { ...input.prevAll };
+  delete nextAll[input.scopeId];
   commonUtils.writeStorageJson({ key: input.storageKey, value: nextAll });
   return nextAll;
 }
@@ -85,6 +96,8 @@ export function mergeManualAndDragPositions(input: {
 /** 机器人视图状态切片契约。 */
 export interface MapStoreState {
   readonly workspaceView: domainTypes.WorkspaceViewMode; /** 当前视图模式 */
+  /** 切换视图和目标画布挂载之间，保留待展开的原始图表。 */
+  readonly pendingDiagram?: { readonly botId: string; readonly diagram: canvas.ExtractedChatDiagram };
   /** 切换机器人主区域展示模式（聊天流 / 聚焦画布） */
   readonly setWorkspaceView: (input: { readonly view: domainTypes.WorkspaceViewMode }) => void;
 }
@@ -94,5 +107,7 @@ export const useMapStore = zustand.create<MapStoreState>((set, get) => ({
   workspaceView: 'chat',
 
   /** 切换机器人视图模式。 */
-  setWorkspaceView(input): void { if (get().workspaceView !== input.view) set({ workspaceView: input.view }); },
+  setWorkspaceView(input): void {
+    if (get().workspaceView !== input.view) set({ workspaceView: input.view, pendingDiagram: undefined });
+  },
 }));

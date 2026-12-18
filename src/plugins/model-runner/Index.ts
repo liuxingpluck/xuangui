@@ -39,6 +39,33 @@ const REASONING_EFFORT_MAP: Record<string, string> = {
   high: 'high', xhigh: 'xhigh', max: 'max', ultra: 'ultra',
 };
 
+/** 判断上游供应商是否为 V100 本地推理服务（v100_local 或 :18080）。 */
+function isV100LocalProvider(provider: ProviderConfig): boolean {
+  return provider.id === 'v100_local' || provider.baseUrl.includes(':18080');
+}
+
+/** 按目标供应商与思考档位向请求体注入 `reasoning_effort`（V100 本地同时透传 `chat_template_kwargs`）。 */
+function applyThinkingEffortPayload(
+  bodyPayload: Record<string, unknown>,
+  provider: ProviderConfig,
+  rawEffort: unknown,
+): void {
+  const effort = recordUtils.normalizeThinkingEffort({ value: rawEffort });
+  if (effort === 'default' || REASONING_EFFORT_MAP[effort] === undefined) return;
+  bodyPayload.reasoning_effort = REASONING_EFFORT_MAP[effort];
+  if (isV100LocalProvider(provider)) {
+    bodyPayload.chat_template_kwargs = { enable_thinking: effort !== 'none' && effort !== 'off' };
+  }
+}
+
+/** 检测 HTTP 400 是否因上游不识别思考档位字段所致。 */
+function isThinkingEffortRejected400(status: number, bodyText: string): boolean {
+  if (status !== 400) return false;
+  const lowerErr = bodyText.toLowerCase();
+  return lowerErr.includes('reasoning_effort') || lowerErr.includes('chat_template_kwargs')
+    || lowerErr.includes('unknown field') || lowerErr.includes('invalid');
+}
+
 /** OpenAI 兼容助手消息携带的单条工具调用结构。 */
 export interface OpenAiToolCallPayload {
   readonly id: string;                           /** 工具调用唯一 ID */
@@ -170,17 +197,16 @@ export function buildAgyChildEnv(rawProxy: string | undefined): NodeJS.ProcessEn
   return recordUtils.buildProxyChildEnv(resolveProviderProxy(rawProxy), false);
 }
 
-/** 组装传给 `agy -p` 的纯文本提示词（已有 `conversation_id` 时仅传最新用户消息）。 */
-function buildAgyCliPrompt(
+/** 续聊时按写入顺序保留上次答复后的所有追问及审查反馈。 */
+export function buildAgyCliPrompt(
   systemPrompts: readonly string[], messages: readonly SessionMessage[],
   hasConversation: boolean, reviewFeedback?: string,
 ): string {
   if (hasConversation) {
-    const lastUser = [...messages].reverse().find((msg) => msg.role === 'user' && msg.text.trim().length > 0);
-    if (lastUser !== undefined) {
-      const text = lastUser.text.trim();
-      return reviewFeedback ? `${text}\n\n【本轮审查意见】${reviewFeedback}` : text;
-    }
+    const start = messages.findLastIndex((message) => message.role === 'assistant') + 1;
+    const turns = messages.slice(start).filter((msg) => msg.role === 'user').map((msg) => msg.text.trim());
+    if (reviewFeedback) turns.push(`【本轮审查意见】${reviewFeedback}`);
+    if (turns.some(Boolean)) return turns.filter(Boolean).join('\n\n');
   }
   const sysLines = systemPrompts.map((s) => s.trim()).filter((s) => s.length > 0);
   const blocks: string[] = [];
@@ -194,6 +220,7 @@ function buildAgyCliPrompt(
     }
     blocks.push(`[${msg.role}]\n${cleanText}`);
   }
+  if (reviewFeedback) blocks.push(`【本轮审查意见】${reviewFeedback}`);
   return blocks.join('\n\n');
 }
 
@@ -280,8 +307,7 @@ async function callAgyCliSession(
   provider: ProviderConfig, modelId: string, request: ChatRequest,
 ): Promise<ModelAnswer> {
   const execConfig = readAgyExecConfig(provider);
-  const rawConvId = request.session.读取扩展数据('agyConversationId');
-  const existingConvId = typeof rawConvId === 'string' ? rawConvId.trim() : '';
+  const existingConvId = acpRunner.readAgyBinding(request, provider.id);
   const promptText = buildAgyCliPrompt(
     request.system, request.messages, existingConvId.length > 0, request.reviewFeedback,
   );
@@ -292,7 +318,7 @@ async function callAgyCliSession(
     timeoutMs: execConfig.timeoutMs, proxy: provider.proxy, signal: request.signal,
   });
   if (outcome.conversationId.length > 0) {
-    request.session.写入扩展数据({ key: 'agyConversationId', value: outcome.conversationId });
+    acpRunner.writeAgyBinding(request, provider.id, outcome.conversationId);
   }
   return { text: outcome.responseText, toolCalls: [] };
 }
@@ -387,12 +413,9 @@ async function callOpenAiCompatible(
     messages: buildOpenAiMessages({ systemPrompts: request.system, messages: request.messages }),
   };
   if (request.tools.length > 0) bodyPayload.tools = buildOpenAiTools(request.tools);
-  const effort = recordUtils.normalizeThinkingEffort({
-    value: request.session.读取扩展数据('thinkingEffort') ?? request.thinkingEffort,
-  });
-  if (effort !== 'default' && REASONING_EFFORT_MAP[effort] !== undefined) {
-    bodyPayload.reasoning_effort = REASONING_EFFORT_MAP[effort];
-  }
+  applyThinkingEffortPayload(
+    bodyPayload, provider, request.session.读取扩展数据('thinkingEffort') ?? request.thinkingEffort,
+  );
 
   const timeoutMs = resolveRequestTimeoutMs(provider);
   const proxyUrl = resolveProviderProxy(provider.proxy);
@@ -406,12 +429,12 @@ async function callOpenAiCompatible(
     });
     if (res.ok) return parseOpenAiResponse(JSON.parse(res.text) as unknown);
 
-    const lowerErr = res.text.toLowerCase();
-    const isBadEffort = res.status === 400
-      && (lowerErr.includes('reasoning_effort') || lowerErr.includes('unknown field') || lowerErr.includes('invalid'));
-    const canStrip = Object.hasOwn(bodyPayload, 'reasoning_effort') && !reasoningStripped && !request.signal.aborted;
-    if (canStrip && isBadEffort) {
+    const hasThinkingFields = Object.hasOwn(bodyPayload, 'reasoning_effort')
+      || Object.hasOwn(bodyPayload, 'chat_template_kwargs');
+    const canStrip = hasThinkingFields && !reasoningStripped && !request.signal.aborted;
+    if (canStrip && isThinkingEffortRejected400(res.status, res.text)) {
       delete bodyPayload.reasoning_effort;
+      delete bodyPayload.chat_template_kwargs;
       reasoningStripped = true;
       currentBodyJson = JSON.stringify(bodyPayload);
       continue;
@@ -498,10 +521,23 @@ export class ModelRunner extends cordis.Service {
     if (typeof input.maxTokens === 'number' && Number.isFinite(input.maxTokens) && input.maxTokens > 0) {
       bodyPayload.max_tokens = Math.floor(input.maxTokens);
     }
-    const res = await sendSingleModelRequest({
+    if (input.temperature !== undefined) bodyPayload.temperature = input.temperature;
+    applyThinkingEffortPayload(bodyPayload, target.provider, input.thinkingEffort);
+    const proxyUrl = resolveProviderProxy(target.provider.proxy);
+    let res = await sendSingleModelRequest({
       endpoint, headers, bodyJson: JSON.stringify(bodyPayload),
-      timeoutMs: COMPLETE_SIMPLE_TIMEOUT_MS, proxyUrl: resolveProviderProxy(target.provider.proxy), signal,
+      timeoutMs: COMPLETE_SIMPLE_TIMEOUT_MS, proxyUrl, signal,
     });
+    const hasThinkingFields = Object.hasOwn(bodyPayload, 'reasoning_effort')
+      || Object.hasOwn(bodyPayload, 'chat_template_kwargs');
+    if (!res.ok && hasThinkingFields && !signal.aborted && isThinkingEffortRejected400(res.status, res.text)) {
+      delete bodyPayload.reasoning_effort;
+      delete bodyPayload.chat_template_kwargs;
+      res = await sendSingleModelRequest({
+        endpoint, headers, bodyJson: JSON.stringify(bodyPayload),
+        timeoutMs: COMPLETE_SIMPLE_TIMEOUT_MS, proxyUrl, signal,
+      });
+    }
     if (!res.ok) {
       const scrubbed = recordUtils.scrubSecretText({ text: res.text }).slice(0, 300);
       throw new Error(`轻量模型请求报错（HTTP ${String(res.status)}）：${scrubbed}`);

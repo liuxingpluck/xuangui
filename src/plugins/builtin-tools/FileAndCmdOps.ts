@@ -7,6 +7,7 @@
  * 上游调用方：`builtin-tools/Index.ts`、`builtin-tools/CompanionOps.ts`、`scripts/checks/ToolsAndTraceProbes.ts`；
  * 下游依赖：`utils/PathGuard.ts`、`utils/RecordUtils.ts`。
  */
+import { withKeyLock } from '../../utils/AsyncQueue.ts';
 import * as childProcess from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -155,7 +156,7 @@ function assertNotAborted(signal: AbortSignal | undefined, message: string): voi
  * 在同一路径写锁内串行执行异步改写任务，杜绝多并发工作会话同时写改同一文件导致丢更新。
  * 设计意图：沿父目录向上寻找最近存在的真实节点拼出规范小写锁键，兼容尚未创建的新文件路径。
  */
-async function runWithPathLock<T>(filePath: string, task: () => Promise<T>): Promise<T> {
+async function runWithPathLock<T>(filePath: string, task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   // 1. 沿父目录回溯求取归一化真实路径锁键
   let cursor = path.resolve(filePath);
   const pending: string[] = [];
@@ -175,17 +176,10 @@ async function runWithPathLock<T>(filePath: string, task: () => Promise<T>): Pro
 
 
   // 2. 挂入链式 Promise 写锁队列并在 finally 中释放且回收尾部引用
-  const previousTail = pathWriteLockTails.get(lockKey) ?? Promise.resolve();
-  let releaseLock = (): void => undefined;
-  const currentTail = new Promise<void>((resolve) => { releaseLock = () => { resolve(); }; });
-  pathWriteLockTails.set(lockKey, currentTail);
-  await previousTail;
-  try {
-    return await task();
-  } finally {
-    releaseLock();
-    if (pathWriteLockTails.get(lockKey) === currentTail) pathWriteLockTails.delete(lockKey);
-  }
+  return withKeyLock(pathWriteLockTails, lockKey, () => {
+    assertNotAborted(signal, '等待路径锁期间会话已停止');
+    return task();
+  });
 }
 
 /** 读取必填非空字符串参数。 */
@@ -219,7 +213,7 @@ function requireRegularFileStat(filePath: string, relPath: string, linkMsg: stri
 function readTextOrExtractedDoc(filePath: string, relPath: string, d3RuntimeRoot?: string): string {
   const stat = requireRegularFileStat(filePath, relPath, '禁止访问符号链接', '目标不是普通文件');
   if (docTextUtils.isOfficeOrPdfFileName(filePath)) {
-    if (stat.size > docTextUtils.MAX_DOC_RAW_BYTES) throw new Error(`文档超过 20MB 读取上限：${relPath}`);
+    if (stat.size > docTextUtils.MAX_DOC_RAW_BYTES) throw new Error(`文档超过 50 MiB 读取上限：${relPath}`);
     const extracted = docTextUtils.extractDocTextFromFile({
       filePath, fileName: path.basename(filePath), d3RuntimeRoot,
     });
@@ -274,7 +268,9 @@ function resolveReadableTargetPath(input: FileOpInput): SafeWorkspacePathResult 
  * 同目录临时文件原子写入（<= 1MB，拒绝覆写符号链接或目录并复核父目录未逃逸）。
  * 安全意图：先写临时文件再 `rename` 覆盖，异常时尽最大努力清理残留临时文件。
  */
-async function writeFileAtomic(filePath: string, relPath: string, realRoot: string, content: string): Promise<number> {
+async function writeFileAtomic(
+  filePath: string, relPath: string, realRoot: string, content: string, signal?: AbortSignal,
+): Promise<number> {
   // 1. 校验体积上限与目标既有节点类型
   const byteSize = Buffer.byteLength(content, 'utf8');
   if (byteSize > MAX_FILE_BYTES) throw new Error(`写入内容超过 1MB 上限（当前 ${String(byteSize)} 字节）`);
@@ -299,6 +295,7 @@ async function writeFileAtomic(filePath: string, relPath: string, realRoot: stri
   const tempPath = path.join(realParent, tempName);
   try {
     await globalThis.Bun.write(tempPath, content);
+    assertNotAborted(signal, '写入已取消');
     await fs.promises.rename(tempPath, filePath);
     return byteSize;
   } catch (err) {
@@ -478,8 +475,8 @@ export async function 执行写入文件(input: FileOpInput): Promise<string> {
   if (typeof input.args.content !== 'string') throw new Error('参数 content 必须为字符串');
   const content = input.args.content;
   const bytes = await runWithPathLock(guard.resolvedPath, () => (
-    writeFileAtomic(guard.resolvedPath, guard.relPath, guard.realRoot, content)
-  ));
+    writeFileAtomic(guard.resolvedPath, guard.relPath, guard.realRoot, content, input.signal)
+  ), input.signal);
   return `已写入文件：${guard.relPath}（${String(bytes)} 字节）`;
 }
 
@@ -504,9 +501,9 @@ export async function 执行编辑文件(input: FileOpInput): Promise<string> {
       throw new Error(`${guard.relPath} 存在多处匹配，请扩大上下文`);
     }
     const nextText = `${text.slice(0, firstIdx)}${newText}${text.slice(firstIdx + oldText.length)}`;
-    await writeFileAtomic(guard.resolvedPath, guard.relPath, guard.realRoot, nextText);
+    await writeFileAtomic(guard.resolvedPath, guard.relPath, guard.realRoot, nextText, input.signal);
     return `已精确修改文件：${guard.relPath}`;
-  });
+  }, input.signal);
 }
 
 /**
@@ -518,9 +515,10 @@ export async function 执行删除文件(input: FileOpInput): Promise<string> {
   const guard = resolveToolPath(input, false);
   return runWithPathLock(guard.resolvedPath, async () => {
     requireRegularFileStat(guard.resolvedPath, guard.relPath, '拒绝删除符号链接', 'delete_file 仅支持删除普通文件，不支持删除目录');
+    assertNotAborted(input.signal, '删除已取消');
     await fs.promises.unlink(guard.resolvedPath);
     return `已删除文件：${guard.relPath}`;
-  });
+  }, input.signal);
 }
 
 
@@ -573,6 +571,9 @@ export class CommandApprovalStore {
 
   /** 构造命令审核状态机。 */
   constructor(deps: { readonly bus: Bus }) { this.bus = deps.bus; }
+
+  /** 显式切回审批时撤销之前授权的本次会话免审资格。 */
+  revokeSessionAutoApproval(sessionId: string): void { this.autoApprovedSessions.delete(sessionId); }
 
   /** 判断指定会话是否已切换为本会话自动放行模式。 */
   isSessionAutoApproved(sessionId: string): boolean { return this.autoApprovedSessions.has(sessionId); }

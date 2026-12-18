@@ -8,7 +8,7 @@ import {
   ApartmentOutlined, ArrowLeftOutlined, DeleteOutlined, DownOutlined, FolderOpenOutlined,
   HistoryOutlined, LinkOutlined, PlusOutlined, RightOutlined, SaveOutlined, TagOutlined,
 } from '@ant-design/icons';
-import { App, Button, Input, Popconfirm, Select, Tag, type InputRef } from 'antd';
+import { App, Button, Input, Popconfirm, Select, Tag } from 'antd';
 import * as react from 'react';
 import * as apiClient from '../../core/ApiClient.ts';
 import * as httpBase from '../../core/HttpBase.ts';
@@ -99,7 +99,6 @@ function SubitemsSection(props: {
   const [titleDraft, setTitleDraft] = react.useState('');
   const [creating, setCreating] = react.useState(false);
   const [busyIds, setBusyIds] = react.useState<ReadonlySet<string>>(() => new Set());
-  const inputRef = react.useRef<InputRef | null>(null);
   const mountedRef = react.useRef(true);
   react.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   react.useEffect(() => { setTitleDraft(''); }, [props.node.id]);
@@ -112,20 +111,17 @@ function SubitemsSection(props: {
   const handleAddSubitem = async (): Promise<void> => {
     const clean = titleDraft.trim();
     if (clean.length === 0 || creating) return;
-    setCreating(true); let ok = false;
+    setCreating(true);
     try {
       await saveKbNode({
         botId: props.node.botId, parentId: props.node.id, nodeType: 'knowledge', category: props.node.category,
         title: clean, summary: '', tags: [], actor: 'human/manual',
       });
-      ok = true; if (mountedRef.current) setTitleDraft('');
+      if (mountedRef.current) setTitleDraft((value) => value === titleDraft ? '' : value);
       props.onGraphMutated(); void antdMsg.success(`已添加子内容「${clean}」`);
     } catch (err: unknown) { void antdMsg.error(utils.extractErrorMessage({ err, fallback: '创建子内容失败' })); }
     finally {
       if (mountedRef.current) setCreating(false);
-      if (mountedRef.current && ok) {
-        window.requestAnimationFrame(() => { if (mountedRef.current) inputRef.current?.focus(); });
-      }
     }
   };
 
@@ -145,10 +141,10 @@ function SubitemsSection(props: {
         <span className="jb-know-subitems__title">
           <FolderOpenOutlined /><span>子内容（{String(directChildren.length)}）</span></span></div>
       <div className="jb-know-subitems__add-row">
-        <Input ref={inputRef} size="small" disabled={creating} value={titleDraft} maxLength={60}
+        <Input size="small" readOnly={creating} value={titleDraft} maxLength={60}
           prefix={<PlusOutlined className="jb-icon-cyan" />} placeholder="+ 添加子内容（回车立即创建）…"
           aria-label="添加知识子内容" onChange={(ev) => setTitleDraft(ev.target.value)}
-          onPressEnter={() => void handleAddSubitem()} />
+          onPressEnter={(ev) => { if (!ev.nativeEvent.isComposing) void handleAddSubitem(); }} />
         <Button size="small" type="primary" loading={creating} disabled={titleDraft.trim().length === 0}
           onClick={() => void handleAddSubitem()}>添加</Button></div>
       {directChildren.length === 0 && <div className="jb-know-subitems__empty">暂无子内容，可在上方输入标题回车拆解下级文档</div>}
@@ -254,11 +250,11 @@ export function KnowledgeEditorPane(props: KnowledgeEditorPaneProps): react.JSX.
 
   const doc = useDocAutosave({
     docId: node.id, enabled: true, title: node.title, body: node.summary,
-    meta: { botId: node.botId, title: node.title },
+    meta: { botId: node.botId },
     bodyOkMsg: '已保存知识正文', bodyErrMsg: '保存知识正文失败',
     titleOkMsg: '已更新知识标题', titleErrMsg: '更新知识标题失败',
-    onSaveBody: async (id, summary, m) => {
-      await saveKbNode({ id, botId: m.botId, title: m.title, summary, actor: 'human/manual' });
+    onSaveBody: async (id, summary, m, confirmedTitle) => {
+      await saveKbNode({ id, botId: m.botId, title: confirmedTitle, summary, actor: 'human/manual' });
       onMutatedRef.current();
     },
     onSaveTitle: async (id, title, m) => {
@@ -267,12 +263,17 @@ export function KnowledgeEditorPane(props: KnowledgeEditorPaneProps): react.JSX.
     },
   });
 
+  const metaLock = react.useRef(false);
   const runMeta = async (errMsg: string, fn: () => Promise<void>): Promise<void> => {
-    if (mutatingMeta) return;
+    if (mutatingMeta || metaLock.current) return;
+    metaLock.current = true;
     setMutatingMeta(true);
     try { await fn(); } catch (err: unknown) {
       void antdMsg.error(utils.extractErrorMessage({ err, fallback: errMsg }));
-    } finally { if (doc.mountedRef.current) setMutatingMeta(false); }
+    } finally {
+      metaLock.current = false;
+      if (doc.mountedRef.current) setMutatingMeta(false);
+    }
   };
 
   const handleUpdateField = (patch: {
@@ -292,8 +293,8 @@ export function KnowledgeEditorPane(props: KnowledgeEditorPaneProps): react.JSX.
   };
 
   const handleDeleteNode = (): Promise<void> => {
-    doc.markDeleted(node.id);
     return runMeta('删除知识条目失败', async () => {
+      doc.markDeleted(node.id);
       try {
         const deletedIds = await deleteKbNode({ id: node.id });
         void antdMsg.success('已删除知识条目');
@@ -362,25 +363,19 @@ export function KnowledgeEditorPane(props: KnowledgeEditorPaneProps): react.JSX.
           <div className="jb-know-editor__head-row">
             <Input className="jb-know-editor__title-input" value={doc.renderedTitle} maxLength={60}
               placeholder="输入知识条目大标题…" aria-label="知识条目标题" onChange={(ev) => doc.setTitleDraft(ev.target.value)}
-              onBlur={() => void doc.commitTitle()} onPressEnter={(ev) => ev.currentTarget.blur()} />
+              onBlur={() => void doc.commitTitle()} onPressEnter={(ev) => {
+                if (!ev.nativeEvent.isComposing) ev.currentTarget.blur();
+              }} />
             <span className={saveStateClass}>{saveStateLabel}</span>
             <Button type="primary" size="small" icon={<SaveOutlined />} loading={doc.savingBody}
               disabled={!doc.hasUnsavedBody} onClick={() => void doc.commitBody(true)}>保存</Button>
             <Popconfirm title="确定删除此知识条目吗？" okText="确认删除" cancelText="取消"
-              description="删除后将同步清理下级子内容、关联检查台账与双链。" okButtonProps={{ danger: true }}
+              description="删除后将同步清理下级子内容、关联检查台账与双链。"
+              disabled={mutatingMeta} okButtonProps={{ danger: true, disabled: mutatingMeta }}
               onConfirm={() => void handleDeleteNode()}>
-              <Button size="small" danger icon={<DeleteOutlined />} aria-label="删除知识条目" /></Popconfirm></div>
+              <Button size="small" danger disabled={mutatingMeta} icon={<DeleteOutlined />}
+                aria-label="删除知识条目" /></Popconfirm></div>
           <div className="jb-know-editor__meta-row">
-            <div className="jb-know-editor__tags-wrap">
-              <TagOutlined className="jb-know-editor__meta-icon" />
-              {node.tags.map((tag) => (
-                <Tag key={tag} color="blue" closable className="jb-tag-tight" onClose={(ev) => {
-                  ev.preventDefault(); void handleUpdateField({ tags: node.tags.filter((t) => t !== tag) });
-                }}>#{tag}</Tag>
-              ))}
-              <Input size="small" className="jb-know-editor__tag-input" value={doc.tagDraft} placeholder="+ 标签回车…"
-                aria-label="新增知识标签" onChange={(ev) => doc.setTagDraft(ev.target.value)}
-                onPressEnter={() => void doc.addTags(node.tags, (tags) => handleUpdateField({ tags }))} /></div>
             <div className="jb-know-editor__parent-wrap">
               <ApartmentOutlined className="jb-know-editor__meta-icon" />
               <span className="jb-know-editor__meta-label">所属上级</span>
@@ -400,13 +395,26 @@ export function KnowledgeEditorPane(props: KnowledgeEditorPaneProps): react.JSX.
                 placeholder="[[关联知识]] 增删双链…" aria-label="双向链接关联知识选择" value={[...linkedIds]}
                 options={linkSelectOptions} disabled={mutatingMeta}
                 onChange={(vals) => void handleLinksChange(vals)} /></div>
-          </div></header>
+          </div>
+          <div className="jb-know-editor__tags-wrap">
+            <TagOutlined className="jb-know-editor__meta-icon" />
+            <Input size="small" className="jb-know-editor__tag-input" value={doc.tagDraft} placeholder="+ 标签回车…"
+              aria-label="新增知识标签" onChange={(ev) => doc.setTagDraft(ev.target.value)}
+              disabled={mutatingMeta} onPressEnter={(ev) => {
+                if (ev.nativeEvent.isComposing || mutatingMeta) return;
+                void doc.addTags(node.tags, (tags) => handleUpdateField({ tags }));
+              }} />
+            {node.tags.map((tag) => (
+              <Tag key={tag} color="blue" closable className="jb-tag-tight" onClose={(ev) => {
+                ev.preventDefault(); void handleUpdateField({ tags: node.tags.filter((t) => t !== tag) });
+              }}>#{tag}</Tag>
+            ))}</div></header>
         <div className="jb-know-editor__body">
           <RichTextEditor key={node.id} value={doc.renderedBody} minHeightPx={320} ariaLabel="知识库正文 Markdown 编辑器"
             placeholder="沉淀知识正文、约束规则或工具手册（支持粘贴截图/拖入附件，停手 1.2s 自动保存，Ctrl+Enter 立即保存）…"
             onChange={doc.handleBodyChange} onBlur={doc.handleBodyBlur}
             onSubmitShortcut={() => void doc.commitBody(true)} /></div>
-        <SubitemsSection node={node} allNodes={props.allNodes}
+        <SubitemsSection key={node.id} node={node} allNodes={props.allNodes}
           onSelectNode={props.onSelectNode} onGraphMutated={props.onGraphMutated} />
         <EditorFooterPanel node={node} allChecks={props.allChecks} sessionNodes={props.sessionNodes}
           onJumpSession={({ sessionId }) => props.onJumpSession({ botId: node.botId, sessionId })} /></div>

@@ -14,7 +14,7 @@
 .jb-custom-tag-cards__item, .jb-custom-tag-cards__chip { display: inline-flex; align-items: center; border-radius: 10px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-surface); color: var(--jb-text-secondary); font-size: 12px; transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease; }
 .jb-custom-tag-cards__item:hover, .jb-custom-tag-cards__chip:hover { background: var(--jb-bg-surface-hover); border-color: var(--jb-accent-border); color: var(--jb-text-primary); }
 .jb-custom-tag-cards__item[data-active=true], .jb-custom-tag-cards__chip[data-active=true] { background: var(--jb-cyan-soft); border-color: var(--jb-cyan-border); color: var(--jb-cyan); font-weight: 600; box-shadow: 0 2px 10px rgba(56, 189, 248, 0.12); }
-.jb-custom-tag-cards__item[data-preset=true], .jb-custom-tag-cards__chip[data-preset=true] { border-style: dashed; }
+.jb-custom-tag-cards__chip[data-preset=true] { border-style: dashed; }
 .jb-custom-tag-cards__item { padding: 5px 12px; font: inherit; font-size: 12px; cursor: pointer; }
 .jb-custom-tag-cards__chip-btn { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border: none; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .jb-custom-tag-cards__mode { padding: 0 5px; border-radius: 999px; font-size: 10.5px; font-weight: 700; line-height: 15px; border: 1px solid var(--jb-accent-border); background: var(--jb-accent-soft); color: var(--jb-accent-bright); }
@@ -27,13 +27,18 @@
 [data-theme=light] .jb-custom-tag-cards__add { color: var(--jb-accent); }
 /* ==================== 2. 左侧 Obsidian 折叠树侧栏 ==================== */
 .jb-know-workspace { position: relative; }
-.jb-know-sidebar { min-width: 236px; max-width: 460px; }
+.jb-know-sidebar { min-width: 200px; max-width: 500px; }
 .jb-know-sidebar__inner { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; padding: 12px 13px 10px 11px; gap: 10px; }
-.jb-know-sidebar__top { display: flex; flex-direction: column; gap: 7px; flex: 0 0 auto; }
+.jb-know-sidebar__top { position: relative; display: flex; flex-direction: column; gap: 7px; flex: 0 0 auto; }
 .jb-know-sidebar__tag-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .jb-know-sidebar__tag-select, .jb-know-editor__link-select { flex: 1 1 auto; min-width: 0; }
-.jb-know-sidebar__root-drop { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 8px; margin-bottom: 4px; border-radius: 8px; border: 1px dashed var(--jb-accent-border); background: var(--jb-accent-soft); color: var(--jb-accent-bright); font-size: 11.5px; font-weight: 600; transition: background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease; }
-.jb-know-sidebar__root-drop[data-drop-target=true] { border-style: solid; border-color: var(--jb-cyan); background: var(--jb-cyan-soft); color: var(--jb-cyan); box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22); }
+.jb-know-sidebar__root-drop {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 2;
+  min-height: 32px;
+  display: flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 8px; margin-bottom: 4px; border-radius: 8px; border: 1px dashed var(--jb-accent-border); background: var(--jb-bg-elevated); color: var(--jb-accent-bright); font-size: 11.5px; font-weight: 600; transition: background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease; }
+.jb-know-sidebar__root-drop[data-drop-target=true] { border-style: solid; border-color: var(--jb-cyan); background: var(--jb-bg-panel); color: var(--jb-cyan); box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22); }
 .jb-know-sidebar__list { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding-right: 2px; }
 .jb-know-sidebar__empty { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 20px 10px; color: var(--jb-text-muted); font-size: 12px; }
 .jb-know-title-btn { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--jb-text-secondary); font: inherit; font-size: 12.5px; font-weight: 650; cursor: pointer; transition: background 0.13s ease, border-color 0.13s ease, color 0.13s ease; }
@@ -131,8 +136,8 @@
 .jb-know-editor__source-pill { margin-left: auto; max-width: 280px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--jb-border); background: var(--jb-bg-elevated); color: var(--jb-text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jb-know-editor__head-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .jb-know-editor__title-input { flex: 1 1 240px; min-width: 180px; font-size: 17px; font-weight: 700; padding: 4px 10px; }
-.jb-know-editor__meta-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.jb-know-editor__tags-wrap { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; flex: 1 1 280px; min-width: 0; }
+.jb-know-editor__meta-row { display: flex; align-items: center; justify-content: flex-start; gap: 12px; flex-wrap: wrap; }
+.jb-know-editor__tags-wrap { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; width: 100%; min-width: 0; }
 .jb-know-editor__meta-icon { color: var(--jb-cyan); font-size: 13px; flex: 0 0 auto; }
 .jb-know-editor__tag-input { width: 126px; }
 .jb-know-editor__parent-wrap { display: flex; align-items: center; gap: 6px; flex: 0 1 260px; min-width: 190px; }
@@ -208,7 +213,7 @@
 .jb-know-subitem-row[data-mastery=focus] { border-color: rgba(251, 191, 36, 0.42); }
 /* ==================== 3. 知识画布全幅舞台与右侧详情编辑抽屉 ==================== */
 .jb-know-canvas-stage { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--jb-bg-stage); }
-.jb-know-canvas-stage__body { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; overflow: hidden; }
+.jb-know-canvas-stage__body { container-type: inline-size; position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; overflow: hidden; }
 .jb-know-canvas-stage .jb-kb-hud__tag-select, .jb-know-canvas-stage .jb-kb-hud__search, .jb-know-canvas-stage .jb-kb-hud__controls .ant-btn { display: none; }
 .jb-know-canvas-drawer { position: relative; flex: 0 0 auto; height: 100%; min-width: 360px; max-width: min(860px, 65%); display: flex; flex-direction: column; overflow: hidden; border-left: 1px solid var(--jb-border-strong); background: var(--jb-bg-stage); box-shadow: -6px 0 24px rgba(0, 0, 0, 0.24); z-index: 14; }
 .jb-know-canvas-drawer.is-resizing { transition: none; }
@@ -233,5 +238,14 @@
 .jb-kb-hcard__tags { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; min-width: 0; overflow: hidden; }
 .jb-kb-hcard__tag { max-width: 72px; padding: 0 5px; border-radius: 999px; border: 1px solid var(--jb-border); background: var(--jb-bg-elevated); color: var(--jb-text-muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jb-kb-hcard__tag-more { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; color: var(--jb-text-muted); }
-/* ==================== 5. 星网圆点掌握度点缀 ==================== */
-@media (max-width: 900px) { .jb-know-canvas-drawer { position: absolute; inset: 0 0 0 auto; width: 100% !important; max-width: 100%; } }
+/* ==================== 5. 窄容器内叠放知识详情 ==================== */
+@container (max-width: 740px) {
+  .jb-know-canvas-drawer {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: 100% !important;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .jb-know-canvas-drawer > .jb-pane-resizer { display: none; }
+}

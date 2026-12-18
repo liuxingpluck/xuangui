@@ -9,8 +9,14 @@ import { App as AntdApp, ConfigProvider, Popconfirm, Spin, theme as antdTheme } 
 import zhCN from 'antd/locale/zh_CN';
 import { lazy, Suspense, useState, type JSX } from 'react';
 import { getSavedAuthToken } from '../core/ApiClient.ts';
-import { logLine } from '../core/Logger.ts';
-import { loadCatalog, loadInitialAppData, useAppStartup, useChatStore } from '../flow.ts';
+import { logLine, resolveApiRequestPath } from '../core/Logger.ts';
+import { getNavigation, loadCatalog, loadInitialAppData, useAppStartup, useChatStore } from '../flow.ts';
+import * as live from '../plugins/bots-chat/FocusStageHelpers.ts';
+import * as guides from '../shared/FloatingGuideLayer.tsx';
+import * as inApp from '../shared/InAppContentModal.tsx';
+import * as localPreview from '../shared/LocalFsPreviewModal.tsx';
+import * as markdown from '../shared/MarkdownBody.tsx';
+import * as links from '../utils/CommonUtils.ts';
 import { PcAuthGate } from '../shared/PcAuthGate.tsx';
 import { useBotStore } from '../stores/BotStore.ts';
 import { useChecklistStore } from '../stores/ChecklistStore.ts';
@@ -24,6 +30,17 @@ import { MobileBotsView } from './views/bots/MobileBotsView.tsx';
 
 // ======================================= 懒加载视图、导航常量与数据初始化/精准刷新逻辑 =======================================
 
+const LazyDownloadsView = lazy(async () => {
+  const module = await import('../plugins/downloads/DownloadsView.tsx');
+  return { default: module.DownloadsView };
+});
+
+
+function renderMarkdown(input: { markdownText: string; sessionId?: string }): JSX.Element {
+  return <markdown.MarkdownBody {...input} />;
+}
+
+
 const LazyWs = lazy(() => import('./views/workspaces/MobileWorkspacesView.tsx'));
 const LazyChk = lazy(() => import('./views/checklist/MobileChecklistView.tsx'));
 const LazyKb = lazy(() => import('./views/knowledge/MobileKnowledgeView.tsx'));
@@ -31,18 +48,17 @@ const LazyMt = lazy(() => import('./views/model-tree/MobileModelTreeView.tsx'));
 const LazyTrace = lazy(() => import('./shared/MobileTraceOverlay.tsx'));
 
 const NAV_TITLE: Readonly<Partial<Record<ActiveNavTab, string>>> = {
-  bots: '机器人', workspace: '工作区', checklist: '工作清单', knowledge: '知识库', 'model-tree': '模型树',
+  bots: '渠道', workspace: '工作区', checklist: '工作清单', knowledge: '知识库', 'model-tree': '模型树',
 };
 const NAV_ITEMS: readonly { readonly id: MobileNavId; readonly label: string; readonly icon: JSX.Element }[] = [
-  { id: 'bots', label: '机器人', icon: <I.RobotOutlined /> },
+  { id: 'bots', label: '渠道', icon: <I.RobotOutlined /> },
   { id: 'workspace', label: '工作区', icon: <I.AppstoreOutlined /> },
   { id: 'checklist', label: '清单', icon: <I.CheckSquareOutlined /> },
   { id: 'knowledge', label: '知识库', icon: <I.ReadOutlined /> },
   { id: 'model-tree', label: '模型树', icon: <I.ApartmentOutlined /> },
 ];
 
-async function refreshActiveMobileView(): Promise<void> {
-  const nav = useUiStore.getState().activeNav;
+async function refreshActiveMobileView(nav: ActiveNavTab): Promise<void> {
   logLine({
     tag: 'ACTION', from: 'MobileApp', target: 'refreshActiveMobileView',
     reason: '用户在手机端点击顶栏刷新当前视图', detail: `nav=${nav}`,
@@ -71,44 +87,44 @@ async function refreshActiveMobileView(): Promise<void> {
 
 // ======================================= 手机端主应用外壳与顶层根组件 =======================================
 
+function navigate(nav: ActiveNavTab): void {
+  links.syncDeepLinkToUrl({ nav });
+  useUiStore.getState().setActiveNav({ nav });
+}
+
+
 function MobileAppShell(): JSX.Element {
   const [refreshing, setRefreshing] = useState(false);
   const [extraRefreshTick, setExtraRefreshTick] = useState(0);
-  const { activeNav, authState, theme, authMe, setActiveNav, toggleTheme, logout } = useUiStore();
+  const { activeNav, theme, authMe, toggleTheme, logout } = useUiStore();
   const online = useBotStore((s) => s.online);
-  const caps = useBotStore((s) => s.health?.capabilities);
+  const caps = getNavigation(useBotStore((s) => s.health));
+  const selectedBotId = useBotStore((s) => s.selectedBotId);
+  const loadBots = useBotStore((s) => s.loadBots);
+  live.useChatLiveAndUnread(loadBots, selectedBotId);
   const traceOpen = useSessionLogStore((s) => s.open);
-  useAppStartup({ mobile: true });
-
-  if (authState !== 'authenticated') return <PcAuthGate onAuthenticated={() => void loadInitialAppData()} />;
-  let currentNav = activeNav;
-  if (caps?.workspace === false && currentNav === 'workspace') currentNav = 'bots';
-  if (caps?.checklist === false && currentNav === 'checklist') currentNav = 'bots';
+  const visibleNavs = NAV_ITEMS.filter((it) => caps[it.id]);
+  const currentNav = visibleNavs.find((it) => it.id === activeNav)?.id ?? visibleNavs[0]?.id ?? 'knowledge';
 
   const handleRefresh = async (): Promise<void> => {
     if (refreshing) return;
     setRefreshing(true);
-    try { await refreshActiveMobileView(); setExtraRefreshTick((n) => n + 1); }
+    try { await refreshActiveMobileView(currentNav); setExtraRefreshTick((n) => n + 1); }
     finally { setRefreshing(false); }
   };
   const statusText = online ? '在线' : '离线';
   const themeLabel = theme === 'light' ? '切换暗黑科技主题' : '切换浅色主题';
   const showLogout = (authMe !== undefined && !authMe.isLocal) || getSavedAuthToken().length > 0;
-  const capDisabled: Partial<Record<MobileNavId, boolean>> = {
-    bots: caps?.bots === false, workspace: caps?.workspace === false,
-    checklist: caps?.checklist === false, 'model-tree': caps?.modelTree === false,
-  };
-  const visibleNavs = NAV_ITEMS.filter((it) => !capDisabled[it.id]);
 
   return (
     <div className="jb-m-app-shell">
       <header className="jb-m-topbar">
         <div className="jb-m-topbar__left">
           <span className="jb-m-topbar__brand" aria-hidden="true">
-            <img src="./avatars/brand-icon.png" alt=""
+            <img src={resolveApiRequestPath('avatars/brand-icon.png')} alt=""
               style={{ width: 24, height: 24, borderRadius: 6, display: 'block' }} />
           </span>
-          <span className="jb-m-topbar__title">{NAV_TITLE[activeNav] ?? '机器人'}</span>
+          <span className="jb-m-topbar__title">{NAV_TITLE[currentNav] ?? '渠道'}</span>
           <span className={online ? 'jb-m-topbar__dot is-online' : 'jb-m-topbar__dot is-offline'}
             title={`服务状态：${statusText}`} aria-label={statusText} />
         </div>
@@ -137,17 +153,20 @@ function MobileAppShell(): JSX.Element {
       </main>
       <nav className="jb-m-bottom-nav" aria-label="手机端主导航">
         {visibleNavs.map((it) => {
-          const active = activeNav === it.id;
+          const active = currentNav === it.id;
           return (
             <button key={it.id} type="button" aria-current={active ? 'page' : undefined}
               className={active ? 'jb-m-bottom-nav__item is-active' : 'jb-m-bottom-nav__item'}
-              onClick={() => setActiveNav({ nav: it.id })}>
+              onClick={() => navigate(it.id)}>
               <span className="jb-m-bottom-nav__icon" aria-hidden="true">{it.icon}</span>
               <span className="jb-m-bottom-nav__label">{it.label}</span>
             </button>
           );
         })}
       </nav>
+      <inApp.InAppContentModal renderMarkdown={renderMarkdown} />
+      <localPreview.LocalFsPreviewModal renderMarkdown={renderMarkdown} />
+      <guides.FloatingGuideLayer />
       {traceOpen && <Suspense fallback={null}><LazyTrace /></Suspense>}
     </div>
   );
@@ -156,10 +175,23 @@ function MobileAppShell(): JSX.Element {
 /** 独立手机端顶层根组件：同步绑定 Ant Design 6 中文语言包、双主题算法与消息上下文。 */
 export function App(): JSX.Element {
   const theme = useUiStore((s) => s.theme);
+  const activeNav = useUiStore((s) => s.activeNav);
+  const authorized = useUiStore((s) => s.authState === 'authenticated');
+  useAppStartup({ mobile: true });
+  let shell = <MobileAppShell />;
+  if (activeNav === 'downloads') {
+    shell = (
+      <Suspense fallback={<div className="jb-m-center-state"><Spin /></div>}>
+        <LazyDownloadsView standalonePublic onEnterConsole={() => navigate('bots')} />
+      </Suspense>
+    );
+  } else if (!authorized) {
+    shell = <PcAuthGate onAuthenticated={() => void loadInitialAppData()} />;
+  }
   const algorithm = theme === 'light' ? antdTheme.defaultAlgorithm : antdTheme.darkAlgorithm;
   return (
     <ConfigProvider locale={zhCN} theme={{ algorithm, token: ANTD_TOKENS_BY_THEME[theme] }}>
-      <AntdApp><MobileAppShell /></AntdApp>
+      <AntdApp>{shell}</AntdApp>
     </ConfigProvider>
   );
 }

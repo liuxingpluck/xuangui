@@ -61,22 +61,9 @@ function maskWebhooks(hooks: readonly BotWebhookConfig[] | undefined): BotWebhoo
   return (hooks ?? []).map((hook) => (hook.token ? { ...hook, token: '******' } : { ...hook }));
 }
 
-/** 校验真实解析路径是否仍严格处于根目录内部，防符号链接逃逸。 */
-function isRealpathWithinRoot(rootDir: string, targetPath: string, allowRoot: boolean): boolean {
-  try {
-    return pathGuard.严格位于目录内({
-      rootPath: fs.realpathSync(rootDir), targetPath: fs.realpathSync(targetPath), allowRoot,
-    });
-  } catch { return false; }
-}
-
-/** 跨运行时异步分离启动本机桌面进程（优先 Bun.spawn，缺省回退 child_process）。 */
+/** 跨运行时异步分离启动本机桌面进程（隐藏命令窗口）。 */
 function launchDetachedCommand(cmd: string, args: readonly string[]): void {
-  if (globalThis.Bun !== undefined && typeof globalThis.Bun.spawn === 'function') {
-    globalThis.Bun.spawn([cmd, ...args], { stdout: 'ignore', stderr: 'ignore' }).unref();
-    return;
-  }
-  childProcess.spawn(cmd, args, { detached: true, stdio: 'ignore' }).unref();
+  childProcess.spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
 }
 
 /** 解析当前生效的本地源码 src/ 根目录（定位 flow/A1_Main，绝不暴露给远端）。 */
@@ -103,28 +90,20 @@ type OpenTargetResult =
   | { readonly ok: false; readonly statusCode: number; readonly error: string };
 
 /** 校验目标文件严格位于指定根目录内且为普通文件。 */
-function verifyTargetFileInRoot(
-  rootDir: string, absFile: string, outOfBoundsMsg: string, rejectSymlink: boolean, lineStr: string,
-): OpenTargetResult {
-  if (!pathGuard.严格位于目录内({ rootPath: rootDir, targetPath: absFile, allowRoot: false })) {
-    return { ok: false, statusCode: 400, error: outOfBoundsMsg };
+async function verifyTargetFileInRoot(
+  rootPath: string, targetPath: string, outOfBoundsMsg: string, lineStr: string,
+): Promise<OpenTargetResult> {
+  try {
+    const target = await pathGuard.解析受控已存在实路径({ rootPath, targetPath });
+    if (target.stat.isFile()) return { ok: true, absFile: target.realPath, lineStr };
+  } catch (error) {
+    if (httpCore.readErrorStatusCode(error) === 403) return { ok: false, statusCode: 400, error: outOfBoundsMsg };
   }
-  const stat = pathGuard.安全读取链接状态({ targetPath: absFile });
-  if (stat === undefined) return { ok: false, statusCode: 404, error: 'source_file_not_found' };
-  const inRoot = isRealpathWithinRoot(rootDir, absFile, false);
-  if ((rejectSymlink && (stat.isSymbolicLink() || !inRoot)) || (stat.isSymbolicLink() && !inRoot)) {
-    return { ok: false, statusCode: 400, error: outOfBoundsMsg };
-  }
-  let isFile = stat.isFile();
-  if (!rejectSymlink && stat.isSymbolicLink()) {
-    try { isFile = fs.statSync(absFile).isFile(); } catch { isFile = false; }
-  }
-  if (!isFile) return { ok: false, statusCode: 404, error: 'source_file_not_found' };
-  return { ok: true, absFile, lineStr };
+  return { ok: false, statusCode: 404, error: 'source_file_not_found' };
 }
 
 /** 解析并校验允许跳转的本地文件绝对路径与行号（仅放行 `src/` 源码与 `prompts/` 提示词文件）。 */
-function resolveAllowedOpenTarget(location: string, bus?: Bus): OpenTargetResult {
+async function resolveAllowedOpenTarget(location: string, bus?: Bus): Promise<OpenTargetResult> {
   const badArg = { ok: false as const, statusCode: 400, error: '非法的源码位置参数' };
   if (location.length === 0 || location.includes('..') || location.includes('\0')) return badArg;
   let relFile = location;
@@ -144,12 +123,12 @@ function resolveAllowedOpenTarget(location: string, bus?: Bus): OpenTargetResult
   if (relSlash.startsWith('prompts/') && bus !== undefined) {
     const promptsRoot = httpCore.getRuntimeDir(bus, 'prompts', '解析提示词根目录以在编辑器打开独立提示词文件');
     const absPrompt = path.resolve(promptsRoot, relSlash.slice('prompts/'.length));
-    return verifyTargetFileInRoot(promptsRoot, absPrompt, '提示词路径越界', true, lineStr);
+    return verifyTargetFileInRoot(promptsRoot, absPrompt, '提示词路径越界', lineStr);
   }
   const resolvedSource = resolveEffectiveSourceRoot(bus);
   if (!resolvedSource.available) return { ok: false, statusCode: 404, error: 'source_dir_unavailable' };
   const targetAbs = path.resolve(resolvedSource.srcRoot, relFile);
-  return verifyTargetFileInRoot(resolvedSource.srcRoot, targetAbs, '源码路径越界', false, lineStr);
+  return verifyTargetFileInRoot(resolvedSource.srcRoot, targetAbs, '源码路径越界', lineStr);
 }
 
 /** 从配置快照安全提取指定机器人关联的飞书应用脱敏绑定状态。 */
@@ -179,8 +158,50 @@ function resolveBotFeishuBinding(config: ConfigSnapshot, bot: BotConfig) {
   return { enabled: channelEnabled && matchedApp.enabled !== false, appIdMasked };
 }
 
-/** 组装返回给前端的丰富化 Bot 详情（含提示词相对路径、脱敏 Webhook 与飞书状态）。 */
-function buildRichBotProfile(bus: Bus, config: ConfigSnapshot, bot: BotConfig): Record<string, unknown> {
+/** 定位默认驱动首要入口机器人 ID（优先级：assistant -> default -> 列表首个，仅唯一首个为 true）。 */
+function resolveDefaultDriverBotId(bots: readonly BotConfig[]): string {
+  const hit = bots.find((b) => b.id === 'assistant')
+    ?? bots.find((b) => b.id === 'default')
+    ?? bots[0];
+  return hit?.id ?? '';
+}
+
+/** 构造通用设置摘要与脱敏配置快照载荷（同步暴露 settings / config / general）。 */
+function buildSettingsSnapshotPayload(config: ConfigSnapshot, configRevision: number) {
+  const sanitized = recordUtils.toPlainObject(httpCore.脱敏配置对象({ value: config.raw }));
+  const rawDecision = recordUtils.toPlainObject(config.raw.decision);
+  const dispatcherModel = readStr(rawDecision, ['dispatcher_model', 'dispatcherModel', 'fast_model', 'fastModel']);
+  const dispatcherThinkingEffort = recordUtils.normalizeThinkingEffort({
+    value: rawDecision.dispatcher_thinking_effort ?? rawDecision.dispatcherThinkingEffort,
+    fallback: 'low',
+    allowDefault: false,
+  });
+  const sanitizedDecision = {
+    ...recordUtils.toPlainObject(sanitized.decision),
+    ...(dispatcherModel.length > 0 ? { dispatcher_model: dispatcherModel } : {}),
+    dispatcher_thinking_effort: dispatcherThinkingEffort,
+    dispatcherModel,
+    dispatcherThinkingEffort,
+  };
+  sanitized.decision = sanitizedDecision;
+  const rawFeishu = recordUtils.toPlainObject(recordUtils.toPlainObject(config.raw.channels).feishu);
+  const rawPing = rawFeishu.ping_timeout_sec ?? rawFeishu.pingTimeoutSec;
+  const feishuPingTimeoutSec = typeof rawPing === 'number' && Number.isFinite(rawPing) ? rawPing : 30;
+  const general = {
+    defaultModel: readStr(recordUtils.toPlainObject(config.raw), ['default_model', 'defaultModel']),
+    feishuEnabled: rawFeishu.enabled === true,
+    feishuPingTimeoutSec,
+    voiceDefaultBot: readStr(recordUtils.toPlainObject(config.raw), ['voice_default_bot', 'voiceDefaultBot']),
+    dispatcherModel,
+    dispatcherThinkingEffort,
+  };
+  return { ok: true, configRevision, settings: sanitized, config: sanitized, general };
+}
+
+/** 组装返回给前端的丰富化 Bot 详情（含提示词相对路径、脱敏 Webhook、飞书状态与默认入口标记）。 */
+function buildRichBotProfile(
+  bus: Bus, config: ConfigSnapshot, bot: BotConfig, isDefaultDriver = false,
+): Record<string, unknown> {
   const promptFiles = bus.CallFn({
     from: 'ch_web_api', plugin: 'bots', fn: 'getPromptFiles', args: [bot.id], reason: '查询机器人当前实际生效的独立提示词相对路径列表',
   });
@@ -191,6 +212,7 @@ function buildRichBotProfile(bus: Bus, config: ConfigSnapshot, bot: BotConfig): 
     relayWorker: bot.relayWorker ?? '', parentBotId: bot.parentBotId ?? '', sharedMemberBotIds,
     avatar: bot.avatar ?? '', webhooks: maskWebhooks(bot.webhooks), feishuOpenIds,
     feishu: resolveBotFeishuBinding(config, bot), promptDir: 'prompts/', promptFiles,
+    isDefaultDriver,
   };
 }
 
@@ -207,32 +229,8 @@ function readDefaultWebPreferences(bus: Bus): Record<string, unknown> {
 
 /** 将配置写回异常映射为语义化 HTTP 400/404/500 JSON 响应。 */
 async function replyConfigWriteError(reply: FastifyReply, err: unknown): Promise<void> {
-  const code = httpCore.readErrorStatusCode(err);
-  const status = code === 400 || code === 404 ? code : 500;
-  await httpCore.fail(reply, status, recordUtils.getErrorMessage(err));
-}
-
-/** 校验并规整新建机器人请求中的出站 Webhook 列表。 */
-function parseNewBotWebhooks(rawHooks: unknown): BotWebhookConfig[] {
-  const mkErr = (message: string) => httpCore.createRouteError({ statusCode: 400, message });
-  if (rawHooks === undefined) return [];
-  if (!Array.isArray(rawHooks)) throw mkErr('参数 webhooks 必须为数组');
-  return rawHooks.map((h) => {
-    if (!recordUtils.isPlainObject(h)) throw mkErr('webhooks 元素必须为对象');
-    const targetUrl = readStr(h, ['url']);
-    if (!/^https?:\/\//iu.test(targetUrl)) throw mkErr('Webhook 地址必须以 http:// 或 https:// 开头');
-    try { if (new URL(targetUrl).hostname.length === 0) throw new Error('missing_host'); }
-    catch { throw mkErr('Webhook 地址不是合法的 HTTP(S) URL'); }
-    const out: BotWebhookConfig & { proxy?: string; token?: string } = {
-      id: readStr(h, ['id']) || `wh_${crypto.randomBytes(3).toString('hex')}`,
-      name: readStr(h, ['name']) || 'Webhook', url: targetUrl, enabled: h.enabled !== false,
-    };
-    const proxy = readStr(h, ['proxy']);
-    const token = readStr(h, ['token']);
-    if (proxy) out.proxy = proxy;
-    if (token) out.token = token;
-    return out;
-  });
+  const mapped = httpCore.mapPluginRouteError({ err, fallbackMessage: '写入配置失败' });
+  await httpCore.fail(reply, mapped.statusCode, mapped.errorText);
 }
 
 /** 注册系统、配置热同步、目录与工具执行、审批与本机开发全部 HTTP 路由。 */
@@ -251,7 +249,8 @@ export function registerApiAndSystemRoutes(deps: {
   });
 
   // 1. 注册系统健康探针、伴生微服务与身份/偏好读写路由
-  app.get('/api/health', async () => {
+  app.get('/api/health', async (req) => {
+    if (!httpCore.requestAuth(bus, req).verified) return { ok: true, status: 'ok', publicDownloadEnabled: true };
     const rootDir = bus.ReadVal({ from: 'ch_web_api', plugin: 'resources', key: 'root', reason: '数据根目录' });
     const dbPath = bus.ReadVal({ from: 'ch_web_api', plugin: 'store', key: 'dbPath', reason: 'SQLite 路径' });
     const plugins = bus.CallFn({
@@ -326,10 +325,11 @@ export function registerApiAndSystemRoutes(deps: {
     const authRes = httpCore.checkHttpAuth({ req, config: httpCore.readConfig(bus, '探测当前请求登录态与身份') });
     if (!authRes.verified) { await httpCore.fail(reply, 401, 'unauthorized', { authenticated: false }); return; }
     await reply.code(200).send({
-      ok: true, authenticated: true, role: 'boss_admin', isLocal: authRes.isLocal,
+      ok: true, authenticated: true, role: authRes.role, isLocal: authRes.isLocal, viaProxy: authRes.viaProxy,
       user: {
-        id: 'local-boss', username: 'boss', displayName: '本机老板',
-        role: 'boss_admin', status: 'active', allowedWorkspaces: [],
+        id: authRes.subjectId, username: authRes.username, displayName: authRes.displayName,
+        role: authRes.role, status: 'active', allowedWorkspaces: authRes.allowedWorkspaces,
+        allowedBots: authRes.allowedBots,
       },
     });
   });
@@ -352,13 +352,21 @@ export function registerApiAndSystemRoutes(deps: {
   });
 
   // 2. 注册机器人档案增改查路由（GET / POST / PATCH /api/bots*）
-  auth.get('/api/bots', () => {
+  auth.get('/api/bots', (req) => {
     const config = httpCore.readConfig(bus, '读取 config.yaml 机器人配置清单');
+    const authRes = httpCore.requestAuth(bus, req);
+    if (authRes.role !== 'boss_admin') {
+      const bots = config.bots.filter((bot) => httpCore.allows(authRes.allowedBots, bot.id)
+        && httpCore.allows(authRes.allowedWorkspaces, bot.workspace || 'default'))
+        .map(({ id, name, model, workspace, avatar }) => ({ id, name, model, workspace, avatar }));
+      return { ok: true, bots };
+    }
     const activityMap = boardUtils.readLastActivityByBotId({ bus, from: 'ch_web_api' });
+    const defaultDriverId = resolveDefaultDriverBotId(config.bots);
     const bots = config.bots.map((bot) => {
       const act = activityMap.get(bot.id);
       return {
-        ...buildRichBotProfile(bus, config, bot),
+        ...buildRichBotProfile(bus, config, bot, bot.id === defaultDriverId),
         lastMessageAt: act?.lastMessageAt ?? 0, lastMessagePreview: act?.lastMessagePreview ?? '',
       };
     });
@@ -384,11 +392,9 @@ export function registerApiAndSystemRoutes(deps: {
       const oldHooks: readonly BotWebhookConfig[] = existingBot?.webhooks ?? [];
       patch.webhooks = (patch.webhooks as unknown[]).map((rawH) => {
         if (!recordUtils.isPlainObject(rawH)) return rawH;
-        const old = oldHooks.find((o) => o.id === rawH.id || o.url === rawH.url);
-        if (rawH.token === '******' && typeof old?.token === 'string' && old.token.length > 0) {
-          return { ...rawH, token: old.token };
-        }
-        return rawH;
+        const old = oldHooks.find((o) => o.id === rawH.id);
+        const { id, url, proxy, token } = rawH;
+        return { ...rawH, token: configUtils.resolveWebhookToken({ id, url, proxy, token }, old) };
       });
     }
     if (Object.keys(patch).length === 0) { await httpCore.fail(reply, 400, '至少需要提供一个可更新字段'); return; }
@@ -398,7 +404,8 @@ export function registerApiAndSystemRoutes(deps: {
         reason: '局部更新机器人配置并无损写回 config.yaml 后热重载生效',
       });
       const latestConfig = httpCore.readConfig(bus, '读取热重载后的配置快照以组装最新机器人详情');
-      await reply.code(200).send({ ok: true, bot: buildRichBotProfile(bus, latestConfig, updatedBot) });
+      const isDriver = updatedBot.id === resolveDefaultDriverBotId(latestConfig.bots);
+      await reply.code(200).send({ ok: true, bot: buildRichBotProfile(bus, latestConfig, updatedBot, isDriver) });
     } catch (err) { await replyConfigWriteError(reply, err); }
   });
 
@@ -451,7 +458,7 @@ export function registerApiAndSystemRoutes(deps: {
     let cleanHooks: BotWebhookConfig[];
     let cleanFeishuIds: string[] = [];
     try {
-      cleanHooks = parseNewBotWebhooks(body.webhooks);
+      cleanHooks = configUtils.validateWebhooksList(body.webhooks ?? [], true);
       const rawFeishuIds = body.feishuOpenIds ?? body.feishu_open_ids;
       if (rawFeishuIds !== undefined) cleanFeishuIds = configUtils.validateFeishuOpenIdsList(rawFeishuIds);
     } catch (err) { await httpCore.fail(reply, 400, recordUtils.getErrorMessage(err)); return; }
@@ -488,7 +495,7 @@ export function registerApiAndSystemRoutes(deps: {
       const feishuOpenIds = copyStrList(rawBot.feishuOpenIds);
       const botOut = { ...rawBot, feishuOpenIds, webhooks: maskWebhooks(rawBot.webhooks) };
       await reply.code(201).send({ ok: true, bot: botOut });
-    } catch (err) { await httpCore.fail(reply, 500, recordUtils.getErrorMessage(err)); }
+    } catch (err) { await replyConfigWriteError(reply, err); }
   });
 
   // 3. 注册系统配置读写、热重载与 Socket.IO 实时推送主题（/api/settings*）
@@ -503,10 +510,7 @@ export function registerApiAndSystemRoutes(deps: {
 
   auth.get('/api/settings', () => {
     const config = httpCore.readConfig(bus, '读取配置快照并脱敏返还给设置面板');
-    return {
-      ok: true, configRevision: readRev('返回当前配置版本号供前端校验同步状态'),
-      settings: httpCore.脱敏配置对象({ value: config.raw }),
-    };
+    return buildSettingsSnapshotPayload(config, readRev('返回当前配置版本号供前端校验同步状态'));
   });
 
   auth.get('/api/providers/agy-quota', async (req) => {
@@ -528,18 +532,23 @@ export function registerApiAndSystemRoutes(deps: {
   agyWarmTimer.unref();
   app.addHook('onClose', async () => { clearTimeout(agyWarmTimer); });
 
-  auth.patch('/api/settings', async (req, reply) => {
+  const handlePatchGeneralSettings = async (req: Parameters<typeof httpCore.requireJsonBody>[0],
+    reply: FastifyReply) => {
     const body = await httpCore.requireJsonBody(req, reply);
     if (!body) return;
     const defaultModel = body.defaultModel ?? body.default_model;
     const feishuEnabled = body.feishuEnabled ?? body.feishu_enabled;
     const feishuPingTimeoutSec = body.feishuPingTimeoutSec ?? body.feishu_ping_timeout_sec;
     const voiceDefaultBot = body.voiceDefaultBot ?? body.voice_default_bot;
+    const dispatcherModel = body.dispatcherModel ?? body.dispatcher_model;
+    const dispatcherThinkingEffort = body.dispatcherThinkingEffort ?? body.dispatcher_thinking_effort;
     const checks: readonly (readonly [unknown, string, string])[] = [
       [defaultModel, 'string', 'defaultModel 必须为字符串'],
       [feishuEnabled, 'boolean', 'feishuEnabled 必须为布尔值'],
       [feishuPingTimeoutSec, 'number', 'feishuPingTimeoutSec 必须为数字'],
       [voiceDefaultBot, 'string', 'voiceDefaultBot 必须为字符串'],
+      [dispatcherModel, 'string', 'dispatcherModel 必须为字符串'],
+      [dispatcherThinkingEffort, 'string', 'dispatcherThinkingEffort 必须为字符串'],
     ];
     for (const [val, typ, msg] of checks) {
       if (val !== undefined && typeof val !== typ) { await httpCore.fail(reply, 400, msg); return; }
@@ -549,16 +558,18 @@ export function registerApiAndSystemRoutes(deps: {
         defaultModel: defaultModel as string | undefined, feishuEnabled: feishuEnabled as boolean | undefined,
         feishuPingTimeoutSec: feishuPingTimeoutSec as number | undefined,
         voiceDefaultBot: voiceDefaultBot as string | undefined,
+        dispatcherModel: dispatcherModel as string | undefined,
+        dispatcherThinkingEffort: dispatcherThinkingEffort as string | undefined,
       };
       const nextConfig = bus.CallFn({
         from: 'ch_web_api', plugin: 'resources', fn: 'updateGeneralConfig', args: [arg], reason: '更新通用设置并热重载',
       });
-      await reply.code(200).send({
-        ok: true, configRevision: readRev('返回最新配置版本号'),
-        settings: httpCore.脱敏配置对象({ value: nextConfig.raw }),
-      });
+      await reply.code(200).send(buildSettingsSnapshotPayload(nextConfig, readRev('返回最新配置版本号')));
     } catch (err) { await replyConfigWriteError(reply, err); }
-  });
+  };
+
+  auth.patch('/api/settings', handlePatchGeneralSettings);
+  auth.patch('/api/settings/general', handlePatchGeneralSettings);
 
   auth.post('/api/settings/reload', () => {
     const cfg = bus.CallFn({ from: 'ch_web_api', plugin: 'resources', fn: 'reloadConfig', args: [], reason: '重载' });
@@ -691,9 +702,9 @@ export function registerApiAndSystemRoutes(deps: {
   }));
 
   app.post('/api/dev/open-in-vscode', async (req, reply) => {
-    if (!httpCore.是否本机回环地址(req.ip)) { await httpCore.fail(reply, 403, '仅允许本机请求打开编辑器'); return; }
+    if (!httpCore.requestAuth(bus, req).isLocal) { await httpCore.fail(reply, 403, '仅允许本机请求打开编辑器'); return; }
     const location = readStr(recordUtils.toPlainObject(req.body), ['location']);
-    const target = resolveAllowedOpenTarget(location, bus);
+    const target = await resolveAllowedOpenTarget(location, bus);
     if (!target.ok) { await httpCore.fail(reply, target.statusCode, target.error); return; }
     const cfg = httpCore.readConfig(bus, '读取编辑器');
     const editorCmd = cfg.dev?.editorPath || (process.platform === 'win32' ? 'code.cmd' : 'code');
@@ -707,7 +718,7 @@ export function registerApiAndSystemRoutes(deps: {
     if (!relPath.startsWith('prompts/')) {
       await httpCore.fail(reply, 400, '仅允许读取 prompts/ 目录内的提示词文件'); return;
     }
-    const target = resolveAllowedOpenTarget(relPath, bus);
+    const target = await resolveAllowedOpenTarget(relPath, bus);
     if (!target.ok) { await httpCore.fail(reply, target.statusCode, target.error); return; }
     try { await reply.code(200).send({ ok: true, path: relPath, content: fs.readFileSync(target.absFile, 'utf8') }); }
     catch { await httpCore.fail(reply, 404, 'source_file_not_found'); }
@@ -729,22 +740,24 @@ export function registerApiAndSystemRoutes(deps: {
     }
     const promptsRoot = httpCore.getRuntimeDir(bus, 'prompts', '解析提示词根目录以保存用户编辑');
     const absTarget = path.resolve(promptsRoot, ...segments);
-    if (!pathGuard.严格位于目录内({ rootPath: promptsRoot, targetPath: absTarget, allowRoot: false })) {
-      await httpCore.fail(reply, 400, '提示词路径越界'); return;
+    try {
+      const target = { rootPath: promptsRoot, targetPath: absTarget };
+      await pathGuard.校验受控写入祖先(target);
+      await fsp.mkdir(path.dirname(absTarget), { recursive: true });
+      await pathGuard.校验受控写入祖先(target);
+      const stat = pathGuard.安全读取链接状态({ targetPath: absTarget });
+      if (stat && !stat.isFile()) { await httpCore.fail(reply, 400, '禁止写入非普通文件'); return; }
+      configUtils.原子写入文件({ filePath: absTarget, content: body.content });
+    } catch (error) {
+      if (httpCore.readErrorStatusCode(error) === 403) await httpCore.fail(reply, 400, '提示词路径越界');
+      else await replyConfigWriteError(reply, error);
+      return;
     }
-    const stat = pathGuard.安全读取链接状态({ targetPath: absTarget });
-    if (stat !== undefined && (stat.isSymbolicLink() || !stat.isFile())) {
-      await httpCore.fail(reply, 400, '禁止写入非普通文件或符号链接目标'); return;
-    }
-    const targetParent = path.dirname(absTarget);
-    fs.mkdirSync(targetParent, { recursive: true });
-    if (!isRealpathWithinRoot(promptsRoot, targetParent, true)) { await httpCore.fail(reply, 400, '提示词路径越界'); return; }
-    configUtils.原子写入文件({ filePath: absTarget, content: body.content });
     await reply.code(200).send({ ok: true, path: relPath, size: body.content.length });
   });
 
   app.post('/api/dev/open-prompts-dir', async (req, reply) => {
-    if (!httpCore.是否本机回环地址(req.ip)) { await httpCore.fail(reply, 403, '仅允许本机打开提示词目录'); return; }
+    if (!httpCore.requestAuth(bus, req).isLocal) { await httpCore.fail(reply, 403, '仅允许本机打开提示词目录'); return; }
     const promptsRoot = httpCore.getRuntimeDir(bus, 'prompts', '在文件管理器中打开 prompts 目录');
     fs.mkdirSync(promptsRoot, { recursive: true });
     try {

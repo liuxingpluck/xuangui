@@ -10,7 +10,7 @@ import { Alert, App, Button, Input, InputNumber, Popconfirm, Select, Tag } from 
 import { useEffect, useRef, useState, type JSX } from 'react';
 import * as apiClient from '../../core/ApiClient.ts';
 import { useDocAutosave } from '../../shared/AutosaveDocHook.ts';
-import { usePaneResize } from '../../shared/PaneResizeHook.ts';
+import { buildPaneResizerProps, usePaneResize } from '../../shared/PaneResizeHook.ts';
 import { RichTextEditor } from '../../shared/RichTextEditor.tsx';
 import type * as mapTypes from '../../types/DomainTypes.ts';
 import type * as types from '../../types/Types.ts';
@@ -124,6 +124,8 @@ export function ThinkingNodeInspector(props: ThinkingNodeInspectorProps): JSX.El
   if (node !== undefined) activeId = node.id;
   else if (virtualTool !== undefined) activeId = `vtool::${virtualTool.name}`;
 
+  const currentId = useRef(activeId);
+  currentId.current = activeId;
   const asideRef = useRef<HTMLElement | null>(null);
   const resize = usePaneResize({
     storageKey: CFG.storageKey, defaultWidth: CFG.defaultW, minWidth: CFG.minW,
@@ -138,12 +140,12 @@ export function ThinkingNodeInspector(props: ThinkingNodeInspectorProps): JSX.El
 
   const doc = useDocAutosave({
     docId: activeId, enabled: node !== undefined, title: node?.title ?? '', body: node?.summary ?? '',
-    meta: { botId: node?.botId ?? '', title: node?.title ?? '', sessionId: activeSessionId },
+    meta: { botId: node?.botId ?? '', sessionId: activeSessionId },
     bodyOkMsg: '已保存知识正文', bodyErrMsg: '保存知识正文失败',
     titleOkMsg: '已更新节点标题', titleErrMsg: '更新节点标题失败',
-    onSaveBody: async (id, summary, m) => {
+    onSaveBody: async (id, summary, m, confirmedTitle) => {
       await apiClient.upsertThinkingNode({
-        id, botId: m.botId, title: m.title, summary, actor: 'human/manual', sessionId: m.sessionId,
+        id, botId: m.botId, title: confirmedTitle, summary, actor: 'human/manual', sessionId: m.sessionId,
       });
       onMutatedRef.current();
     },
@@ -153,10 +155,12 @@ export function ThinkingNodeInspector(props: ThinkingNodeInspectorProps): JSX.El
     },
   });
 
+  const mutationLocks = useRef(new Set<(busy: boolean) => void>());
   const runMutate = async (
     busy: boolean, setBusy: (v: boolean) => void, errMsg: string, okMsg: string, fn: () => Promise<void>,
   ): Promise<void> => {
-    if (busy) return;
+    if (busy || mutationLocks.current.has(setBusy)) return;
+    mutationLocks.current.add(setBusy);
     setBusy(true);
     try {
       await fn();
@@ -164,7 +168,10 @@ export function ThinkingNodeInspector(props: ThinkingNodeInspectorProps): JSX.El
       onMutatedRef.current();
     } catch (err: unknown) {
       void antdMsg.error(utils.extractErrorMessage({ err, fallback: errMsg }));
-    } finally { if (doc.mountedRef.current) setBusy(false); }
+    } finally {
+      mutationLocks.current.delete(setBusy);
+      if (doc.mountedRef.current) setBusy(false);
+    }
   };
   const upsertManual = (payload: Omit<apiClient.UpsertThinkingNodePayload, 'actor' | 'sessionId'>) =>
     apiClient.upsertThinkingNode({ ...payload, actor: 'human/manual', sessionId: activeSessionId });
@@ -202,9 +209,12 @@ export function ThinkingNodeInspector(props: ThinkingNodeInspectorProps): JSX.El
   };
   const handleDeleteNode = (): Promise<void> => {
     if (node === undefined) return Promise.resolve();
-    doc.markDeleted(node.id);
     return runMutate(mutatingMeta, setMutatingMeta, '删除节点失败', '已删除该知识节点', async () => {
-      try { await apiClient.deleteThinkingNode({ nodeId: node.id }); props.onSelectDot({ nodeId: '' }); }
+      doc.markDeleted(node.id);
+      try {
+        await apiClient.deleteThinkingNode({ nodeId: node.id });
+        if (currentId.current === node.id) props.onSelectDot({ nodeId: '' });
+      }
       catch (err: unknown) { doc.clearDeleted(node.id); throw err; }
     });
   };
@@ -254,8 +264,7 @@ export function ThinkingNodeInspector(props: ThinkingNodeInspectorProps): JSX.El
     <aside ref={asideRef} className="jb-smap-inspector jb-tg-inspector"
       style={{ width: `${String(resize.width)}px` }} aria-label={ariaLabel}
       onPointerDown={(ev) => ev.stopPropagation()}>
-      <div className="jb-resize-handle jb-resize-handle--left" data-dragging={resize.isResizing}
-        onPointerDown={resize.handlePointerDown} onDoubleClick={resize.handleResetWidth} />{body}</aside>
+      <div {...buildPaneResizerProps(resize, 'left', '拖动调整思考网面板宽度（双击恢复默认）')} />{body}</aside>
   );
 
   if (node === undefined && virtualTool !== undefined) {
@@ -343,28 +352,35 @@ export function ThinkingNodeInspector(props: ThinkingNodeInspectorProps): JSX.El
             }} />
           <Input size="small" className="jb-tg-inspector__title-input" value={doc.renderedTitle} maxLength={60}
             placeholder="节点标题…" aria-label="思考节点标题" onChange={(ev) => doc.setTitleDraft(ev.target.value)}
-            onBlur={() => void doc.commitTitle()} onPressEnter={(ev) => ev.currentTarget.blur()} />
+            onBlur={() => void doc.commitTitle()} onPressEnter={(ev) => {
+                if (!ev.nativeEvent.isComposing) ev.currentTarget.blur();
+              }} />
           <span className={saveStateClass}>{saveStateLabel}</span>
           <Button type="primary" size="small" icon={<I.SaveOutlined />} loading={doc.savingBody}
             disabled={!doc.hasUnsavedBody} onClick={() => void doc.commitBody(true)}>保存</Button>
           <span className="jb-tg-inspector__head-actions">
-            <Popconfirm title="确认删除此知识节点？" onConfirm={() => void handleDeleteNode()}>
-              <Button type="text" size="small" danger icon={<I.DeleteOutlined />} aria-label="删除节点" /></Popconfirm>
+            <Popconfirm title="确认删除此知识节点？" disabled={mutatingMeta}
+              okButtonProps={{ disabled: mutatingMeta }} onConfirm={() => void handleDeleteNode()}>
+              <Button type="text" size="small" disabled={mutatingMeta} danger icon={<I.DeleteOutlined />}
+                aria-label="删除节点" /></Popconfirm>
             <Button type="text" size="small" icon={<I.CloseOutlined />} aria-label="关闭检查面板"
               onClick={props.onClose} /></span></div>
 
         <div className="jb-tg-inspector__tags-bar">
           <I.TagOutlined className="jb-tg-inspector__tag-icon" />
+          {activeNode.toolName.length > 0 && (
+            <Tag color="orange" className="jb-tag-tight">工具：{activeNode.toolName}</Tag>)}
+          <Input size="small" className="jb-tg-inspector__tag-input" value={doc.tagDraft} placeholder="+ 标签回车…"
+            aria-label="新增知识标签" onChange={(ev) => doc.setTagDraft(ev.target.value)}
+            disabled={mutatingMeta} onPressEnter={(ev) => {
+                if (ev.nativeEvent.isComposing || mutatingMeta) return;
+                void doc.addTags(activeNode.tags, (tags) => handleUpdateField({ tags }));
+              }} />
           {activeNode.tags.map((tag) => (
             <Tag key={tag} color="blue" closable className="jb-tag-tight" onClose={(ev) => {
               ev.preventDefault(); void handleUpdateField({ tags: activeNode.tags.filter((t) => t !== tag) });
             }}>#{tag}</Tag>
-          ))}
-          <Input size="small" className="jb-tg-inspector__tag-input" value={doc.tagDraft} placeholder="+ 标签回车…"
-            aria-label="新增知识标签" onChange={(ev) => doc.setTagDraft(ev.target.value)}
-            onPressEnter={() => void doc.addTags(activeNode.tags, (tags) => handleUpdateField({ tags }))} />
-          {activeNode.toolName.length > 0 && (
-            <Tag color="orange" className="jb-tag-tight">工具：{activeNode.toolName}</Tag>)}</div></header>
+          ))}</div></header>
 
       <div className="jb-tg-inspector__main">
         {activeNode.nodeType === 'tool' && toolInvocations.length > 0 && (

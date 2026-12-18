@@ -81,6 +81,7 @@ export interface ExternalTurnDetail {
 
 /** 幂等响应缓存条目结构。 */
 interface IdempotencyEntry {
+  readonly fingerprint: string;                 /** 请求载荷指纹 */
   readonly statusCode: number;                  /** 缓存的 HTTP 状态码 */
   readonly payload: Record<string, unknown>;    /** 缓存的 JSON 响应体 */
   readonly expiresAt: number;                   /** 过期毫秒时间戳 */
@@ -90,7 +91,7 @@ interface IdempotencyEntry {
 export const activeExternalDetails = new Map<string, ExternalTurnDetail>();
 const lockTailMap = new Map<string, Promise<void>>();
 const lockPendingCount = new Map<string, number>();
-const idempotencyCache = new Map<string, IdempotencyEntry>();
+const idempotencyByBus = new WeakMap<Bus, Map<string, IdempotencyEntry>>();
 
 
 // ======================================= 2. 客户唯一标识清洗、有界双层锁、幂等与模型解析 =======================================
@@ -229,9 +230,11 @@ export async function withBoundedLock<T>(
 
 /** 校验可选协同授权调用方 `userId` 白名单（非空数组但无有效条目时 fail-closed 拒绝）。 */
 function assertAuthorizedCallerUser(bus: Bus, req: FastifyRequest, body: Record<string, unknown>) {
-  const headerVal = req.headers['x-jimu-user-id'];
-  const userId = (recordUtils.readOptionalText({ record: body, key: 'userId', trim: true }) ?? '')
-    || (typeof headerVal === 'string' ? headerVal.trim() : '');
+  const { subjectId: userId } = httpCore.requestAuth(bus, req);
+  const claimed = [req.headers['x-jimu-user-id'], body.userId];
+  if (claimed.some((v) => v !== undefined && (typeof v !== 'string' || v.trim() !== userId))) {
+    return { ok: false, userId, error: '请求用户与认证主体不匹配' };
+  }
   const config = httpCore.readConfig(bus, '核验外部会话 API 是否配置授权 userId 白名单');
   const rawList = recordUtils.toPlainObject(config.raw.server).authorized_user_ids;
   if (!Array.isArray(rawList) || rawList.length === 0) return { ok: true, userId };
@@ -300,8 +303,10 @@ function resolveWorkspaceDirectTarget(
 }
 
 /** 读取并清理过期幂等缓存条目。 */
-export function readIdempotencyHit(key: string): IdempotencyEntry | undefined {
+export function readIdempotencyHit(bus: Bus, key: string): IdempotencyEntry | undefined {
   if (key.length === 0) return undefined;
+  const idempotencyCache = idempotencyByBus.get(bus);
+  if (!idempotencyCache) return undefined;
   const hit = idempotencyCache.get(key);
   if (hit === undefined) return undefined;
   if (hit.expiresAt < Date.now()) { idempotencyCache.delete(key); return undefined; }
@@ -309,10 +314,15 @@ export function readIdempotencyHit(key: string): IdempotencyEntry | undefined {
 }
 
 /** 写入有界幂等缓存（超限时淘汰最老条目）。 */
-export function writeIdempotencyHit(key: string, statusCode: number, payload: Record<string, unknown>): void {
+export function writeIdempotencyHit(
+  bus: Bus, key: string, fingerprint: string, statusCode: number, payload: Record<string, unknown>,
+): void {
   if (key.length === 0) return;
+  const idempotencyCache = idempotencyByBus.get(bus) ?? new Map<string, IdempotencyEntry>();
+  idempotencyByBus.set(bus, idempotencyCache);
   recordUtils.setBoundedMap(
-    idempotencyCache, key, { statusCode, payload, expiresAt: Date.now() + IDEMPOTENCY_TTL_MS }, MAX_IDEMPOTENCY_ENTRIES,
+    idempotencyCache, key, { statusCode, fingerprint, payload, expiresAt: Date.now() + IDEMPOTENCY_TTL_MS },
+    MAX_IDEMPOTENCY_ENTRIES,
   );
 }
 
@@ -510,10 +520,12 @@ export function mountExternalReplyGuard(bus: Bus): () => void {
 
 /** 在执行任何写操作前只读校验显式 sessionId 的工作区、会话类型、外部受众与客户归属。 */
 export async function verifyExplicitSessionOwnership(input: {
-  readonly bus: Bus;               /** 总线门面 */
-  readonly sessionId: string;      /** 显式传入的 20 位会话 ID */
-  readonly workspaceId: string;    /** 目标固定工作区 ID */
-  readonly customerKey: string;    /** 本次请求的客户唯一键（可为空） */
+  readonly bus: Bus;                 /** 总线门面 */
+  readonly sessionId: string;        /** 显式传入的 20 位会话 ID */
+  readonly workspaceId: string;      /** 目标固定工作区 ID */
+  readonly subjectId: string;        /** 服务端确认的调用主体 */
+  readonly allowedBots: string[];    /** 调用方可用机器人 */
+  readonly customerKey: string;      /** 本次请求的客户唯一键（可为空） */
 }): Promise<{ readonly ok: true } | { readonly ok: false; readonly statusCode: number; readonly error: string }> {
   const { bus, sessionId, workspaceId, customerKey } = input;
   const mem = bus.CallFn({
@@ -521,13 +533,15 @@ export async function verifyExplicitSessionOwnership(input: {
   });
   const check = (
     actualWs: string, kind: string, archived: boolean, audience: string, channel: string, existingKey: string,
+    owner: string, botId: string,
   ): { readonly ok: true } | { readonly ok: false; readonly statusCode: number; readonly error: string } => {
+    if (!httpCore.allows(input.allowedBots, botId)) return { ok: false, statusCode: 403, error: '机器人未授权' };
     if (archived) return { ok: false, statusCode: 409, error: '会话已归档，禁止继续追加消息' };
     if (actualWs !== workspaceId) return { ok: false, statusCode: 409, error: `会话 ${sessionId} 不属于工作区 ${workspaceId}` };
     if (kind !== 'front' || (audience !== 'external' && channel !== 'workspace-api')) {
       return { ok: false, statusCode: 409, error: `会话 ${sessionId} 不是外部客户前台会话，禁止复用` };
     }
-    if (customerKey.length > 0 && existingKey.length > 0 && existingKey !== customerKey) {
+    if (owner !== input.subjectId || !existingKey || (customerKey && existingKey !== customerKey)) {
       return { ok: false, statusCode: 409, error: '显式 sessionId 与当前客户标识不匹配，已拦截跨客户串号' };
     }
     return { ok: true };
@@ -537,7 +551,7 @@ export async function verifyExplicitSessionOwnership(input: {
     const archived = mem.row.state === 'archived' || mem.row.archived === true || mem.读取扩展数据('archived') === true;
     return check(
       mem.getWorkspaceId(), mem.row.kind, archived,
-      extStr('sessionAudience'), extStr('channel'), extStr('customerKey'),
+      extStr('sessionAudience'), extStr('channel'), extStr('customerKey'), extStr('subjectId'), mem.row.currentBotId,
     );
   }
   const detail = await bus.CallFn({
@@ -549,7 +563,8 @@ export async function verifyExplicitSessionOwnership(input: {
   const archived = detail.state === 'archived' || detail.archived === true;
   return check(
     detail.workspaceId || detail.workspace, detail.kind, archived,
-    metaStr('sessionAudience'), detail.channel || metaStr('channel'), metaStr('customerKey'),
+    metaStr('sessionAudience'), detail.channel || metaStr('channel'), metaStr('customerKey'), metaStr('subjectId'),
+    detail.currentBotId,
   );
 }
 
@@ -634,6 +649,12 @@ export async function prepareAgentRequest(input: {
   const requestedBotId = recordUtils.readOptionalText({ record: body, key: 'botId', trim: true })
     ?? recordUtils.readOptionalText({ record: body, key: 'bot', trim: true });
   const requestedModel = recordUtils.readOptionalText({ record: body, key: 'model', trim: false });
+  const auth = httpCore.requestAuth(bus, req);
+  const botId = requestedBotId || 'ws_' + workspaceId;
+  if (!httpCore.allows(auth.allowedWorkspaces, workspaceId) || !httpCore.allows(auth.allowedBots, botId)) {
+    await httpCore.fail(reply, 403, '工作区或机器人未授权'); return;
+  }
+  if (requestedBotId && auth.role !== 'boss_admin') httpCore.authorizedBotId(bus, auth, requestedBotId);
   if (await replyPingIfRequested({ bus, body, workspaceId, requestedBotId, requestedModel, reply })) return;
   const targetRes = resolveWorkspaceDirectTarget(bus, workspaceId, requestedBotId, requestedModel);
   if (!targetRes.ok) { await httpCore.fail(reply, targetRes.statusCode, targetRes.error); return; }
@@ -643,13 +664,18 @@ export async function prepareAgentRequest(input: {
   if (rawPrompt.length > MAX_PROMPT_CHARS) {
     await httpCore.fail(reply, 400, `text 长度超出 ${String(MAX_PROMPT_CHARS)} 字符上限`); return;
   }
-  if (body.context !== undefined && JSON.stringify(body.context).length > MAX_CONTEXT_JSON_BYTES) {
+  if (body.context !== undefined && Buffer.byteLength(JSON.stringify(body.context), 'utf8') > MAX_CONTEXT_JSON_BYTES) {
     await httpCore.fail(reply, 400, 'context 体积超出 64KB 安全上限'); return;
   }
   const stripGate = (s: string): string => s.replace(/^【系统强制关口】\s*/gu, '').trim();
   const rawQuestion = stripGate(recordUtils.readStringField({ record: body, keys: ['message'] }) || rawPrompt);
   const transientContext = rawPrompt !== rawQuestion ? stripGate(rawPrompt) : '';
-  const scope = extractExternalCallScope(body);
+  let scope = extractExternalCallScope(body);
+  if (auth.role === 'invited_user' && scope.customerKey) {
+    const principalKey = JSON.stringify([auth.role, auth.subjectId, botId, scope.customerKey]);
+    const customerKey = crypto.createHash('sha256').update(principalKey).digest('hex');
+    scope = { ...scope, customerKey, scopeKey: customerKey };
+  }
   const rawSid = recordUtils.readOptionalText({ record: body, key: 'sessionId', trim: true }) ?? '';
   if (rawSid.length === 0 && scope.customerKey.length === 0) {
     await httpCore.fail(reply, 400, '缺少客户唯一标识：请传入 customerId、threadId 或 context.customer.id / handle（禁止无客户 ID 混用会话）');
@@ -659,9 +685,14 @@ export async function prepareAgentRequest(input: {
   let rawMsgId = readIdScalar(body, ['messageId']);
   if (rawMsgId.length === 0 && typeof headerIdem === 'string') rawMsgId = headerIdem.trim();
   let idemKey = '';
-  if (rawMsgId.length > 0) idemKey = `${workspaceId}::${scope.customerKey || rawSid}::${rawMsgId}`;
+  if (rawMsgId.length > 0) {
+    const owner = [auth.role, auth.subjectId, workspaceId, scope.customerKey || rawSid, rawMsgId];
+    idemKey = crypto.createHash('sha256').update(JSON.stringify(owner)).digest('hex');
+  }
+  const fingerprint = crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex');
   return {
     body, target: targetRes.target, workspaceId, callerAuth, scope, requestedBotId, requestedModel,
-    rawQuestion, transientContext, idemKey,
+    allowedBots: auth.allowedBots,
+    rawQuestion, transientContext, idemKey, fingerprint,
   };
 }

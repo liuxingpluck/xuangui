@@ -54,37 +54,48 @@ export function buildQuotedMessagePrefix(input: { readonly quote: QuotedMessageR
   return preview.length === 0 ? '' : `【回复的消息：${preview}】\n`;
 }
 
-function findOriginBySession(
-  entries: readonly ChatStreamEntry[], beforeIdx: number, needleText: string, sessionId: string,
-): string {
-  const cleanNeedle = extractQuotePreview({ rawText: needleText });
-  for (let j = beforeIdx - 1; j >= 0; j -= 1) {
-    const cand = entries[j];
-    if (cand === undefined || cand.role !== 'user') continue;
-    if (sessionId.length > 0 && cand.sessionId === sessionId) return cand.id;
-    const sameTxt = cleanNeedle.length > 0 && extractQuotePreview({ rawText: cand.text }) === cleanNeedle;
-    if (sessionId.length === 0 && sameTxt) return cand.id;
+/** 只为实际被引用的前缀建表，避免长消息流逐条向前扫描或保存所有可能前缀。 */
+function buildQuoteIndex(entries: readonly ChatStreamEntry[]) {
+  const wanted = new Set<string>();
+  const quotes = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.role !== 'user') continue;
+    const { quoteText } = splitUserQuoteHeader({ text: entry.text });
+    if (!quoteText) continue;
+    const preview = extractQuotePreview({ rawText: quoteText });
+    quotes.set(entry.id, preview);
+    wanted.add(preview.replace(/…$/u, ''));
   }
-  return '';
+  const exact = new Map<string, string>();
+  const coreMatches = new Map<string, ChatStreamEntry>();
+  const prefixMatches = new Map<string, ChatStreamEntry>();
+  const remember = (entry: ChatStreamEntry, preview: string): void => {
+    if (!wanted.size) return;
+    exact.set(preview, entry.id);
+    const core = preview.replace(/…$/u, '');
+    coreMatches.set(core, entry);
+    for (let i = MIN_PREFIX_MATCH_CHARS; i <= core.length; i += 1) {
+      const prefix = core.slice(0, i);
+      if (wanted.has(prefix)) prefixMatches.set(prefix, entry);
+    }
+  };
+  const resolve = (preview: string, indices: ReadonlyMap<string, number>): string => {
+    const hit = exact.get(preview);
+    if (hit) return hit;
+    const core = preview.replace(/…$/u, '');
+    if (core.length < MIN_PREFIX_MATCH_CHARS) return '';
+    let best = prefixMatches.get(core);
+    for (let i = 1; i <= core.length; i += 1) {
+      const candidate = coreMatches.get(core.slice(0, i));
+      if (!candidate) continue;
+      if (!best || (indices.get(candidate.id) ?? -1) > (indices.get(best.id) ?? -1)) best = candidate;
+    }
+    return best?.id ?? '';
+  };
+  return { quotes, remember, resolve };
 }
 
-function findOriginByQuote(entries: readonly ChatStreamEntry[], beforeIdx: number, needleText: string): string {
-  const cleanNeedle = extractQuotePreview({ rawText: needleText });
-  const quoteCore = cleanNeedle.replace(/…$/u, '');
-  let prefixFallbackId = '';
-  for (let j = beforeIdx - 1; j >= 0; j -= 1) {
-    const cand = entries[j];
-    if (cand === undefined || cand.role === 'running-turn' || cand.role === 'toolResult') continue;
-    const candPreview = extractQuotePreview({ rawText: cand.text });
-    if (candPreview === cleanNeedle) return cand.id;
-    if (prefixFallbackId.length > 0 || quoteCore.length < MIN_PREFIX_MATCH_CHARS) continue;
-    const candCore = candPreview.replace(/…$/u, '');
-    if (candCore.length > 0 && (candCore.startsWith(quoteCore) || quoteCore.startsWith(candCore))) {
-      prefixFallbackId = cand.id;
-    }
-  }
-  return prefixFallbackId;
-}
+
 
 /** 预先扫描虚拟流建立「原消息 ↔ 对应回复/引用」双向跳转映射表。 */
 export function buildReplyJumpMaps(input: {
@@ -92,7 +103,9 @@ export function buildReplyJumpMaps(input: {
   readonly quoteOriginHintByPreview?: ReadonlyMap<string, string>;
 }): ReplyJumpMaps {
   const indexByEntryId = new Map<string, number>();
-  input.entries.forEach((item, idx) => indexByEntryId.set(item.id, idx));
+  const latestBySession = new Map<string, string>();
+  const latestByText = new Map<string, string>();
+  const quoteIndex = buildQuoteIndex(input.entries);
   const originIdByReplyId = new Map<string, string>();
   const replyIdsByTargetId = new Map<string, string[]>();
   const registerLink = (originId: string, replyId: string): void => {
@@ -103,17 +116,26 @@ export function buildReplyJumpMaps(input: {
     list.push(replyId);
   };
   input.entries.forEach((entry, i) => {
+    indexByEntryId.set(entry.id, i);
+    if (entry.role === 'toolResult') return;
     if (entry.role === 'assistant' || entry.role === 'running-turn') {
-      registerLink(findOriginBySession(input.entries, i, entry.replyToText ?? '', entry.sessionId), entry.id);
-      return;
+      const needle = extractQuotePreview({ rawText: entry.replyToText ?? '' });
+      const origin = entry.sessionId ? latestBySession.get(entry.sessionId) : latestByText.get(needle);
+      registerLink(origin ?? '', entry.id);
+      if (entry.role === 'running-turn') return;
     }
-    if (entry.role !== 'user') return;
-    const { quoteText } = splitUserQuoteHeader({ text: entry.text });
-    if (!quoteText) return;
-    const hint = input.quoteOriginHintByPreview?.get(extractQuotePreview({ rawText: quoteText }));
-    const hintIdx = hint !== undefined ? indexByEntryId.get(hint) : undefined;
-    if (hint !== undefined && hintIdx !== undefined && hintIdx < i) registerLink(hint, entry.id);
-    else registerLink(findOriginByQuote(input.entries, i, quoteText), entry.id);
+    const preview = extractQuotePreview({ rawText: entry.text });
+    if (entry.role === 'user') {
+      if (entry.sessionId) latestBySession.set(entry.sessionId, entry.id);
+      if (preview) latestByText.set(preview, entry.id);
+      const quote = quoteIndex.quotes.get(entry.id);
+      if (quote) {
+        const hint = input.quoteOriginHintByPreview?.get(quote);
+        if (hint && indexByEntryId.has(hint)) registerLink(hint, entry.id);
+        else registerLink(quoteIndex.resolve(quote, indexByEntryId), entry.id);
+      }
+    }
+    quoteIndex.remember(entry, preview);
   });
   return { indexByEntryId, originIdByReplyId, replyIdsByTargetId };
 }

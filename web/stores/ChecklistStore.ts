@@ -4,6 +4,7 @@
  * 2. 并发保护：通过递增请求序列号 `checklistLoadSeq` 防止慢请求乱序覆盖最新任务快照。
  * 3. 调用方：`App.tsx`、桌面端 `ChecklistView` 及移动端 `MobileChecklistView`。
  */
+import * as react from 'react';
 import * as zustand from 'zustand';
 import * as apiClient from '../core/ApiClient.ts';
 import * as logger from '../core/Logger.ts';
@@ -47,6 +48,48 @@ interface ChecklistStoreState {
 }
 
 let checklistLoadSeq = 0;
+let writeRevision = 0;
+const itemRevisions = new Map<string, number>();
+const writeQueues = new Map<string, Promise<unknown>>();
+
+
+/** 同一任务的属性与进展接口都可能返回整条任务，串行请求避免两个字段的更新相互抹除。 */
+async function writeItem<T>(id: string, task: () => Promise<T>): Promise<T> {
+  const previous = writeQueues.get(id) ?? Promise.resolve();
+  const start = (): Promise<T> => {
+    // 删除成功后的迟到操作不再下发，删除失败则继续处理后续草稿。
+    const items = useChecklistStore.getState().items;
+    if (!items.some((item) => item.id === id)) throw new Error('任务已不存在');
+    return task();
+  };
+  const request = previous.then(start, start);
+  writeQueues.set(id, request);
+  try {
+    return await request;
+  } finally {
+    if (writeQueues.get(id) === request) writeQueues.delete(id);
+  }
+}
+
+
+/** 旧列表只能更新未写入的行。新建、删除及被提升的直属子项都以已确认的本地版本为准。 */
+function mergeSnapshot(input: {
+  readonly revision: number;
+  readonly current: readonly domainTypes.ChecklistItem[];
+  readonly incoming: readonly domainTypes.ChecklistItem[];
+}): readonly domainTypes.ChecklistItem[] {
+  if (input.revision === writeRevision) return input.incoming;
+  const newer = (item: domainTypes.ChecklistItem): boolean => (itemRevisions.get(item.id) ?? 0) > input.revision;
+  const live = new Map(input.current.map((item) => [item.id, item]));
+  const merged = input.incoming.flatMap((item) => {
+    if (!newer(item)) return [item];
+    const updated = live.get(item.id);
+    live.delete(item.id);
+    return updated ? [updated] : [];
+  });
+  return [...Array.from(live.values()).filter(newer), ...merged];
+}
+
 
 function upsertItem(
   items: readonly domainTypes.ChecklistItem[], nextItem: domainTypes.ChecklistItem,
@@ -79,15 +122,17 @@ export const useChecklistStore = zustand.create<ChecklistStoreState>((set, get) 
   async loadItems(input): Promise<void> {
     const silent = input?.silent === true;
     const mySeq = ++checklistLoadSeq;
+    const revision = writeRevision;
     if (!silent) set({ loading: true, errorMessage: '' });
     try {
       const res = await apiClient.fetchChecklistItems({ status: 'all', silent });
       if (mySeq !== checklistLoadSeq) return;
+      const items = mergeSnapshot({ revision, current: get().items, incoming: res.items });
       const curSel = get().selectedItemId;
       let nextSelectedId = '';
-      if (curSel && res.items.some((i) => i.id === curSel)) nextSelectedId = curSel;
+      if (curSel && items.some((i) => i.id === curSel)) nextSelectedId = curSel;
       set({
-        items: res.items, selectedItemId: nextSelectedId, loading: false, errorMessage: '', lastLoadedAt: Date.now(),
+        items, selectedItemId: nextSelectedId, loading: false, errorMessage: '', lastLoadedAt: Date.now(),
       });
     } catch (err: unknown) {
       if (mySeq !== checklistLoadSeq) return;
@@ -122,8 +167,10 @@ export const useChecklistStore = zustand.create<ChecklistStoreState>((set, get) 
   clearAllFilters(): void { set({ statusFilter: 'todo', selectedTags: [], tagMatchMode: 'and', searchKeyword: '' }); },
 
   async createItem(input): Promise<domainTypes.ChecklistItem> {
+    const selected = get().selectedItemId;
     const created = await apiClient.createChecklistItem(input);
-    const keepSel = input.preserveSelection === true || input.openDetail === false;
+    itemRevisions.set(created.id, ++writeRevision);
+    const keepSel = input.preserveSelection === true || input.openDetail === false || selected !== get().selectedItemId;
     const nextSelectedId = keepSel ? get().selectedItemId : created.id;
     set({ items: upsertItem(get().items, created), selectedItemId: nextSelectedId, errorMessage: '' });
     logger.logLine({
@@ -133,46 +180,92 @@ export const useChecklistStore = zustand.create<ChecklistStoreState>((set, get) 
     return created;
   },
   async updateItem(input): Promise<domainTypes.ChecklistItem> {
-    const updated = await apiClient.updateChecklistItem(input);
-    set({ items: upsertItem(get().items, updated) });
-    return updated;
+    return writeItem(input.id, async () => {
+      const updated = await apiClient.updateChecklistItem(input);
+      itemRevisions.set(input.id, ++writeRevision);
+      set({ items: upsertItem(get().items, updated) });
+      return updated;
+    });
   },
   toggleItemDone(input): Promise<domainTypes.ChecklistItem> {
     return get().updateItem({ id: input.id, done: input.done });
   },
   async deleteItem(input): Promise<void> {
-    await apiClient.deleteChecklistItem({ id: input.id });
-    const prev = get().items;
-    const promotedParentId = prev.find((i) => i.id === input.id)?.parentId ?? null;
-    const nextItems = prev.filter((i) => i.id !== input.id)
-      .map((i) => (i.parentId === input.id ? { ...i, parentId: promotedParentId } : i));
-    const nextSelectedId = get().selectedItemId === input.id ? '' : get().selectedItemId;
-    set({ items: nextItems, selectedItemId: nextSelectedId });
-    logger.logLine({ tag: 'ACTION', from: 'ChecklistStore', target: 'deleteItem', reason: '删除任务', detail: input.id });
+    return writeItem(input.id, async () => {
+      await apiClient.deleteChecklistItem({ id: input.id });
+      const version = ++writeRevision;
+      itemRevisions.set(input.id, version);
+      const prev = get().items;
+      const promotedParentId = prev.find((i) => i.id === input.id)?.parentId ?? null;
+      const nextItems = prev.filter((i) => i.id !== input.id)
+        .map((i) => {
+          if (i.parentId !== input.id) return i;
+          itemRevisions.set(i.id, version);
+          return { ...i, parentId: promotedParentId };
+        });
+      const nextSelectedId = get().selectedItemId === input.id ? '' : get().selectedItemId;
+      set({ items: nextItems, selectedItemId: nextSelectedId });
+      logger.logLine({
+        tag: 'ACTION', from: 'ChecklistStore', target: 'deleteItem', reason: '删除任务', detail: input.id,
+      });
+    });
   },
 
   async addBlock(input): Promise<domainTypes.ChecklistBlock> {
-    const res = await apiClient.createChecklistBlock(input);
-    set({ items: syncBlockChange(get().items, res.item, input.itemId, (b) => [...b, res.block]) });
-    return res.block;
+    return writeItem(input.itemId, async () => {
+      const res = await apiClient.createChecklistBlock(input);
+      itemRevisions.set(input.itemId, ++writeRevision);
+      set({ items: syncBlockChange(get().items, res.item, input.itemId, (b) => [...b, res.block]) });
+      return res.block;
+    });
   },
   async updateBlock(input): Promise<void> {
-    const res = await apiClient.updateChecklistBlock(input);
-    const mapBlocks = (blocks: readonly domainTypes.ChecklistBlock[]): readonly domainTypes.ChecklistBlock[] =>
-      blocks.map((blk) => {
-        if (blk.id !== input.blockId) return blk;
-        if (res.block?.id) return res.block;
-        return {
-          ...blk, title: input.title ?? blk.title, content: input.content ?? blk.content, updatedAt: Date.now(),
-        };
-      });
-    set({ items: syncBlockChange(get().items, res.item, input.itemId, mapBlocks) });
+    return writeItem(input.itemId, async () => {
+      const res = await apiClient.updateChecklistBlock(input);
+      itemRevisions.set(input.itemId, ++writeRevision);
+      const mapBlocks = (blocks: readonly domainTypes.ChecklistBlock[]): readonly domainTypes.ChecklistBlock[] =>
+        blocks.map((blk) => {
+          if (blk.id !== input.blockId) return blk;
+          if (res.block?.id) return res.block;
+          return {
+            ...blk, title: input.title ?? blk.title, content: input.content ?? blk.content, updatedAt: Date.now(),
+          };
+        });
+      set({ items: syncBlockChange(get().items, res.item, input.itemId, mapBlocks) });
+    });
   },
   async deleteBlock(input): Promise<void> {
-    const res = await apiClient.deleteChecklistBlock(input);
-    const nextItems = syncBlockChange(
-      get().items, res.item, input.itemId, (b) => b.filter((x) => x.id !== input.blockId),
-    );
-    set({ items: nextItems });
+    return writeItem(input.itemId, async () => {
+      const res = await apiClient.deleteChecklistBlock(input);
+      itemRevisions.set(input.itemId, ++writeRevision);
+      const nextItems = syncBlockChange(
+        get().items, res.item, input.itemId, (b) => b.filter((x) => x.id !== input.blockId),
+      );
+      set({ items: nextItems });
+    });
   },
 }));
+
+
+/** 双端清单消费同一个深链事件，首次加载和历史回退也保留目标任务。 */
+export function useChecklistNavigation(): void {
+  const selectedItemId = useChecklistStore((s) => s.selectedItemId);
+  react.useEffect(() => {
+    const applyLink = (): void => {
+      const link = commonUtils.readDeepLinkFromSearch();
+      if (link.nav !== 'checklist') return;
+      useChecklistStore.getState().selectItem({ itemId: link.item ?? '' });
+    };
+    applyLink();
+    window.addEventListener(commonUtils.DEEP_LINK_EVENT, applyLink);
+    window.addEventListener('popstate', applyLink);
+    return () => {
+      window.removeEventListener(commonUtils.DEEP_LINK_EVENT, applyLink);
+      window.removeEventListener('popstate', applyLink);
+    };
+  }, []);
+  react.useEffect(() => {
+    if (selectedItemId !== useChecklistStore.getState().selectedItemId) return;
+    commonUtils.syncDeepLinkToUrl({ nav: 'checklist', item: selectedItemId });
+  }, [selectedItemId]);
+}

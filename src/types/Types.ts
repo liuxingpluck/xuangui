@@ -24,6 +24,9 @@ import type {
 } from './SessionTypes.ts';
 
 export * from './SessionTypes.ts';
+export type {
+  FocusBoardState, FocusCard, FocusSubtask, FocusTurnSnapshot,
+} from '../utils/BoardAndRoomUtils.ts';
 
 /** 暴露给模型声明的工具元数据摘要与入参结构。 */
 export interface ToolSummary {
@@ -58,6 +61,8 @@ export interface ProviderConfig {
   readonly models: readonly string[];    /** 预声明模型 ID 清单 */
   readonly proxy?: string;               /** 可选出站代理策略 */
   readonly timeout_ms?: number;          /** 可选单次上游请求超时毫秒数 */
+  readonly planName?: string;            /** 账号套餐名称 */
+  readonly plan_name?: string;           /** 兼容下划线写法的套餐名称 */
 }
 
 /** 单个机器人 Webhook 回调配置项。 */
@@ -120,10 +125,12 @@ export interface UpdateDevConfigInput {
 
 /** Resources.updateGeneralConfig 局部更新通用配置单对象入参。 */
 export interface UpdateGeneralConfigInput {
-  readonly defaultModel?: string;            /** 可选全局默认模型标识 */
-  readonly feishuEnabled?: boolean;          /** 可选飞书渠道总开关 */
-  readonly feishuPingTimeoutSec?: number;    /** 可选飞书心跳超时秒数 */
-  readonly voiceDefaultBot?: string;         /** 可选全局语音默认指向机器人 ID（空串跟随置顶首位） */
+  readonly defaultModel?: string;                /** 可选全局默认模型标识 */
+  readonly feishuEnabled?: boolean;              /** 可选飞书渠道总开关 */
+  readonly feishuPingTimeoutSec?: number;        /** 可选飞书心跳超时秒数 */
+  readonly voiceDefaultBot?: string;             /** 可选全局语音默认指向机器人 ID（空串跟随置顶首位） */
+  readonly dispatcherModel?: string;             /** 可选话题分配默认快模型标识（写入 decision.dispatcher_model） */
+  readonly dispatcherThinkingEffort?: string;    /** 可选话题分配思考强度档位（写入 decision.dispatcher_thinking_effort） */
 }
 
 /** 积木 AI 无损解析后的 config.yaml 配置快照（保留原始 raw 以防丢字段）。 */
@@ -300,6 +307,7 @@ export interface CreateAppOptions {
   readonly configPath?: string;                          /** 显式指定 config.yaml 路径（可选） */
   readonly configYaml?: string;                          /** 内联 YAML 文本（测试用，优先于磁盘） */
   readonly dbPath?: string;                              /** 可选数据库文件覆盖（支持 :memory:） */
+  readonly recoverStaleRunningOnBoot?: boolean;          /** 主服务启动时收敛遗留运行状态 */
   readonly enableStore?: boolean;                        /** 是否默认挂载 Store 与 SessionStore */
   readonly scheduler?: SchedulerMountConfig;             /** 可选后台定时扫描插件挂载配置 */
   readonly webApi?: WebApiMountConfig;                   /** 可选 HTTP 渠道挂载配置 */
@@ -370,10 +378,12 @@ export interface StoreApi {
 /** SessionStore 会话持久化插件对外接口（独占 sessions / messages / bot_messages 三表读写）。 */
 export interface SessionStoreApi {
   listRecentSessions(query?: SessionListQuery): Promise<StoredSessionSummary[]>;                          /** 查询最近会话 */
+  archiveOlderJobSessions(jobId: string, keep: number): void;                                             /** 归档旧任务会话 */
+  listGroupMessages(id: string): { role: string; sender: string; text: string }[];                        /** 读取最近发言 */
   getSessionDetail(query: SessionDetailQuery): Promise<StoredSessionDetail | undefined>;                  /** 读取会话详情 */
   getSessionMessages(query: SessionMessagesQuery): Promise<SessionMessage[]>;                             /** 读取会话消息 */
   listBotMessages(query: BotMessagesQuery): Promise<BotChatMessage[]>;                                    /** 查询聊天流 */
-  flushSnapshot(): Promise<void>;                                                                         /** 等待批次落盘 */
+  flushSnapshot(sessionId?: string): Promise<void>;                                                       /** 等待批次落盘 */
   recordExternalMessage(input: RecordExternalMessageInput): Promise<RecordExternalMessageResult>;         /** 写入外置消息 */
   buildSessionMap(query?: BuildSessionMapQuery): Promise<BuiltSessionMapResult>;                          /** 组装会话地图 */
   queryWorkspaceStats(): Promise<Record<string, WorkspaceSessionStat>>;                                   /** 统计工作区 */
@@ -411,6 +421,7 @@ export interface ResourcesApi {
 
 /** Tools.execute 安全执行工具单对象入参。 */
 export interface ToolExecuteInput {
+  readonly independent?: boolean;       /** 主人独立调用，使用请求信号控制生命周期 */
   readonly call: ToolCall;              /** 待执行的工具调用载荷 */
   readonly session: SessionInstance;    /** 发起工具调用的会话实例 */
   readonly signal: AbortSignal;         /** 本轮运行的中止控制信号 */
@@ -432,15 +443,17 @@ export interface SessionsApi {
   list(): SessionRow[];                                                              /** 列出全部会话状态行快照 */
   listInstances(filter?: SessionInstanceFilter): SessionInstance[];                  /** 按条件只读筛选内存会话实例列表 */
   listRunning(query: RunningSessionQuery): SessionInstance[];                        /** 列出同机器人运行中会话 */
+  stopAllAndDrain(reason?: string, timeoutMs?: number): Promise<void>;               /** 停止并等待运行中会话收尾 */
   stopAllRunning(reason?: string): number;                                           /** 批量停止当前全部运行中内存会话 */
   getLogPath(sessionId: string): string;                                             /** 查询指定会话的切片日志绝对路径 */
   setArchived(input: SetSessionArchivedInput): Promise<SetSessionArchivedResult>;    /** 设置会话归档隐藏或恢复状态 */
   setTitle(input: SetSessionTitleInput): Promise<SetSessionTitleResult>;             /** 设置会话简短标题并校验优先级 */
-  evict(sessionId: string): boolean;                                                 /** 停止并从内存缓存与追踪器驱逐会话 */
+  evict(sessionId: string): Promise<boolean>;                                        /** 停止并从内存缓存与追踪器驱逐会话 */
 }
 
 /** BuiltinTools 内建工具插件对外暴露的服务接口。 */
 export interface BuiltinToolsApi {
+  revokeSessionAutoApproval(sessionId: string): void;                             /** 撤销会话命令自动放行 */
   listRegisteredToolNames(): readonly string[];                                   /** 列出已注册工具名 */
   listPendingApprovals(query?: ListPendingApprovalsInput): ToolApprovalItem[];    /** 查询待审批卡片 */
   decideApproval(input: DecideApprovalInput): DecideApprovalResponse;             /** 提交审批裁决 */
@@ -456,16 +469,24 @@ export interface BotsApi {
 
 /** ModelRunner 轻量单轮文本补全单对象入参。 */
 export interface CompleteSimpleInput {
-  readonly model: string;           /** 模型标识（provider/model） */
-  readonly systemPrompt: string;    /** 系统提示词正文 */
-  readonly userPrompt: string;      /** 用户提问正文 */
-  readonly maxTokens?: number;      /** 可选最大输出 Token 上限 */
-  readonly signal?: AbortSignal;    /** 可选外部中止信号 */
+  readonly temperature?: number;               /** 可选采样温度，话题分类固定为零 */
+  readonly model: string;                      /** 模型标识（provider/model） */
+  readonly systemPrompt: string;               /** 系统提示词正文 */
+  readonly userPrompt: string;                 /** 用户提问正文 */
+  readonly maxTokens?: number;                 /** 可选最大输出 Token 上限 */
+  readonly thinkingEffort?: ThinkingEffort;    /** 可选思考强度档位 */
+  readonly signal?: AbortSignal;               /** 可选外部中止信号 */
 }
 
 /** ModelRunner 对外暴露的服务接口（与 manifest.exports 严格一致）。 */
 export interface ModelRunnerApi {
   completeSimple(input: CompleteSimpleInput): Promise<string>;    /** 轻量单轮文本补全（15 秒超时、不重试） */
+}
+
+/** ScreenGuide 纯内部桌面屏幕导读插件对外暴露的服务接口。 */
+export interface ScreenGuideApi {
+  getStatus(): Promise<Record<string, unknown>>;                                     /** 查询引擎就绪状态 */
+  executeAction(args: Record<string, unknown>): Promise<Record<string, unknown>>;    /** 执行屏幕导读动作 */
 }
 
 /** 模型树因果节点角色枚举（果/目标、促进因、阻碍因、起点公理、拼图缺口）。 */
@@ -495,11 +516,15 @@ export interface ModelTreeNodeRecord {
 
 /** 模型树中转台碎片/经典句子记录结构。 */
 export interface ModelTreeTransferClip {
-  readonly id: string;           /** 碎片唯一编号 */
-  readonly treeId: string;       /** 所属顶层树 ID */
-  readonly text: string;         /** 原文金句或碎片内容 */
-  readonly concept: string;      /** 概念标记短词 */
-  readonly createdAt: number;    /** 创建毫秒时间戳 */
+  readonly id: string;                             /** 碎片唯一编号 */
+  readonly treeId: string;                         /** 所属顶层树 ID */
+  readonly text: string;                           /** 原文金句或碎片内容 */
+  readonly concept: string;                        /** 概念标记短词 */
+  readonly source?: string;                        /** 可选来源标注 */
+  readonly suggestedRole?: ModelTreeCausalRole;    /** 可选建议因果角色 */
+  readonly status?: 'pending' | 'excluded';        /** 可选拼图状态（待处理/已排除伪因） */
+  readonly dedupeKey?: string;                     /** 可选幂等去重键 */
+  readonly createdAt: number;                      /** 创建毫秒时间戳 */
 }
 
 /** 查询模型树快照可选过滤入参。 */
@@ -543,9 +568,23 @@ export interface ModelTreeDeleteResult {
 
 /** 新增中转台碎片入参。 */
 export interface ModelTreeAddClipInput {
-  readonly treeId: string;      /** 所属顶层树 ID */
-  readonly text: string;        /** 经典句子或碎片正文 */
-  readonly concept?: string;    /** 可选概念标记 */
+  readonly treeId: string;                         /** 所属顶层树 ID */
+  readonly text: string;                           /** 经典句子或碎片正文 */
+  readonly concept?: string;                       /** 可选概念标记 */
+  readonly source?: string;                        /** 可选来源标注 */
+  readonly suggestedRole?: ModelTreeCausalRole;    /** 可选建议因果角色 */
+  readonly status?: 'pending' | 'excluded';        /** 可选拼图状态 */
+  readonly dedupeKey?: string;                     /** 可选幂等去重键 */
+}
+
+/** 局部修订模型树中转台碎片入参。 */
+export interface ModelTreePatchClipInput {
+  readonly id: string;                             /** 目标碎片 ID */
+  readonly concept?: string;                       /** 可选更新概念短词 */
+  readonly text?: string;                          /** 可选更新正文 */
+  readonly source?: string;                        /** 可选更新来源标注 */
+  readonly suggestedRole?: ModelTreeCausalRole;    /** 可选更新建议因果角色 */
+  readonly status?: 'pending' | 'excluded';        /** 可选更新拼图状态 */
 }
 
 /** 将中转台碎片提炼升格为模型节点入参。 */
@@ -563,12 +602,54 @@ export interface ModelTreeImportKbInput {
   readonly maxNodes?: number;      /** 可选最大导入节点上限（默认 40） */
 }
 
+/** 移动模型树子树入参（支持防环校验、同级重排与跨树迁移）。 */
+export interface ModelTreeMoveSubtreeInput {
+  readonly nodeId: string;            /** 待移动的模型节点 ID */
+  readonly targetParentId: string;    /** 目标父节点或顶层树 ID */
+  readonly targetIndex?: number;      /** 可选同级插入位置（0 起，省略追加末尾） */
+}
+
+/** 移动模型树子树结果。 */
+export interface ModelTreeMoveSubtreeResult {
+  readonly ok: true;                     /** 移动是否成功 */
+  readonly node: ModelTreeNodeRecord;    /** 移动后的根节点最新记录 */
+  readonly movedCount: number;           /** 本次移动涉及的节点总数（含自身与全部子孙） */
+}
+
+/** 深拷贝粘贴模型树子树时的序列化子树载荷结构。 */
+export interface ModelTreeSubtreePayload {
+  readonly title: string;                        /** 节点标题 */
+  readonly causalRole?: ModelTreeCausalRole;     /** 可选因果角色 */
+  readonly truthState?: ModelTreeTruthState;     /** 可选证真状态 */
+  readonly content?: string;                     /** 可选正文 */
+  readonly collapsed?: boolean;                  /** 可选折叠状态 */
+  readonly children?: readonly unknown[];        /** 可选下级子节点列表 */
+}
+
+/** 粘贴模型树子树入参（支持 copy 原子深拷贝与 cut 剪切移动）。 */
+export interface ModelTreePasteSubtreeInput {
+  readonly targetParentId: string;               /** 目标父节点或顶层树 ID */
+  readonly mode: 'copy' | 'cut';                 /** 粘贴模式：copy 深拷贝 / cut 剪切移动 */
+  readonly sourceNodeId?: string;                /** 可选源节点 ID（copy 从库快照或 cut 移动目标） */
+  readonly targetIndex?: number;                 /** 可选目标同级插入位置（0 起，省略追加末尾） */
+  readonly subtree?: ModelTreeSubtreePayload;    /** 可选序列化子树载荷（copy 时可替代 sourceNodeId） */
+}
+
+/** 粘贴模型树子树结果。 */
+export interface ModelTreePasteSubtreeResult {
+  readonly node: ModelTreeNodeRecord;    /** 粘贴或移动后的根节点记录 */
+  readonly pastedCount: number;          /** 本次写入或移动的节点总数 */
+}
+
 /** 模型树独立插件对外暴露的服务接口（与 manifest.exports 严格一致）。 */
 export interface ModelTreeApi {
   getSnapshot(query?: ModelTreeSnapshotQuery): ModelTreeSnapshotResult;                 /** 获取模型树目录、节点、中转碎片与统计 */
   upsertNode(input: ModelTreeUpsertInput): ModelTreeNodeRecord;                         /** 新建或更新树/模型节点 */
   deleteNode(input: { readonly id: string }): ModelTreeDeleteResult;                    /** 级联删除节点或整棵树 */
+  moveSubtree(input: ModelTreeMoveSubtreeInput): ModelTreeMoveSubtreeResult;            /** 防环移动子树（支持同级重排与跨树迁移） */
+  pasteSubtree(input: ModelTreePasteSubtreeInput): ModelTreePasteSubtreeResult;         /** 原子深拷贝或剪切粘贴子树 */
   addClip(input: ModelTreeAddClipInput): ModelTreeTransferClip;                         /** 写入中转台经典句子/概念碎片 */
+  patchClip(input: ModelTreePatchClipInput): ModelTreeTransferClip;                     /** 修订中转台碎片或标记排除 */
   deleteClip(input: { readonly id: string }): { readonly deleted: boolean };            /** 删除中转台碎片 */
   promoteClipToNode(input: ModelTreePromoteClipInput): ModelTreeNodeRecord;             /** 将中转碎片一键提炼为模型子因 */
   importFromKnowledgeBase(input?: ModelTreeImportKbInput): {
@@ -593,6 +674,7 @@ export interface BusServiceMap {
   readonly checklist: ChecklistApi;                      /** 极简工作清单任务与记录块持久化服务 */
   readonly scheduler: SchedulerApi;                      /** 极简后台定时扫描与自动任务触发服务 */
   readonly modelTree: ModelTreeApi;                      /** 独立可插拔模型树因果认知工作台服务 */
+  readonly screenGuide: ScreenGuideApi;                  /** 纯内部桌面透明标注与代码领读服务 */
   readonly webApi: Omit<WebApiApi, 'startListening'>;    /** HTTP 渠道与前端托管服务 */
   readonly feishu: Omit<FeishuApi, 'startAll'>;          /** 飞书多应用长连接渠道服务 */
 }
@@ -920,6 +1002,9 @@ export interface ChecklistBlock {
   readonly updatedAt: number;     /** 最近更新毫秒时间戳 */
 }
 
+/** 话题分类需要的待办字段。 */
+export type ChecklistSummary = Pick<ChecklistItem, 'id' | 'title' | 'tags'>;
+
 /** 工作清单单条完整任务对外结构（含关联记录块列表）。 */
 export interface ChecklistItem {
   readonly id: string;                           /** 20 位毫秒有序任务唯一编号 */
@@ -1034,6 +1119,7 @@ export interface ChecklistDeleteBlockResult {
 /** Checklist 工作清单服务对外暴露的白名单接口（与 manifest.exports 严格一致）。 */
 export interface ChecklistApi {
   getMeta(): ChecklistMeta;                                                     /** 查询轻量元数据与修订号 */
+  listSummaries(title?: string): ChecklistSummary[];                            /** 读取待办摘要或查重 */
   listItems(input?: ChecklistListQuery): ChecklistListResult;                   /** 按条件筛选并列出任务 */
   getItem(id: string): ChecklistItem | undefined;                               /** 按编号查询单条完整任务 */
   createItem(input: ChecklistCreateInput): ChecklistItem;                       /** 新建任务与可选初始记录块 */
@@ -1282,6 +1368,21 @@ export interface VoiceAsrStatusSnapshot {
   readonly reason: string;                /** 不可用时的脱敏原因提示 */
 }
 
+/** 本地语音识别模型显存驻留探测结果。 */
+export interface VoiceAsrModelLoadedSnapshot {
+  readonly loaded: boolean;          /** 目标语音模型当前是否已载入显存/内存 */
+  readonly estimatedSec: number;     /** 未加载时的预估冷启动等待秒数（已加载为 0） */
+  readonly model: string;            /** 目标语音模型标识 */
+}
+
+/** 本地语音识别模型按需预热就绪结果。 */
+export interface VoiceAsrModelReadyResult {
+  readonly ready: boolean;           /** 目标语音模型是否已就绪可供实时收音 */
+  readonly coldLoaded: boolean;      /** 本次是否经历了冷启动显存加载 */
+  readonly elapsedMs: number;        /** 本次预热等待耗时（毫秒） */
+  readonly reason?: string;          /** 未就绪时的脱敏失败说明 */
+}
+
 /** 对外暴露的流式语音识别器操控句柄。 */
 export interface VoiceAsrStreamHandle {
   readonly available: boolean;                                                       /** 本机语音识别是否就绪 */
@@ -1304,6 +1405,8 @@ export interface VoiceAsrApi {
   getStatus(): VoiceAsrStatusSnapshot;                                      /** 查询本地语音引擎就绪状态 */
   createStream(): VoiceAsrStreamHandle;                                     /** 创建单连接实时语音识别流 */
   cleanText(rawText: string, hotwords?: readonly string[]): string;         /** 0ms 口语清洗与热词纠偏 */
+  checkModelLoaded(): Promise<VoiceAsrModelLoadedSnapshot>;                 /** 轻量探测语音模型是否已载入显存 */
+  ensureModelReady(): Promise<VoiceAsrModelReadyResult>;                    /** 按需预热并等待语音模型载入就绪 */
 }
 
 /** 定时扫描插件挂载配置项（供 CreateAppOptions.scheduler 与测试探针按需控制自动扫描）。 */
@@ -1467,6 +1570,7 @@ export interface WorkspaceFilesQuery {
 
 /** 在工作区内新建根会话或分叉子会话单对象入参。 */
 export interface WorkspaceSessionInput {
+  readonly subjectId?: string;                 /** 已验证的受邀主体 */
   readonly workspaceId: string;                /** 目标工作区 ID */
   readonly text: string;                       /** 首条指令正文（必填非空） */
   readonly botId?: string;                     /** 可选指定机器人 ID 或名称 */

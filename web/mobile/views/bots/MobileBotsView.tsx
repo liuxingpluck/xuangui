@@ -13,6 +13,8 @@ import {
   buildQuotedMessagePrefix, ReplyOriginQuoteLine, ReplyQuoteBar, splitUserQuoteHeader, useReplyJump,
 } from '../../../plugins/bots-chat/ReplyQuoteHelper.tsx';
 import { AssistantTurnCard, RunningStatusTurnCard, UserTurnCard } from '../../../shared/ChatTurnCards.tsx';
+import * as composerDraft from '../../../shared/ComposerDraft.ts';
+import * as focusHelpers from '../../../plugins/bots-chat/FocusStageHelpers.ts';
 import { useBotStore } from '../../../stores/BotStore.ts';
 import { switchActiveBot, useChatStore } from '../../../flow.ts';
 import type { ChatStreamEntry, QuotedMessageRef } from '../../../types/Types.ts';
@@ -142,8 +144,7 @@ function MobileMessageBubble(p: {
 export function MobileBotsView(): JSX.Element {
   // 1. 初始化输入草稿、引用态、抽屉态与聊天/机器人 Store 订阅
   const { message: antdMsg } = AntdApp.useApp();
-  const [draft, setDraft] = useState(''); const [modelKw, setModelKw] = useState('');
-  const [quotedMsg, setQuotedMsg] = useState<QuotedMessageRef | null>(null);
+  const [modelKw, setModelKw] = useState('');
   const [drawer, setDrawer] = useState<'none' | 'bot' | 'model' | 'admin'>('none');
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [actionTarget, setActionTarget] = useState<MsgActionTarget | null>(null);
@@ -153,7 +154,9 @@ export function MobileBotsView(): JSX.Element {
   const {
     activeBotId, timelineEntries, runningTurns, loadingMessages, errorMessage, sendMessage, stopSessionById,
   } = useChatStore();
-  const composerAtt = useComposerAttachments(selectedBotId.length === 0);
+  const [draft, setDraft] = composerDraft.useScopedDraft(selectedBotId, '');
+  const [quotedMsg, setQuotedMsg] = composerDraft.useScopedDraft<QuotedMessageRef | null>(selectedBotId, null);
+  const composerAtt = useComposerAttachments(selectedBotId.length === 0, selectedBotId);
 
 
   // 2. 派生当前生效模型、引用跳转映射表并管理高亮定时器与自动滚底副作用
@@ -179,7 +182,9 @@ export function MobileBotsView(): JSX.Element {
   if (cleanKw) filteredModels = modelOpts.filter((o) => o.label.toLowerCase().includes(cleanKw));
 
   useEffect(() => { if (drawer !== 'model') setModelKw(''); }, [drawer]);
-  useEffect(() => { setQuotedMsg(null); setActionTarget(null); }, [virtuosoKey]);
+  useEffect(() => { setActionTarget(null); }, [virtuosoKey]);
+  const visibleAtBottom = !showScrollBottom && drawer === 'none' && !loadingMessages;
+  focusHelpers.useVisibleChat(selectedBotId, visibleAtBottom);
   useEffect(() => {
     if (!pendingBottomRef.current || timelineEntries.length === 0) return undefined;
     pendingBottomRef.current = false;
@@ -199,11 +204,14 @@ export function MobileBotsView(): JSX.Element {
     if (!clean || !selectedBotId) return;
     let text = clean;
     if (overrideText === undefined && quotedMsg !== null) {
-      text = `${buildQuotedMessagePrefix({ quote: quotedMsg })}${clean}`; setQuotedMsg(null);
+      text = `${buildQuotedMessagePrefix({ quote: quotedMsg })}${clean}`;
     }
-    if (overrideText === undefined) { setDraft(''); composerAtt.clearAttachments(); }
     pendingBottomRef.current = true;
-    await sendMessage({ botId: selectedBotId, botName, model: activeModel.trim() || undefined, text });
+    const accepted = await sendMessage({ botId: selectedBotId, botName, model: activeModel.trim() || undefined, text });
+    if (!accepted || overrideText !== undefined) return;
+    setDraft((current) => current === draft ? '' : current);
+    setQuotedMsg((current) => current === quotedMsg ? null : current);
+    for (const item of composerAtt.pendingAttachments) composerAtt.removeAttachment(item.attachment.id);
   };
   const inspectTrace = (sessionId: string, model?: string, isRunning?: boolean): void => jumpToWorkspaceSessionTrace({
     sessionId, workspaceId: botWorkspace, botId: selectedBotId, model, isRunning, openTrace: true,
@@ -250,7 +258,7 @@ export function MobileBotsView(): JSX.Element {
             onClick={() => setDrawer('admin')} icon={<I.SettingOutlined />} /></div>
       </div>
       {errorMessage && <div className="jb-m-alert-wrap"><Alert type="error" showIcon message={errorMessage} /></div>}
-      <div className="jb-m-bots-stream-wrap">
+      <div className="jb-m-bots-stream-wrap" data-chat-stream={selectedBotId} data-at-bottom={visibleAtBottom}>
         {loadingMessages && timelineEntries.length === 0 && <MobileCenterSpin text="正在加载历史对话记录…" />}
         {!loadingMessages && timelineEntries.length === 0 && (
           <div className="jb-m-welcome">
@@ -285,7 +293,8 @@ export function MobileBotsView(): JSX.Element {
       </div>
       <footer className="jb-m-composer">
         <ReplyQuoteBar quote={quotedMsg} onClear={() => setQuotedMsg(null)} />
-        <MobileComposerInput att={composerAtt} value={draft} disabled={selectedBotId.length === 0} canSend={canSend}
+        <MobileComposerInput key={selectedBotId} att={composerAtt} value={draft}
+          disabled={selectedBotId.length === 0} canSend={canSend}
           placeholder={`向 ${botName} 发送消息…`} richPlaceholder={`向 ${botName} 编写富文本、传图或挂附件…`}
           sendAriaLabel="发送消息" onChange={setDraft} onSubmit={() => void handleSubmit()} />
       </footer>
@@ -315,7 +324,7 @@ export function MobileBotsView(): JSX.Element {
             },
           }))}</div>
       </MobileBottomSheet>
-      <MobileBotAdminDrawer open={drawer === 'admin'} onClose={() => setDrawer('none')} />
+      <MobileBotAdminDrawer key={selectedBotId} open={drawer === 'admin'} onClose={() => setDrawer('none')} />
       <MobileActionSheet open={actionTarget !== null} title="消息快捷操作" subtitle={actionTarget?.senderLabel}
         items={actionItems} onClose={() => setActionTarget(null)} />
     </section>

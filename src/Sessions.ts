@@ -43,6 +43,7 @@ export class Sessions extends cordis.Service {
       { name: 'list', kind: 'method', description: '列出内存中全部会话的状态行快照' },
       { name: 'listInstances', kind: 'method', description: '按可选条件只读筛选内存会话实例列表（不污染 LRU）' },
       { name: 'listRunning', kind: 'method', description: '列出运行中会话：按机器人过滤 running 会话（可排除自身）' },
+      { name: 'stopAllAndDrain', kind: 'method', description: '停止并等待运行中会话收尾' },
       { name: 'stopAllRunning', kind: 'method', description: '批量停止当前全部处于运行中的内存会话' },
       { name: 'getLogPath', kind: 'method', description: '查询指定会话对应的切片日志绝对路径' },
       { name: 'setArchived', kind: 'method', description: '设置会话归档隐藏或恢复状态并同步落盘' },
@@ -51,6 +52,7 @@ export class Sessions extends cordis.Service {
     ],
   };
 
+  private draining = false;
   private readonly bus: Bus;                                            /** 总线显式门面实例 */
   private readonly sessionRecords = new Map<string, flow.Session>();    /** 内存会话 LRU 缓存表 */
   private readonly maxCachedSessions: number;                           /** 最大缓存条数 */
@@ -70,20 +72,24 @@ export class Sessions extends cordis.Service {
 
   /** 创建或复用内存会话实例，并按容量上限清理最旧空闲会话。 */
   create(options?: types.CreateSessionOptions): flow.Session {
+    if (this.draining) throw new Error('服务正在停机');
     const id = options?.id?.trim() || recordUtils.generateId20();
     const existing = this.get(id);
     if (existing) {
-      if (options?.model !== undefined) existing.row.model = options.model;
+      if (options?.model && !options.seed) existing.queueTurnSettings({ model: options.model });
       return existing;
     }
     const row = details.构造初始会话行({ id, options });
     const created = new flow.Session({ bus: this.bus, row });
-    if (options?.seed?.messages) created.messages.push(...options.seed.messages);
+    if (options?.seed?.messages) {
+      for (const item of options.seed.messages) created.messages.push(item);
+    }
     this.sessionRecords.set(id, created);
     if (this.sessionRecords.size > this.maxCachedSessions) {
       for (const [key, session] of this.sessionRecords) {
         if (this.sessionRecords.size <= this.maxCachedSessions) break;
-        if (session.row.state !== 'running' && !session.loopRunning && !session.appendMessages.length) {
+        if (session.pinnedUntilMs > Date.now() || session.deleted) continue;
+        if (!session.hasActiveOrPendingRun && !session.appendMessages.length) {
           this.sessionRecords.delete(key);
         }
       }
@@ -152,7 +158,7 @@ export class Sessions extends cordis.Service {
     if (typeof reason === 'string' && reason.trim().length > 0) stopReason = reason.trim();
     let stoppedCount = 0;
     for (const session of this.sessionRecords.values()) {
-      if (session.row.state !== 'running' || session.row.archived === true) continue;
+      if (!session.hasActiveOrPendingRun || session.row.archived === true) continue;
       try {
         session.stop(stopReason);
         stoppedCount += 1;
@@ -161,6 +167,21 @@ export class Sessions extends cordis.Service {
       }
     }
     return stoppedCount;
+  }
+
+  /** 停机时先拦截新会话并取消预约，限时等待各轮的持久化通知发出。 */
+  async stopAllAndDrain(reason = '服务停机', timeoutMs = 3000): Promise<void> {
+    this.draining = true;
+    this.stopAllRunning(reason);
+    const active = [...this.sessionRecords.values()].filter((session) => session.hasActiveOrPendingRun);
+    if (!active.length) return;
+    const limit = Promise.withResolvers<void>();
+    const timer = setTimeout(limit.resolve, timeoutMs);
+    try {
+      await Promise.race([Promise.all(active.map((session) => session.waitSettled())), limit.promise]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** 查询指定会话对应的单会话切片日志文件绝对路径。 */
@@ -185,12 +206,14 @@ export class Sessions extends cordis.Service {
   }
 
   /** 停止并从内存缓存与切片追踪器中彻底移除指定会话（供物理删除接口调用）。 */
-  evict(sessionId: string): boolean {
+  async evict(sessionId: string): Promise<boolean> {
     const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
     if (cleanId.length === 0) return false;
     const cached = this.sessionRecords.get(cleanId);
-    if (cached !== undefined && cached.row.state === 'running') {
-      try { cached.stop('会话已物理删除'); } catch { /* 忽略已中止异常 */ }
+    if (cached) {
+      cached.deleted = true;
+      if (cached.hasActiveOrPendingRun && !cached.row.archived) cached.stop('会话已物理删除');
+      await cached.waitSettled();
     }
     this.bus.trace.sessions.forgetSession(cleanId);
     return this.sessionRecords.delete(cleanId);

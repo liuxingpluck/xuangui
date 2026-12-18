@@ -16,6 +16,7 @@ import * as decisionPlugin from '../../src/plugins/decision/Index.ts';
 import * as modelRunnerPlugin from '../../src/plugins/model-runner/Index.ts';
 import * as modelTreePlugin from '../../src/plugins/model-tree/Index.ts';
 import * as schedulerPlugin from '../../src/plugins/scheduler/Index.ts';
+import * as screenGuidePlugin from '../../src/plugins/screen-guide/Index.ts';
 import * as sessionStorePlugin from '../../src/plugins/session-store/Index.ts';
 import * as storePlugin from '../../src/plugins/store/Index.ts';
 import * as voiceAsrPlugin from '../../src/plugins/voice-asr/Index.ts';
@@ -27,6 +28,7 @@ import type { ModuleManifest } from '../../src/types/Types.ts';
 import * as coreProbes from './CoreRuntimeProbes.ts';
 import * as feishuAuditProbes from './FeishuAndAuditProbes.ts';
 import type { ProbeInput } from './ProbeHarness.ts';
+import * as releaseProbes from './ReleaseAndFsProbes.ts';
 import * as shareRoutesProbes from './ShareRoutesProbes.ts';
 import * as toolsTraceProbes from './ToolsAndTraceProbes.ts';
 import * as webExtProbes from './WebVgrAndExtProbes.ts';
@@ -38,11 +40,13 @@ import * as wsFeatureProbes from './WorkspaceFeatureProbes.ts';
 export const BARE_SERVICE_NAMES: readonly string[] = [
   'resources', 'tools', 'sessions', 'builtinTools', 'model', 'store', 'sessionStore',
   'webApi', 'bots', 'feishu', 'workspaces', 'checklist', 'scheduler', 'decision', 'voiceAsr', 'modelTree',
+  'screenGuide',
 ];
 
 export const EXPECTED_CORE_MANIFEST_NAMES: readonly string[] = [
   'resources', 'tools', 'sessions', 'builtin-tools', 'store', 'session-store',
-  'model-runner', 'bots', 'workspaces', 'checklist', 'scheduler', 'voice-asr', 'decision', 'model-tree', 'ch_web_api', 'app',
+  'model-runner', 'bots', 'workspaces', 'checklist', 'scheduler', 'voice-asr', 'decision',
+  'model-tree', 'screen-guide', 'ch_web_api', 'app',
 ];
 
 
@@ -69,6 +73,7 @@ export function buildStaticCheckCatalog(): {
     ['plugins/voice-asr/Index.ts', voiceAsrPlugin.VoiceAsr.manifest],
     ['plugins/decision/Index.ts', decisionPlugin.Decision.manifest],
     ['plugins/model-tree/Index.ts', modelTreePlugin.ModelTree.manifest],
+    ['plugins/screen-guide/Index.ts', screenGuidePlugin.ScreenGuide.manifest],
     ['plugins/ch_web_api/Index.ts', webApiPlugin.WebApiChannel.manifest],
     ['plugins/ch_feishu/Index.ts', feishuPlugin.ChFeishu.manifest],
     ['flow/A1_Main.ts', mainEntry.APP_MANIFEST],
@@ -117,8 +122,23 @@ export async function runAllProbeSuites(params: ProbeInput): Promise<void> {
     () => webExtProbes.检查阶段一扩展能力(params),
     () => webExtProbes.检查Antigravity双池额度探测(params),
     () => toolsTraceProbes.检查111父子层级与离线运行时探针(params),
+    () => releaseProbes.检查发布与文件预览(params),
     () => shareRoutesProbes.检查开放目录接口闭环(params),
     () => webExtProbes.检查模型树独立插件闭环(params),
   ];
-  for (const run of suites) await run();
+  const originalFetch = globalThis.fetch;
+  const isolatedFetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const url = input instanceof Request ? new URL(input.url) : new URL(input);
+    if (url.hostname !== '127.0.0.1' && url.hostname !== 'localhost' && url.hostname !== '[::1]') {
+      throw new Error('离线探针禁止访问外网');
+    }
+    if (url.port === '3425' || url.port === '30188') return Response.json({ ok: true });
+    return originalFetch(input, init);
+  };
+  globalThis.fetch = Object.assign(isolatedFetch, originalFetch);
+  try {
+    for (const run of suites) await run();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 }

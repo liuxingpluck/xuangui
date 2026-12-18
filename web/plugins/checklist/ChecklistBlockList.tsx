@@ -74,11 +74,15 @@ export function ChecklistBlockList(props: ChecklistBlockListProps): JSX.Element 
     setEdit((p) => ({ ...p, saving: true }));
     try {
       await updateBlock({ itemId: props.item.id, blockId: edit.id, title: edit.title.trim(), content: clean });
-      setEdit({ id: '', title: '', content: '', saving: false });
+      setEdit((current) => {
+        if (current.id !== edit.id) return current;
+        if (current.title !== edit.title || current.content !== edit.content) return { ...current, saving: false };
+        return { id: '', title: '', content: '', saving: false };
+      });
       void antdMsg.success('已保存进展记录修改');
     } catch (err: unknown) {
       void antdMsg.error(extractErrorMessage({ err }));
-      setEdit((p) => ({ ...p, saving: false }));
+      setEdit((p) => p.id === edit.id ? { ...p, saving: false } : p);
     }
   };
 
@@ -131,6 +135,7 @@ export function ChecklistBlockList(props: ChecklistBlockListProps): JSX.Element 
             const roleIcon = isAi ? <RobotOutlined /> : <UserOutlined />;
             const roleColor = isAi ? 'cyan' : 'blue';
             const onStart = (): void => {
+              if (edit.saving) return;
               setEdit({ id: block.id, title: block.title, content: block.content, saving: false });
             };
             return (
@@ -147,7 +152,7 @@ export function ChecklistBlockList(props: ChecklistBlockListProps): JSX.Element 
                     {timeText.length > 0 && <span className="jb-chk-block-card__time">{timeText}</span>}
                     {!isAi && !isEd && (
                       <>
-                        <Button
+                        <Button disabled={edit.saving}
                           type="text" size="small" icon={<EditOutlined />} aria-label="编辑此条进展记录" onClick={onStart}
                         />
                         <Popconfirm

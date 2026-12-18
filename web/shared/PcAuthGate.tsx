@@ -7,6 +7,7 @@
 import * as antdIcons from '@ant-design/icons';
 import * as antd from 'antd';
 import * as react from 'react';
+import * as logger from '../core/Logger.ts';
 import * as errorUtils from '../utils/CommonUtils.ts';
 import * as uiStore from '../stores/UiStore.ts';
 
@@ -37,7 +38,7 @@ export function PcAuthGate(props: { readonly onAuthenticated: () => void }): rea
       <main className="jb-auth-shell" aria-label="正在校验访问权限">
         <div className="jb-auth-card jb-auth-card--checking">
           <div className="jb-auth-card__logo" aria-hidden="true">
-            <img src="./avatars/brand-icon.png" alt="" className="jb-brand-icon-img" />
+            <img src={logger.resolveApiRequestPath('avatars/brand-icon.png')} alt="" className="jb-brand-icon-img" />
           </div>
           <h1 className="jb-auth-card__title">玄圭 AI</h1>
           <div className="jb-auth-card__checking-row">
@@ -54,7 +55,7 @@ export function PcAuthGate(props: { readonly onAuthenticated: () => void }): rea
       <section className="jb-auth-card">
         <div className="jb-auth-card__head">
           <div className="jb-auth-card__logo" aria-hidden="true">
-            <img src="./avatars/brand-icon.png" alt="" className="jb-brand-icon-img" />
+            <img src={logger.resolveApiRequestPath('avatars/brand-icon.png')} alt="" className="jb-brand-icon-img" />
           </div>
           <div>
             <h1 className="jb-auth-card__title">玄圭 AI 控制台</h1>
@@ -68,7 +69,8 @@ export function PcAuthGate(props: { readonly onAuthenticated: () => void }): rea
 
         <form className="jb-auth-card__form" onSubmit={(ev) => void handleSubmit(ev)}>
           <label className="jb-auth-card__label" htmlFor="jb-pc-token-input">访问令牌（Bearer Token）</label>
-          <antd.Input.Password id="jb-pc-token-input" size="large" autoFocus autoComplete="current-password"
+          <antd.Input.Password id="jb-pc-token-input" size="large" autoFocus
+            data-sensitive="true" autoComplete="current-password"
             placeholder="输入或粘贴 server.token 访问令牌…" value={tokenInput}
             onChange={(ev) => {
               if (authError) clearAuthError();
@@ -83,6 +85,14 @@ export function PcAuthGate(props: { readonly onAuthenticated: () => void }): rea
           <antd.Button type="primary" htmlType="submit" size="large" block loading={authSubmitting}
             icon={<antdIcons.LoginOutlined />} className="jb-auth-card__submit">验证并进入</antd.Button>
         </form>
+
+        <button type="button" className="jb-auth-card__dl-link" onClick={() => {
+          errorUtils.syncDeepLinkToUrl({ nav: 'downloads' });
+          uiStore.useUiStore.getState().setActiveNav({ nav: 'downloads' });
+        }}>
+          <antdIcons.CloudDownloadOutlined />
+          <span>前往客户端下载中心（Windows / macOS / Android APK）</span>
+        </button>
 
         <div className="jb-auth-card__hint">
           本机回环（127.0.0.1）访问无需输入令牌；填完提交即刻解锁，任意接口返回 401 时自动回到本门禁。

@@ -499,7 +499,7 @@ export class SessionReadableDocManager {
         state.lastPromptRelPath = fileRel;
         state.lastPromptStep = snap.step;
       }
-      this.docStates.set(sessionId, state);
+      recordUtils.setBoundedMap(this.docStates, sessionId, state, 256);
     }
     return { dayDir, promptsDir, state };
   }

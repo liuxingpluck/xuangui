@@ -1,6 +1,6 @@
 /**
- * 玄圭 AI 机器人管理抽屉与新建/群聊弹窗聚合模块（BotModals）：
- * 1. BotConfigDrawer：点击顶栏机器人滑出的右侧按需管理面板（基础配置 + 提示词编辑 + 定时任务 + 渠道与 Webhook）；
+ * 玄圭 AI 机器人管理弹窗与新建/群聊弹窗聚合模块（BotModals）：
+ * 1. BotConfigDrawer：默认居中、可自由拖动的机器人管理弹框（基础配置 + 提示词编辑 + 定时任务 + 渠道与 Webhook）；
  * 2. CreateBotModal：新建机器人 / 接入外部 Agent 弹窗（直连模型 / 外置中继 / 出站 Webhook 三模式）；
  * 3. GroupRoomModal：类微信勾选式多 AI 群聊新建与成员配置弹窗。
  */
@@ -8,10 +8,14 @@ import * as I from '@ant-design/icons';
 import {
   App, Button, Checkbox, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Spin, Tag, Tooltip,
 } from 'antd';
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type JSX, type ReactNode } from 'react';
+import {
+  useEffect, useLayoutEffect, useMemo, useRef, useState,
+  type ChangeEvent, type CSSProperties, type JSX, type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent, type ReactNode,
+} from 'react';
+import { createPortal } from 'react-dom';
 import * as apiClient from '../../core/ApiClient.ts';
 import { ModelSearchSelect } from '../../shared/ModelSearchSelect.tsx';
-import { buildPaneResizerProps, usePaneResize } from '../../shared/PaneResizeHook.ts';
 import { useBotStore } from '../../stores/BotStore.ts';
 import { useWorkspaceStore } from '../../stores/WorkspaceStore.ts';
 import type * as types from '../../types/Types.ts';
@@ -56,7 +60,7 @@ function TextField(props: {
   };
   let ctrl: JSX.Element;
   if (props.kind === 'textarea') ctrl = <Input.TextArea {...base} autoSize={props.autoSize} />;
-  else if (props.kind === 'password') ctrl = <Input.Password {...base} />;
+  else if (props.kind === 'password') ctrl = <Input.Password data-sensitive="true" {...base} />;
   else ctrl = <Input {...base} maxLength={props.maxLength} />;
   return <FormField variant={props.variant} label={props.label} extraClass={props.extraClass}>{ctrl}</FormField>;
 }
@@ -134,14 +138,38 @@ function buildMemberFromBot(bot: types.BotProfile, existing?: apiClient.GroupMem
 }
 
 
-// ======================================= 2. 机器人专属配置管理抽屉（BotConfigDrawer） =======================================
+// ======================================= 2. 机器人专属配置管理弹框（BotConfigDrawer） =======================================
 
-/** 渲染机器人区右侧专属按需管理面板（基础配置 + 定时任务 + 渠道与 Webhook）。 */
-export function BotConfigDrawer(props: { readonly open: boolean; readonly onClose: () => void }): JSX.Element | null {
+const MODAL_EDGE_PAD = 10;
+
+function clampCfgModalPos(
+  x: number, y: number, w: number, h: number,
+): { readonly x: number; readonly y: number } {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const maxX = Math.max(MODAL_EDGE_PAD, vw - w - MODAL_EDGE_PAD);
+  const maxY = Math.max(MODAL_EDGE_PAD, vh - h - MODAL_EDGE_PAD);
+  return {
+    x: Math.max(MODAL_EDGE_PAD, Math.min(maxX, Math.round(x))),
+    y: Math.max(MODAL_EDGE_PAD, Math.min(maxY, Math.round(y))),
+  };
+}
+
+function computeCenteredCfgModalPos(w: number, h: number): { readonly x: number; readonly y: number } {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  return clampCfgModalPos(Math.round((vw - w) / 2), Math.round((vh - h) / 2), w, h);
+}
+
+/** 渲染默认居中、可自由拖动的机器人管理弹框（基础配置 + 定时任务 + 渠道与 Webhook）。 */
+export function BotConfigDrawer(props: {
+  readonly open: boolean; readonly onClose: () => void;
+}): JSX.Element | null {
   const { message: antdMsg } = App.useApp();
   const { bots, models, selectedBotId, loadBots } = useBotStore();
   const { workspaces, loadWorkspaces } = useWorkspaceStore();
   const selectedBot = useMemo(() => bots.find((item) => item.id === selectedBotId), [bots, selectedBotId]);
+  const activeBotKey = selectedBot?.id ?? '';
 
   const [draft, setDraft] = useState<BotConfigDraft>({
     name: '', model: '', workspace: 'default', systemPrompt: '', relayWorker: '',
@@ -151,13 +179,81 @@ export function BotConfigDrawer(props: { readonly open: boolean; readonly onClos
   const [saving, setSaving] = useState(false);
   const [feishuApps, setFeishuApps] = useState<readonly types.FeishuAppStatus[]>([]);
   const [promptModal, setPromptModal] = useState({ path: '', text: '', loading: false, saving: false });
+  const [modalPos, setModalPos] = useState<{ readonly x: number; readonly y: number } | null>(null);
+  const [dragging, setDragging] = useState(false);
   const promptSeqRef = useRef(0);
   const syncedRef = useRef({ open: false, botId: '' });
+  const modalRef = useRef<HTMLElement | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const wasOpenRef = useRef(false);
+  const promptPathRef = useRef('');
+  promptPathRef.current = promptModal.path;
+  const onCloseRef = useRef(props.onClose);
+  onCloseRef.current = props.onClose;
 
-  const drawerResize = usePaneResize({
-    storageKey: 'jb:bot-config-pane:width', defaultWidth: 420, minWidth: 340,
-    getMaxWidth: () => Math.max(560, Math.min(860, Math.floor(window.innerWidth * 0.65))), edge: 'left',
-  });
+  const measureModalSize = (): { readonly w: number; readonly h: number } => {
+    const el = modalRef.current;
+    if (!el) {
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+      return { w: Math.min(580, vw - 28), h: Math.min(Math.round(vh * 0.84), 760) };
+    }
+    const rect = el.getBoundingClientRect();
+    return {
+      w: el.offsetWidth || Math.round(rect.width),
+      h: el.offsetHeight || Math.round(rect.height),
+    };
+  };
+
+  useLayoutEffect(() => {
+    if (!props.open || activeBotKey.length === 0) {
+      wasOpenRef.current = false;
+      dragCleanupRef.current?.();
+      setDragging(false);
+      setModalPos(null);
+      return undefined;
+    }
+    const el = modalRef.current;
+    if (!el) return undefined;
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      const { w, h } = measureModalSize();
+      setModalPos(computeCenteredCfgModalPos(w, h));
+    }
+    const reclamp = (): void => {
+      const { w, h } = measureModalSize();
+      setModalPos((prev) => {
+        if (prev === null) return computeCenteredCfgModalPos(w, h);
+        const clamped = clampCfgModalPos(prev.x, prev.y, w, h);
+        if (clamped.x === prev.x && clamped.y === prev.y) return prev;
+        return clamped;
+      });
+    };
+    window.addEventListener('resize', reclamp);
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(reclamp);
+      ro.observe(el);
+    }
+    return () => {
+      window.removeEventListener('resize', reclamp);
+      ro?.disconnect();
+    };
+  }, [props.open, activeBotKey]);
+
+  useEffect(() => {
+    if (!props.open || activeBotKey.length === 0) return undefined;
+    const onKeyDown = (ev: KeyboardEvent): void => {
+      if (ev.key !== 'Escape' || ev.isComposing || ev.defaultPrevented) return;
+      if (promptPathRef.current.length > 0) return;
+      ev.preventDefault();
+      onCloseRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [props.open, activeBotKey]);
+
+  useEffect(() => () => dragCleanupRef.current?.(), []);
 
   const handleOpenPromptFile = async (relPath: string): Promise<void> => {
     const mySeq = ++promptSeqRef.current;
@@ -244,32 +340,100 @@ export function BotConfigDrawer(props: { readonly open: boolean; readonly onClos
       await apiClient.patchBotConfig({
         botId: selectedBot.id, ...clean, systemPrompt: draft.systemPrompt, feishuOpenIds: draft.feishuOpenIds,
       });
-      setD(clean); await loadBots({ silent: true }); void antdMsg.success('配置已保存生效');
+      if (useBotStore.getState().selectedBotId === selectedBot.id) {
+        // 草稿对象每次编辑都换引用，只确认这次提交的快照。
+        setDraft((current) => current === draft ? { ...current, ...clean } : current);
+      }
+      await loadBots({ silent: true });
+      void antdMsg.success(`已保存 ${clean.name} 的配置`);
     } catch (err: unknown) {
       void antdMsg.error(extractErrorMessage({ err, fallback: '保存机器人配置失败' }));
     } finally { setSaving(false); }
   };
 
-  const paneClass = drawerResize.isResizing ? 'jb-bot-config-pane is-resizing' : 'jb-bot-config-pane';
+  const handleHeaderDoubleClick = (ev: ReactMouseEvent<HTMLElement>): void => {
+    if ((ev.target as HTMLElement).closest('button, input, textarea, a') !== null) return;
+    const { w, h } = measureModalSize();
+    setModalPos(computeCenteredCfgModalPos(w, h));
+  };
 
-  return (
-    <aside className={paneClass} style={{ width: drawerResize.width, flexBasis: drawerResize.width }}
-      aria-label="机器人专属配置与定时任务管理面板">
-      <div {...buildPaneResizerProps(drawerResize, 'left', '向左拖动加宽配置面板（双击恢复默认宽度）')} />
-      <header className="jb-bot-config-pane__header">
-        <div className="jb-bot-config-pane__title-wrap">
-          <span className="jb-bot-config-pane__avatar" aria-hidden="true">
-            <img className="jb-avatar-gif" src={resolveBotAvatarUrl({ ...selectedBot, avatar: draft.avatar })} alt="" />
-          </span>
-          <div className="jb-bot-config-pane__titles">
-            <span className="jb-bot-config-pane__title">{selectedBot.name}</span>
-            <span className="jb-bot-config-pane__sub">配置 · 定时任务 · 渠道管理</span></div>
-          {isDirty && <Tag color="warning" className="jb-tag-tight">未保存</Tag>}</div>
-        <Tooltip title="收起机器人管理面板">
-          <Button size="small" type="text" icon={<I.CloseOutlined />} aria-label="关闭机器人管理面板"
-            onClick={props.onClose} /></Tooltip></header>
+  const handleHeaderPointerDown = (ev: ReactPointerEvent<HTMLElement>): void => {
+    if (ev.button !== 0 || dragCleanupRef.current !== null) return;
+    if ((ev.target as HTMLElement).closest('button, input, textarea, a') !== null) return;
+    const el = modalRef.current;
+    if (!el) return;
+    ev.preventDefault();
+    const rect = el.getBoundingClientRect();
+    const startLeft = modalPos?.x ?? Math.round(rect.left);
+    const startTop = modalPos?.y ?? Math.round(rect.top);
+    const startX = ev.clientX;
+    const startY = ev.clientY;
+    const modalW = el.offsetWidth || Math.round(rect.width);
+    const modalH = el.offsetHeight || Math.round(rect.height);
+    const { pointerId, currentTarget } = ev;
+    currentTarget.setPointerCapture(pointerId);
+    setDragging(true);
+    const onMove = (moveEv: PointerEvent): void => {
+      if (moveEv.pointerId !== pointerId) return;
+      const next = clampCfgModalPos(
+        startLeft + (moveEv.clientX - startX),
+        startTop + (moveEv.clientY - startY),
+        modalW,
+        modalH,
+      );
+      setModalPos(next);
+    };
+    const finish = (event?: Event): void => {
+      if (event instanceof PointerEvent && event.pointerId !== pointerId) return;
+      dragCleanupRef.current = null;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      window.removeEventListener('blur', finish);
+      currentTarget.removeEventListener('lostpointercapture', finish);
+      if (currentTarget.hasPointerCapture(pointerId)) currentTarget.releasePointerCapture(pointerId);
+      setDragging(false);
+    };
+    dragCleanupRef.current = finish;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+    window.addEventListener('blur', finish);
+    currentTarget.addEventListener('lostpointercapture', finish);
+  };
 
-      <div className="jb-bot-config-pane__body">
+  if (typeof document === 'undefined') return null;
+
+  const modalClass = dragging ? 'jb-bot-cfg-modal is-dragging' : 'jb-bot-cfg-modal';
+  const headerClass = dragging ? 'jb-bot-cfg-modal__header is-dragging' : 'jb-bot-cfg-modal__header';
+  let modalStyle: CSSProperties = { left: '50%', top: '50%', transform: 'translate(-50%, -50%)' };
+  if (modalPos !== null) modalStyle = { left: modalPos.x, top: modalPos.y };
+  const avatarUrl = resolveBotAvatarUrl({ ...selectedBot, avatar: draft.avatar });
+
+  return createPortal(
+    <>
+      <div className="jb-bot-cfg-backdrop" aria-hidden="true"
+        onClick={(ev) => {
+          if (ev.target === ev.currentTarget && !isDirty && !saving) props.onClose();
+        }} />
+      <section ref={modalRef} className={modalClass} style={modalStyle}
+        role="dialog" aria-modal="true" aria-label="机器人专属配置与定时任务管理弹窗">
+        <header className={headerClass} title="按住拖动弹框位置（双击恢复居中）"
+          onPointerDown={handleHeaderPointerDown} onDoubleClick={handleHeaderDoubleClick}>
+          <div className="jb-bot-config-pane__title-wrap">
+            <I.HolderOutlined className="jb-bot-cfg-modal__grip" aria-hidden="true" />
+            <span className="jb-bot-config-pane__avatar" aria-hidden="true">
+              <img className="jb-avatar-gif" src={avatarUrl} alt="" />
+            </span>
+            <div className="jb-bot-config-pane__titles">
+              <span className="jb-bot-config-pane__title">{selectedBot.name}</span>
+              <span className="jb-bot-config-pane__sub">配置 · 定时任务 · 渠道管理</span></div>
+            {isDirty && <Tag color="warning" className="jb-tag-tight">未保存</Tag>}</div>
+          <Tooltip title="关闭机器人管理弹窗">
+            <Button size="small" type="text" icon={<I.CloseOutlined />} aria-label="关闭机器人管理弹窗"
+              onClick={props.onClose} /></Tooltip></header>
+
+        <div className="jb-bot-cfg-modal__body">
         <section className="jb-bot-cfg-section" aria-label="机器人基础配置">
           <div className="jb-bot-cfg-section__head">
             <span className="jb-bot-cfg-section__title">
@@ -324,18 +488,19 @@ export function BotConfigDrawer(props: { readonly open: boolean; readonly onClos
                     <I.FileMarkdownOutlined /><span>{filePath}</span></button></Tooltip>
               ))}</div></div></section>
 
-        <BotSchedulerSection botId={selectedBot.id} defaultWorkspace={draft.workspace} workspaces={workspaces} />
+        <BotSchedulerSection key={selectedBot.id} botId={selectedBot.id}
+          defaultWorkspace={draft.workspace} workspaces={workspaces} />
         <BotChannelsSection botId={selectedBot.id} feishuBinding={selectedBot.feishu} feishuApps={feishuApps}
           relayWorker={draft.relayWorker} webhooks={draft.webhooks} feishuOpenIds={draft.feishuOpenIds}
           onChangeRelayWorker={(relayWorker) => setD({ relayWorker })}
           onChangeWebhooks={(webhooks) => setD({ webhooks })}
           onChangeFeishuOpenIds={(feishuOpenIds) => setD({ feishuOpenIds })} /></div>
 
-      <footer className="jb-bot-config-pane__footer">
-        <Button size="small" disabled={!isDirty || saving}
-          onClick={() => setDraft(buildInitialDraft(selectedBot))}>还原改动</Button>
-        <Button size="small" type="primary" icon={<I.SaveOutlined />} loading={saving}
-          onClick={() => void handleSaveConfig()}>保存配置</Button></footer>
+        <footer className="jb-bot-cfg-modal__footer">
+          <Button size="small" disabled={!isDirty || saving}
+            onClick={() => setDraft(buildInitialDraft(selectedBot))}>还原改动</Button>
+          <Button size="small" type="primary" icon={<I.SaveOutlined />} loading={saving}
+            onClick={() => void handleSaveConfig()}>保存配置</Button></footer></section>
 
       <Modal open={promptModal.path.length > 0} title={`提示词文件：${promptModal.path}`} width={680}
         okText="保存修改" cancelText="关闭" confirmLoading={promptModal.saving}
@@ -347,7 +512,9 @@ export function BotConfigDrawer(props: { readonly open: boolean; readonly onClos
         {!promptModal.loading && (
           <Input.TextArea value={promptModal.text} autoSize={{ minRows: 12, maxRows: 22 }}
             style={{ fontFamily: 'monospace', fontSize: 12.5 }}
-            onChange={(ev) => setPromptModal((p) => ({ ...p, text: ev.target.value }))} />)}</Modal></aside>
+            onChange={(ev) => setPromptModal((p) => ({ ...p, text: ev.target.value }))} />)}</Modal>
+    </>,
+    document.body,
   );
 }
 

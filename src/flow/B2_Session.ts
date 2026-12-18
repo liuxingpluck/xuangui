@@ -18,6 +18,9 @@ export class Session implements types.SessionInstance {
   readonly appendMessages: types.QueuedAppendMessage[] = [];
   readonly bus: Bus;
   readonly row: types.SessionRow;
+  readonly pinnedUntilMs = Date.now() + 5000;
+  deleted = false;
+  private queuedSettings?: types.TurnSettings;
   runStartedAt = 0;
   private currentRun?: SessionRun;
   private pendingRun?: Promise<types.SessionRow>;
@@ -34,9 +37,24 @@ export class Session implements types.SessionInstance {
   get loopRunning(): boolean { return this.currentRun !== undefined; }
 
 
+  /** 停止后的清理窗口内仍可再次取消已预约的重跑。 */
+  get hasActiveOrPendingRun(): boolean {
+    return this.row.state === 'running' || this.currentRun !== undefined || this.pendingRun !== undefined;
+  }
+
+
+  /** 等待已经开始或已预约的轮次退出，保留原调用者的异常通道。 */
+  async waitSettled(): Promise<void> {
+    const running = this.currentRun?.promise;
+    const pending = this.pendingRun;
+    await Promise.allSettled([running, pending]);
+  }
+
+
   // ======================================= 运行、停止与重跑 =======================================
   /** 运行中的追加消息由 B3 接收。上轮正在退出时，所有调用者等待同一次重跑。 */
   run(): Promise<types.SessionRow> {
+    if (this.deleted) throw new Error('会话已删除');
     if (this.row.archived || this.row.state === 'archived') throw new Error('已归档会话禁止继续运行');
     const current = this.currentRun;
     if (current) {
@@ -70,6 +88,7 @@ export class Session implements types.SessionInstance {
     if (this.row.archived || this.row.state === 'archived') throw new Error('已归档会话禁止停止或修改');
     this.pendingRun = undefined;
     this.currentRun?.controller.abort();
+    this.discardQueuedSettings();
     this.row.reply = reason;
     this.bus.trace.RunWithScope({ scopeId: this.row.id, fn: () => {
       this.changeState('stopped');
@@ -94,7 +113,7 @@ export class Session implements types.SessionInstance {
     } finally {
       try {
         this.receiveQueuedMessages();
-        this.bus.Emit({
+        if (!this.deleted) this.bus.Emit({
           from: 'sessions', event: 'session/run-finished', mode: 'emit', reason: '记录实际运行路径',
           payload: {
             sessionId: this.row.id, runId: recordUtils.generateId20(), state: this.row.state,
@@ -104,6 +123,7 @@ export class Session implements types.SessionInstance {
         });
       } finally {
         this.currentRun = undefined;
+        if (!this.pendingRun) this.discardQueuedSettings();
       }
     }
     return this.row;
@@ -142,6 +162,7 @@ export class Session implements types.SessionInstance {
   // ======================================= 接收消息 =======================================
   /** 统一消息追加入口：校验非已归档状态后将消息顺序压入 appendMessages。 */
   appendMessage(input: types.AppendMessageInput): void {
+    if (this.deleted) throw new Error('会话已删除');
     if (this.row.state === 'archived' || this.row.archived === true) {
       throw new Error(`会话 ${this.row.id} 已归档，禁止追加消息`);
     }
@@ -165,6 +186,42 @@ export class Session implements types.SessionInstance {
 
 
   // ======================================= 机器人与扩展数据 =======================================
+  /** 模型步执行中只登记变更，下一步取走追问时再一起生效。 */
+  queueTurnSettings(settings: types.TurnSettings): void {
+    if (this.deleted) throw new Error('会话已删除');
+    this.queuedSettings = { ...this.queuedSettings, ...settings };
+    if (!this.loopRunning) this.applyQueuedSettings();
+  }
+
+
+  /** 未处理的提权或切换请求不能带入以后无关的轮次。收紧审批的请求仍然生效。 */
+  private discardQueuedSettings(): void {
+    if (this.queuedSettings?.executionMode === 'approve') {
+      this.queuedSettings = { executionMode: 'approve' };
+      this.applyQueuedSettings();
+    } else {
+      this.queuedSettings = undefined;
+    }
+  }
+
+
+  private applyQueuedSettings(): void {
+    const settings = this.queuedSettings;
+    this.queuedSettings = undefined;
+    if (!settings || this.deleted) return;
+    if (settings.executionMode === 'approve') {
+      this.bus.CallFn({
+        from: 'sessions', plugin: 'builtinTools', fn: 'revokeSessionAutoApproval',
+        args: [this.row.id], reason: '恢复逐条命令审核，清除会话免审授权',
+      });
+    }
+    if (settings.executionMode) this.row.meta.executionMode = settings.executionMode;
+    if (settings.thinkingEffort) this.row.meta.thinkingEffort = settings.thinkingEffort;
+    if (settings.model) this.row.model = settings.model;
+    if (settings.bot) this.switchCurrentBot(settings.bot);
+  }
+
+
   /** 切换当前处理机器人 ID，同步更新展示名称与 handledBotIds，变更时广播持久化。 */
   switchCurrentBot(input: types.SwitchCurrentBotInput): void {
     if (!details.applySwitchCurrentBot({ bus: this.bus, row: this.row, input })) return;
@@ -184,13 +241,18 @@ export class Session implements types.SessionInstance {
   /** 向 session.row.meta 写入插件自定义扩展键值对（禁止原型污染保留键）。 */
   写入扩展数据(input: types.SessionExtraDataInput): void {
     if (recordUtils.RESERVED_PROTO_KEYS.has(input.key)) throw new Error(`非法会话扩展键名：${input.key}`);
+    const changed = this.row.meta[input.key] !== input.value;
     this.row.meta[input.key] = input.value;
+    if (changed && input.key === 'agyConversationId') {
+      this.广播状态变化({ prevState: this.row.state, reason: '首次绑定或重置上游会话编号，立即同步持久化' });
+    }
   }
 
 
   // ======================================= 写入历史和广播状态 =======================================
   /** 把排队消息写入正式历史，通知存储插件。 */
   receiveQueuedMessages(): void {
+    if (this.row.state === 'running') this.applyQueuedSettings();
     const pending = this.appendMessages.splice(0);
     for (const item of pending) this.writeHistory({ role: item.role, text: item.content, timestamp: item.createdAt });
   }
@@ -198,6 +260,7 @@ export class Session implements types.SessionInstance {
 
   /** 向会话内存历史追加消息并广播 session/new-message 通知。 */
   writeHistory(newMessage: types.SessionMessage): void {
+    if (this.deleted) return;
     this.messages.push(newMessage);
     this.bus.Emit({
       from: 'sessions', event: 'session/new-message', mode: 'emit',
@@ -211,6 +274,7 @@ export class Session implements types.SessionInstance {
     readonly prevState: types.SessionState;    /** 变更前状态 */
     readonly reason: string;                   /** 变更原因 */
   }): void {
+    if (this.deleted) return;
     this.bus.Emit({
       from: 'sessions', event: 'session/change', mode: 'emit',
       payload: { session: this, prevState: input.prevState }, reason: input.reason,
@@ -220,6 +284,7 @@ export class Session implements types.SessionInstance {
 
   /** 切换会话状态并在状态变化时广播 session/change 通知。 */
   changeState(nextState: types.SessionState): void {
+    if (this.deleted) return;
     const prevState = this.row.state;
     if (prevState === nextState) return;
     this.row.state = nextState;
@@ -270,6 +335,116 @@ export function createFlowSession(input: {
       entryTrace: input.entryTrace,
     }],
     reason: input.reason,
+  });
+}
+
+
+// ======================================= 从内存或持久化历史恢复会话 =======================================
+type RestoreResult =
+  | { ok: true; session: types.SessionInstance }
+  | { ok: false; statusCode: number; error: string };
+
+interface RestoreInput {
+  bus: Bus;                       /** 总线实例 */
+  from: 'bots' | 'ch_web_api';    /** 调用模块 */
+  sessionId: string;              /** 会话编号 */
+}
+
+const restoring = new WeakMap<Bus, Map<string, Promise<RestoreResult>>>();
+
+
+/** 同一应用对同一编号只恢复一次，防止晚到的旧快照覆盖新设置。建议英文 resolveSession。 */
+export async function 恢复会话(input: RestoreInput): Promise<RestoreResult> {
+  const { bus, sessionId } = input;
+  let tasks = restoring.get(bus);
+  if (!tasks) {
+    tasks = new Map();
+    restoring.set(bus, tasks);
+  }
+  const running = tasks.get(sessionId);
+  if (running) return running;
+  const task = restoreOnce(input);
+  tasks.set(sessionId, task);
+  try {
+    return await task;
+  } finally {
+    tasks.delete(sessionId);
+  }
+}
+
+
+async function restoreOnce({ bus, from, sessionId }: RestoreInput): Promise<RestoreResult> {
+  const cached = bus.CallFn({
+    from, plugin: 'sessions', fn: 'get', args: [sessionId], reason: '优先读取运行中的会话实例',
+  });
+  if (cached) return { ok: true, session: cached };
+  const online = bus.CallFn({
+    from, plugin: 'resources', fn: 'isPluginOnline', args: ['session-store'], reason: '确认能否载入历史会话',
+  });
+  const missing = { ok: false, statusCode: 404, error: 'session_not_found' } as const;
+  if (!online) return missing;
+  const detail = await bus.CallFn({
+    from, plugin: 'sessionStore', fn: 'getSessionDetail', args: [{ sessionId, limit: 0 }], reason: '读取会话与消息历史',
+  });
+  if (!detail) return missing;
+  if (detail.archived || detail.state === 'archived') {
+    return { ok: false, statusCode: 409, error: '会话已归档，禁止继续追加消息' };
+  }
+
+
+  const restoredMeta: Record<string, unknown> = { ...detail.meta };
+  for (const key of details.TRANSIENT_EXTERNAL_META_KEYS) delete restoredMeta[key];
+  if (detail.botId.length > 0) restoredMeta.botId = detail.botId;
+  if (detail.botName.length > 0) restoredMeta.botName = detail.botName;
+  const effectiveWs = recordUtils.readNonEmptyText({ value: detail.workspaceId, fallback: detail.workspace });
+  if (effectiveWs.length > 0) {
+    restoredMeta.workspace = effectiveWs;
+    restoredMeta.workspaceId = effectiveWs;
+  }
+  if (detail.channel.length > 0) restoredMeta.channel = detail.channel;
+  const restoredEffort = recordUtils.normalizeThinkingEffort({
+    value: detail.thinkingEffort ?? detail.meta.thinkingEffort,
+  });
+  restoredMeta.thinkingEffort = restoredEffort;
+
+  const session = bus.CallFn({
+    from, plugin: 'sessions', fn: 'create',
+    args: [{
+      id: detail.id, kind: detail.kind, model: detail.model, thinkingEffort: restoredEffort,
+      originBotId: detail.originBotId, currentBotId: detail.currentBotId,
+      handledBotIds: detail.handledBotIds, meta: restoredMeta,
+      seed: {
+        state: detail.state, steps: detail.steps, reply: detail.reply,
+        title: detail.title, titleSource: detail.titleSource,
+        archived: detail.archived, archivedAt: detail.archivedAt, thinkingEffort: restoredEffort,
+        originBotId: detail.originBotId, currentBotId: detail.currentBotId,
+        handledBotIds: detail.handledBotIds, messages: detail.transcript,
+      },
+    }],
+    reason: '按历史轨迹恢复同一会话',
+  });
+  return { ok: true, session };
+}
+
+
+/** 向合成审计会话（如分配对话）写入 user/assistant 问答对并收敛至 done 态（经 sessionStore 真实落盘）。 */
+export function finalizeSyntheticSession(input: {
+  readonly session: types.SessionInstance;    /** 目标合成会话实例 */
+  readonly userText: string;                  /** 入站审计输入摘要 */
+  readonly assistantText: string;             /** 审计决策结论 Markdown */
+}): void {
+  const { session, userText, assistantText } = input;
+  if (!(session instanceof Session)) return;
+  const nowMs = Date.now();
+  session.bus.trace.RunWithScope({
+    scopeId: session.row.id,
+    fn: () => {
+      session.writeHistory({ role: 'user', text: userText, timestamp: nowMs });
+      session.writeHistory({ role: 'assistant', text: assistantText, timestamp: nowMs + 1 });
+      session.row.steps = 1;
+      session.row.reply = assistantText;
+      session.changeState('done');
+    },
   });
 }
 

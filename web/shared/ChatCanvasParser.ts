@@ -10,7 +10,9 @@ import type * as canvasTypes from '../types/DomainTypes.ts';
 
 // ======================================= 常量定义与基础对象/文本测量工具 =======================================
 
-const CANVAS_CODE_LANGUAGES: ReadonlySet<string> = new Set(['jimu-canvas', 'mindmap', 'flowchart']);
+const CANVAS_CODE_LANGUAGES: ReadonlySet<string> = new Set([
+  'jimu-canvas', 'mindmap', 'flowchart', 'causal', 'causal-loop', 'mermaid',
+]);
 export const CANVAS_MIN_SCALE = 0.2;
 export const CANVAS_MAX_SCALE = 3.0;
 const INLINE_MIN_H = 300;
@@ -80,6 +82,39 @@ function measureBox(
 
 // ======================================= 画布协议 JSON 解析与规整（思维导图 / 流程图） =======================================
 
+const NEG_EDGE_RE = /^-|^−|阻碍|调节|抑制|负/u;
+const POS_EDGE_RE = /^\+|促进|增强|正/u;
+
+function inferCausalEdgePolarity(
+  rawPolarity: unknown, label: string,
+): canvasTypes.CausalEdgePolarity | undefined {
+  if (typeof rawPolarity === 'string') {
+    const p = rawPolarity.trim().toLowerCase();
+    if (p === '+' || p === 'pos' || p === 'positive' || p === '促进' || p === '增强' || p === '正') {
+      return '+';
+    }
+    if (p === '-' || p === '−' || p === 'neg' || p === 'negative' || p === '阻碍' || p === '调节'
+      || p === '抑制' || p === '负') {
+      return '-';
+    }
+  }
+  const clean = label.trim();
+  if (clean.length === 0) return undefined;
+  if (NEG_EDGE_RE.test(clean)) return '-';
+  if (POS_EDGE_RE.test(clean)) return '+';
+  return undefined;
+}
+
+function resolveFlowchartNodeKind(rawItem: Record<string, unknown>, isCausal: boolean): canvasTypes.FlowNodeKind {
+  const rawK = typeof rawItem.kind === 'string' ? rawItem.kind.trim().toLowerCase() : '';
+  if (VALID_FLOW_KINDS.has(rawK)) return rawK as canvasTypes.FlowNodeKind;
+  if (isCausal) {
+    const roleRaw = readStr(rawItem, ['causalRole', 'causal_role', 'role', 'kind']).toLowerCase();
+    if (roleRaw === 'root' || roleRaw === 'goal') return 'start';
+    if (roleRaw === 'gap' || roleRaw === 'cause_neg' || roleRaw === 'blocker') return 'decision';
+  }
+  return 'step';
+}
 /** 递归解析并规范化思维导图树节点。 */
 function normMindmapNode(
   raw: unknown, depth: number, branchIndex: number, counter: { count: number },
@@ -98,8 +133,195 @@ function normMindmapNode(
   return { id, label, depth, branchIndex, children };
 }
 
+const MERMAID_SKIP_RE = /^(?:end\s*$|direction\s+|style\s+|classDef\s+|class\s+|linkStyle\s+|click\s+)/iu;
+const MERMAID_SUBGRAPH_RE = /^subgraph\s+(?:[A-Za-z0-9_-]+\s*\[\s*"?([^"\]]+)"?\s*\]|"([^"]+)"|(.+))$/iu;
+const MERMAID_FLOW_HEAD_RE = /^(?:flowchart|graph)(?:\s+(?:TD|TB|LR|RL|BT))?\s*$/iu;
+const MERMAID_ARROW_PATTERNS: readonly { readonly re: RegExp; readonly hasLabel: boolean }[] = [
+  { re: /^(?:-->|-\.->|==>|---)\s*\|([^|]*)\|/u, hasLabel: true },
+  { re: /^--\s+([^\n]+?)\s+-->/u, hasLabel: true },
+  { re: /^-\.\s+([^\n]+?)\s+\.->/u, hasLabel: true },
+  { re: /^==\s+([^\n]+?)\s+==>/u, hasLabel: true },
+  { re: /^(?:-->|-\.->|==>|---)/u, hasLabel: false },
+];
+
+function cleanMermaidLabel(raw: string): string {
+  let text = raw.trim();
+  if ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"))) {
+    text = text.slice(1, -1).trim();
+  }
+  return text.replace(/<br\s*\/?>/giu, '\n').trim();
+}
+
+const MINDMAP_SHAPE_RE =
+  /^(?:[A-Za-z0-9_-]+\s*)?(?:\(\(([\s\S]+)\)\)|\(\[([\s\S]+)\]\)|\{\{([\s\S]+)\}\}|\[([\s\S]+)\]|\(([\s\S]+)\))$/u;
+
+function stripMindmapShape(raw: string): string {
+  const t = raw.trim();
+  const m = MINDMAP_SHAPE_RE.exec(t);
+  if (m) return cleanMermaidLabel(m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? t);
+  return cleanMermaidLabel(t);
+}
+
+function parseMermaidMindmap(rawLines: readonly string[]): canvasTypes.ChatCanvasParseResult {
+  type MutNode = { label: string; children: MutNode[] };
+  const stack: { indent: number; node: MutNode }[] = [];
+  let root: MutNode | undefined;
+  let total = 0;
+
+  for (const rawLine of rawLines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('%%') || /^mindmap\s*$/iu.test(trimmed)) continue;
+    const indent = rawLine.replace(/\t/gu, '  ').search(/\S/u);
+    const label = stripMindmapShape(trimmed);
+    if (!label || total >= 240) continue;
+    total += 1;
+    const node: MutNode = { label, children: [] };
+    if (!root) {
+      root = node;
+      stack.push({ indent, node });
+      continue;
+    }
+    while (stack.length > 1 && (stack[stack.length - 1]?.indent ?? 0) >= indent) stack.pop();
+    stack[stack.length - 1]?.node.children.push(node);
+    stack.push({ indent, node });
+  }
+  if (!root) return { ok: false, reason: 'Mermaid 思维导图缺少有效根节点' };
+
+  const counter = { count: 0 };
+  const buildSpec = (m: MutNode, depth: number, branchIndex: number): canvasTypes.MindmapNodeSpec => {
+    const id = `mm-${String(++counter.count)}`;
+    let children: canvasTypes.MindmapNodeSpec[] = [];
+    if (depth < 24) {
+      children = m.children.map((ch, idx) => {
+        const nextBranch = depth === 0 ? idx : branchIndex;
+        return buildSpec(ch, depth + 1, nextBranch);
+      });
+    }
+    return { id, label: m.label, depth, branchIndex, children };
+  };
+  const specRoot = buildSpec(root, 0, -1);
+  return { ok: true, spec: { type: 'mindmap', title: specRoot.label, root: specRoot } };
+}
+
+function parseMermaidNodeToken(raw: string): {
+  readonly id: string; readonly label: string; readonly kind: canvasTypes.FlowNodeKind; readonly explicit: boolean;
+} | undefined {
+  const clean = raw.trim().replace(/;+$/u, '').trim();
+  const idMatch = /^([A-Za-z0-9_\u4e00-\u9fa5-]+)\s*([\s\S]*)$/u.exec(clean);
+  if (!idMatch) return undefined;
+  const id = idMatch[1] ?? '';
+  const rest = (idMatch[2] ?? '').trim();
+  if (!id) return undefined;
+  if (!rest) return { id, label: id, kind: 'step', explicit: false };
+
+  let inner = rest;
+  let kind: canvasTypes.FlowNodeKind = 'step';
+  if ((rest.startsWith('([') && rest.endsWith('])')) || (rest.startsWith('((') && rest.endsWith('))'))) {
+    inner = rest.slice(2, -2);
+    kind = 'start';
+  } else if (rest.startsWith('{{') && rest.endsWith('}}')) {
+    inner = rest.slice(2, -2);
+    kind = 'decision';
+  } else if (rest.startsWith('{') && rest.endsWith('}')) {
+    inner = rest.slice(1, -1);
+    kind = 'decision';
+  } else if ((rest.startsWith('[') && rest.endsWith(']')) || (rest.startsWith('(') && rest.endsWith(')'))) {
+    inner = rest.slice(1, -1);
+  }
+  return { id, label: cleanMermaidLabel(inner) || id, kind, explicit: true };
+}
+
+function matchMermaidArrow(tail: string): { readonly len: number; readonly label: string } | undefined {
+  for (const pat of MERMAID_ARROW_PATTERNS) {
+    const m = pat.re.exec(tail);
+    if (m) return { len: m[0].length, label: pat.hasLabel ? cleanMermaidLabel(m[1] ?? '') : '' };
+  }
+  return undefined;
+}
+
+function scanMermaidChain(line: string): { readonly segments: readonly string[]; readonly labels: readonly string[] } {
+  const segments: string[] = [];
+  const labels: string[] = [];
+  let inQuote = false;
+  let depth = 0;
+  let segStart = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i] ?? '';
+    if (ch === '"' && line[i - 1] !== '\\') { inQuote = !inQuote; continue; }
+    if (inQuote) continue;
+    if (ch === '[' || ch === '(' || ch === '{') { depth += 1; continue; }
+    if ((ch === ']' || ch === ')' || ch === '}') && depth > 0) { depth -= 1; continue; }
+    if (depth > 0) continue;
+    const hit = matchMermaidArrow(line.slice(i));
+    if (!hit) continue;
+    segments.push(line.slice(segStart, i).trim());
+    labels.push(hit.label);
+    i += hit.len - 1;
+    segStart = i + 1;
+  }
+  segments.push(line.slice(segStart).trim());
+  return { segments, labels };
+}
+
+function parseMermaidFlowchart(rawLines: readonly string[]): canvasTypes.ChatCanvasParseResult {
+  const nodeMap = new Map<string, canvasTypes.FlowchartNodeSpec>();
+  const nodeOrder: string[] = [];
+  const edges: canvasTypes.FlowchartEdgeSpec[] = [];
+  let title = '';
+
+  const upsertNode = (rawSeg: string): string => {
+    const tok = parseMermaidNodeToken(rawSeg);
+    if (!tok) return '';
+    const existing = nodeMap.get(tok.id);
+    if (existing) {
+      if (tok.explicit) nodeMap.set(tok.id, { id: tok.id, label: tok.label, kind: tok.kind });
+      return tok.id;
+    }
+    if (nodeOrder.length >= 160) return '';
+    nodeOrder.push(tok.id);
+    nodeMap.set(tok.id, { id: tok.id, label: tok.label, kind: tok.kind });
+    return tok.id;
+  };
+
+  for (const rawLine of rawLines) {
+    const line = rawLine.trim().replace(/;+$/u, '').trim();
+    if (!line || line.startsWith('%%') || MERMAID_FLOW_HEAD_RE.test(line) || MERMAID_SKIP_RE.test(line)) continue;
+    const subM = MERMAID_SUBGRAPH_RE.exec(line);
+    if (subM) {
+      if (!title) title = cleanMermaidLabel(subM[1] ?? subM[2] ?? subM[3] ?? '');
+      continue;
+    }
+    const chain = scanMermaidChain(line);
+    if (chain.segments.length === 1) { upsertNode(chain.segments[0] ?? ''); continue; }
+    for (let k = 0; k < chain.segments.length - 1; k += 1) {
+      const fromId = upsertNode(chain.segments[k] ?? '');
+      const toId = upsertNode(chain.segments[k + 1] ?? '');
+      const edgeLabel = chain.labels[k] ?? '';
+      const polarity = inferCausalEdgePolarity(undefined, edgeLabel);
+      if (fromId && toId) {
+        edges.push({ from: fromId, to: toId, label: edgeLabel, ...(polarity ? { polarity } : {}) });
+      }
+    }
+  }
+  const nodes = nodeOrder.map((id) => nodeMap.get(id)).filter((n): n is canvasTypes.FlowchartNodeSpec => Boolean(n));
+  if (nodes.length === 0) return { ok: false, reason: 'Mermaid 流程图未解析到有效节点' };
+  return { ok: true, spec: { type: 'flowchart', title: title || '流程图', nodes, edges } };
+}
+
+function parseMermaidSpec(trimmed: string, rawLang: string): canvasTypes.ChatCanvasParseResult {
+  const rawLines = trimmed.replace(/\r\n/gu, '\n').split('\n');
+  const firstLine = rawLines.map((l) => l.trim()).find((l) => l.length > 0 && !l.startsWith('%%')) ?? '';
+  if (/^mindmap\b/iu.test(firstLine) || (rawLang === 'mindmap' && !/^(?:flowchart|graph)\b/iu.test(firstLine))) {
+    return parseMermaidMindmap(rawLines);
+  }
+  if (/^(?:flowchart|graph)\b/iu.test(firstLine) || rawLang === 'flowchart' || rawLang === 'mermaid') {
+    return parseMermaidFlowchart(rawLines);
+  }
+  return { ok: false, reason: 'JSON 语法格式不合法（可能缺少引号、括号或包含尾逗号）' };
+}
+
 /**
- * 解析并校验围栏代码块中的交互画布 JSON 协议（永不抛错）。
+ * 解析并校验围栏代码块中的交互画布协议（支持 JSON 与 Mermaid flowchart/graph/mindmap，永不抛错）。
  * 调用方：MarkdownBody.tsx 渲染自定义代码块时触发。
  * @param input 原始代码文本与代码块语言标识。
  * @returns 带错误原因的可判别联合解析结果。
@@ -107,20 +329,23 @@ function normMindmapNode(
 export function parseChatCanvasSpec(input: {
   readonly rawCode: string; readonly lang: string;
 }): canvasTypes.ChatCanvasParseResult {
-  // 1. 解析顶层 JSON 并按显式 type / 代码块语言 / 结构特征推导画布类型
+  // 1. 解析顶层 JSON 或 Mermaid 文本并推导画布类型
   const trimmed = input.rawCode.trim();
   if (!trimmed) return { ok: false, reason: '代码块内容为空' };
+  const rawLang = input.lang.trim().toLowerCase();
+  if (!trimmed.startsWith('{')) return parseMermaidSpec(trimmed, rawLang);
   let parsed: unknown;
   try { parsed = JSON.parse(trimmed); } catch {
     return { ok: false, reason: 'JSON 语法格式不合法（可能缺少引号、括号或包含尾逗号）' };
   }
   if (!isRec(parsed)) return { ok: false, reason: '画布协议顶层必须是 JSON 对象' };
 
-  const rawLang = input.lang.trim().toLowerCase();
   const explicit = readStr(parsed, ['type']).toLowerCase();
   let kind: canvasTypes.ChatCanvasKind | '' = '';
-  if (explicit === 'mindmap' || explicit === 'flowchart') kind = explicit;
-  else if (rawLang === 'mindmap' || rawLang === 'flowchart') kind = rawLang;
+  if (explicit === 'mindmap' || explicit === 'flowchart' || explicit === 'causal') kind = explicit;
+  else if (explicit === 'causal-loop' || explicit === 'causal_loop') kind = 'causal';
+  else if (rawLang === 'mindmap' || rawLang === 'flowchart' || rawLang === 'causal') kind = rawLang;
+  else if (rawLang === 'causal-loop') kind = 'causal';
   else if (isRec(parsed.root)) kind = 'mindmap';
   else if (Array.isArray(parsed.nodes)) kind = 'flowchart';
 
@@ -133,10 +358,13 @@ export function parseChatCanvasSpec(input: {
     if (!root) return { ok: false, reason: '思维导图缺少有效的 root.label 根节点定义' };
     return { ok: true, spec: { type: 'mindmap', title: readStr(parsed, ['title', 'name']) || root.label, root } };
   }
-  if (kind !== 'flowchart') return { ok: false, reason: '无法识别画布类型，请声明 type 为 mindmap 或 flowchart' };
+  if (kind !== 'flowchart' && kind !== 'causal') {
+    return { ok: false, reason: '无法识别画布类型，请声明 type 为 mindmap、flowchart 或 causal' };
+  }
+  const isCausal = kind === 'causal';
 
 
-  // 3. 解析并去重校验流程图 nodes 与合法 edges
+  // 3. 解析并去重校验流程图/因果回路图 nodes 与合法 edges
   if (!Array.isArray(parsed.nodes) || parsed.nodes.length === 0) {
     return { ok: false, reason: '流程图缺少非空 nodes 节点数组' };
   }
@@ -147,11 +375,8 @@ export function parseChatCanvasSpec(input: {
     const id = readStr(item, ['id']);
     const label = readStr(item, ['label', 'text', 'title', 'name']);
     if (!id || !label || idSet.has(id)) continue;
-    const rawK = typeof item.kind === 'string' ? item.kind.trim().toLowerCase() : '';
-    let fKind: canvasTypes.FlowNodeKind = 'step';
-    if (VALID_FLOW_KINDS.has(rawK)) fKind = rawK as canvasTypes.FlowNodeKind;
     idSet.add(id);
-    nodes.push({ id, label, kind: fKind });
+    nodes.push({ id, label, kind: resolveFlowchartNodeKind(item, isCausal) });
   }
   if (nodes.length === 0) return { ok: false, reason: '流程图 nodes 中未找到有效 id 与 label' };
 
@@ -162,10 +387,13 @@ export function parseChatCanvasSpec(input: {
     const from = readStr(e, ['from', 'source']);
     const to = readStr(e, ['to', 'target']);
     if (from && to && idSet.has(from) && idSet.has(to)) {
-      edges.push({ from, to, label: readStr(e, ['label', 'text']) });
+      const label = readStr(e, ['label', 'text']);
+      const polarity = inferCausalEdgePolarity(e.polarity, label);
+      edges.push({ from, to, label, ...(polarity !== undefined ? { polarity } : {}) });
     }
   }
-  return { ok: true, spec: { type: 'flowchart', title: readStr(parsed, ['title', 'name']) || '流程图', nodes, edges } };
+  const defaultTitle = isCausal ? '商业因果回路图' : '流程图';
+  return { ok: true, spec: { type: kind, title: readStr(parsed, ['title', 'name']) || defaultTitle, nodes, edges } };
 }
 
 
@@ -203,6 +431,7 @@ const MM_VARIANTS = ['root', 'branch', 'sub', 'leaf'] as const;
 
 function makeLayoutEdge(input: {
   id: string; source: string; target: string; hasArrow: boolean; isBackEdge: boolean; depth: number; label: string;
+  polarity?: canvasTypes.CausalEdgePolarity;
 }): canvasTypes.CanvasLayoutEdge {
   return { ...input, pathD: '', startX: 0, startY: 0, endX: 0, endY: 0, labelX: 0, labelY: 0, labelWidth: 0 };
 }
@@ -365,12 +594,13 @@ function layoutFlowchart(spec: canvasTypes.FlowchartCanvasSpec): canvasTypes.Cha
     edges.push(makeLayoutEdge({
       id: `flow-edge-${String(idx)}-${src.id}-${dst.id}`, source: src.id, target: dst.id, hasArrow: true,
       isBackEdge: backSet.has(idx) || dst.depth < src.depth, depth: src.depth, label: e.label ?? '',
+      ...(e.polarity !== undefined ? { polarity: e.polarity } : {}),
     }));
   });
   const maxR = layoutNodes.reduce((m, i) => Math.max(m, i.x + i.width), WORLD_PAD + maxW);
   const maxB = layoutNodes.reduce((m, i) => Math.max(m, i.y + i.height), Math.max(WORLD_PAD + 80, cy - 66));
   return {
-    kind: 'flowchart', title: spec.title, nodes: layoutNodes, edges,
+    kind: spec.type, title: spec.title, nodes: layoutNodes, edges,
     bounds: { width: Math.max(220, maxR + WORLD_PAD), height: Math.max(140, maxB + WORLD_PAD) },
     nodeCount: layoutNodes.length, edgeCount: edges.length,
   };
@@ -400,6 +630,8 @@ export function computeInlineCardHeightPx(input: {
 /** 从对话时间线提取出的有效思维导图/流程图结构。 */
 export interface ExtractedChatDiagram {
   readonly id: string;
+  readonly entryId?: string;
+  readonly sessionId?: string;
   readonly title: string;
   readonly kind: canvasTypes.ChatCanvasKind;
   readonly spec: canvasTypes.ChatCanvasSpec;
@@ -407,15 +639,28 @@ export interface ExtractedChatDiagram {
   readonly timestamp: number;
 }
 
-const CANVAS_FENCE_RE = /```(jimu-canvas|mindmap|flowchart)[ \t]*\r?\n([\s\S]*?)```/giu;
+const CANVAS_FENCE_RE = /```(jimu-canvas|mindmap|flowchart|causal|causal-loop|mermaid)[ \t]*\r?\n([\s\S]*?)```/giu;
 
-/** 扫描当前机器人对话流中的思维导图/流程图围栏代码块，供主画布直接展开渲染。 */
+// 消息更新时替换条目对象，未改动条目沿用解析结果，离开对话后由 WeakMap 释放。
+const diagramsByEntry = new WeakMap<object, readonly ExtractedChatDiagram[]>();
+
+
+/** 只解析新增或正文版本变化的消息。回放按原消息查找，实时视图自行限制展示数量。 */
 export function extractCanvasSpecsFromEntries(
-  entries: readonly { readonly id: string; readonly role: string; readonly text: string; readonly timestamp: number }[],
+  entries: readonly {
+    readonly id: string; readonly sessionId?: string; readonly role: string;
+    readonly text: string; readonly timestamp: number;
+  }[],
 ): readonly ExtractedChatDiagram[] {
   const found: ExtractedChatDiagram[] = [];
   for (const entry of entries) {
-    if ((entry.role !== 'assistant' && entry.role !== 'running-turn') || !entry.text.includes('```')) continue;
+    if (entry.role !== 'assistant' && entry.role !== 'running-turn') continue;
+    const cached = diagramsByEntry.get(entry);
+    if (cached) {
+      found.push(...cached);
+      continue;
+    }
+    const diagrams: ExtractedChatDiagram[] = [];
     CANVAS_FENCE_RE.lastIndex = 0;
     let idx = 0;
     let m: RegExpExecArray | null = CANVAS_FENCE_RE.exec(entry.text);
@@ -424,14 +669,16 @@ export function extractCanvasSpecsFromEntries(
       const rawCode = (m[2] ?? '').trim();
       const parsed = parseChatCanvasSpec({ rawCode, lang });
       if (parsed.ok) {
-        found.push({
-          id: `${entry.id}:diag:${String(idx)}`, title: parsed.spec.title, kind: parsed.spec.type,
-          spec: parsed.spec, rawCode, timestamp: entry.timestamp,
+        diagrams.push({
+          id: `${entry.id}:diag:${String(idx)}`, entryId: entry.id, sessionId: entry.sessionId ?? '',
+          title: parsed.spec.title, kind: parsed.spec.type, spec: parsed.spec, rawCode, timestamp: entry.timestamp,
         });
       }
       idx += 1;
       m = CANVAS_FENCE_RE.exec(entry.text);
     }
+    diagramsByEntry.set(entry, diagrams);
+    found.push(...diagrams);
   }
-  return found.slice(-12);
+  return found;
 }

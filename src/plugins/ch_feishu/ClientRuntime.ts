@@ -8,12 +8,14 @@ import type {
   BotConfig, ConfigSnapshot, FeishuReconnectInput, FeishuReconnectResult, FeishuStatusSnapshot,
 } from '../../types/Types.ts';
 import { resolveBoundFeishuBot } from '../../utils/BoardAndRoomUtils.ts';
+import * as pathGuard from '../../utils/PathGuard.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 
 export const DEFAULT_PING_TIMEOUT_SEC = 10;
 export const WS_HANDSHAKE_TIMEOUT_MS = 20_000;
 export const SDK_LOGGER_WARN_LEVEL = 2;
 export const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
+export const MAX_FILE_MEDIA_BYTES = 50 * 1024 * 1024;
 export const DEFAULT_REPLY_CHUNK_CHARS = 3500;
 
 const MIN_PING_TIMEOUT_SEC = 1;
@@ -26,7 +28,11 @@ const AT_TAG_RE = /<at\b[^>]*user_id=["']([^"']*)["'][^>]*>([\s\S]*?)<\/at>/giu;
 const SELF_CLOSING_AT_TAG_RE = /<at\b[^>]*\/>/giu;
 const MIME_TO_EXT = new Map<string, string>([
   ['image/png', '.png'], ['image/jpeg', '.jpg'], ['image/webp', '.webp'], ['image/gif', '.gif'],
-  ['application/pdf', '.pdf'], ['audio/wav', '.wav'], ['audio/opus', '.opus'], ['audio/ogg', '.ogg'],
+  ['application/pdf', '.pdf'], ['application/zip', '.zip'], ['application/x-zip-compressed', '.zip'],
+  ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.docx'],
+  ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.xlsx'],
+  ['application/vnd.openxmlformats-officedocument.presentationml.presentation', '.pptx'],
+  ['audio/wav', '.wav'], ['audio/opus', '.opus'], ['audio/ogg', '.ogg'],
   ['video/mp4', '.mp4'], ['text/plain', '.txt'],
 ]);
 
@@ -766,22 +772,38 @@ export function parseInboundEvent(input: {
 function sanitizeSegment(rawText: string, fallback: string, maxLen: number): string {
   const tail = rawText.trim().split(/[\\/]+/u).pop();
   const base = typeof tail === 'string' && tail.trim().length > 0 ? tail.trim() : fallback;
-  const clean = base.replace(/\.\./gu, '_').replace(/[<>:"/\\|?*\r\n\t\0]/gu, '_').trim().slice(0, maxLen);
-  return clean.length === 0 ? fallback : clean;
+  const clean = base.replace(/\.\./gu, '_').replace(/[<>:"/\\|?*\r\n\t\0]/gu, '_').trim();
+  if (clean.length <= maxLen) return clean || fallback;
+  const ext = path.extname(clean);
+  if (!/^\.[a-z0-9]{1,16}$/iu.test(ext)) return clean.slice(0, maxLen);
+  return clean.slice(0, maxLen - ext.length) + ext;
 }
 
-/** 流式读取有界二进制资源到 0600 权限的临时文件，超 20MB 立即中断流并清理残片。 */
-async function streamResourceToTemp(response: unknown, maxBytes: number, tempPath: string) {
+async function writeCompleteChunk(handle: fs.promises.FileHandle, buf: Buffer): Promise<void> {
+  let offset = 0;
+  while (offset < buf.length) {
+    const { bytesWritten } = await handle.write(buf, offset, buf.length - offset);
+    if (bytesWritten <= 0) throw new Error('附件写入未完成');
+    offset += bytesWritten;
+  }
+}
+
+/** 流式读取有界二进制资源到 0600 权限的临时文件，超上限立即中断流并清理残片。 */
+async function streamResourceToTemp(
+  response: unknown, maxBytes: number, tempPath: string, budget: { remaining: number },
+) {
+  const limitMb = Math.round(maxBytes / (1024 * 1024));
   const resObj = recordUtils.toPlainObject(response);
   const headers = recordUtils.toPlainObject(resObj.headers);
   const rawCt = typeof headers['content-type'] === 'string' ? headers['content-type'] : '';
   const contentType = (rawCt.split(';')[0] ?? '').trim();
   const rawLen = headers['content-length'];
   if (typeof rawLen === 'string' && /^\d+$/u.test(rawLen.trim()) && Number(rawLen.trim()) > maxBytes) {
-    throw new Error('附件体积超出 20MB 上限');
+    throw new Error(`附件体积超出 ${String(limitMb)}MB 上限`);
   }
   if (Buffer.isBuffer(resObj.data)) {
-    if (resObj.data.byteLength > maxBytes) throw new Error('附件体积超出 20MB 上限');
+    budget.remaining -= resObj.data.byteLength;
+    if (resObj.data.byteLength > maxBytes) throw new Error(`附件体积超出 ${String(limitMb)}MB 上限`);
     fs.writeFileSync(tempPath, resObj.data, { mode: 0o600, flag: 'wx' });
     return { totalBytes: resObj.data.byteLength, contentType };
   }
@@ -796,8 +818,9 @@ async function streamResourceToTemp(response: unknown, maxBytes: number, tempPat
       const bufChunk = Buffer.from(rawChunk);
       if (bufChunk.byteLength === 0) continue;
       totalBytes += bufChunk.byteLength;
-      if (totalBytes > maxBytes) { stream.destroy?.(); throw new Error('附件下载流超出 20MB 上限'); }
-      await fileHandle.write(bufChunk, 0, bufChunk.byteLength);
+      budget.remaining -= bufChunk.byteLength;
+      if (totalBytes > maxBytes) { stream.destroy?.(); throw new Error(`附件下载流超出 ${String(limitMb)}MB 上限`); }
+      await writeCompleteChunk(fileHandle, bufChunk);
     }
     completed = true;
   } finally {
@@ -807,34 +830,88 @@ async function streamResourceToTemp(response: unknown, maxBytes: number, tempPat
   return { totalBytes, contentType };
 }
 
-/** 拉取飞书引用父消息摘要文本（拉取失败或已撤回时安全降级）。 */
-export async function fetchQuotedParentSummary(input: {
+/** 拉取飞书引用父消息的摘要文本与附带文件/图片引用（支持引用压缩包/PDF 等附件同步下载）。 */
+export async function fetchQuotedParentDetail(input: {
   readonly client: larkSdk.Client | undefined;    /** 飞书客户端 */
   readonly parentId: string;                      /** 父消息 ID */
+  readonly expectedChatId?: string;               /** 当前聊天编号，禁止跨聊天读取 */
   readonly botOpenId?: string;                    /** 可选机器人 open_id */
   readonly botName?: string;                      /** 可选机器人名称 */
-}): Promise<string> {
+}): Promise<{
+  readonly summary: string;                                /** 内容摘要 */
+  readonly mediaRefs: readonly FeishuMediaDescriptor[];    /** 媒体引用列表 */
+  readonly sourceMessageId: string;                        /** 原始消息编号 */
+}> {
   const cleanParentId = input.parentId.trim();
-  if (input.client === undefined || cleanParentId.length === 0) return '';
+  if (input.client === undefined || cleanParentId.length === 0) {
+    return { summary: '', mediaRefs: [], sourceMessageId: '' };
+  }
   try {
     const res = await input.client.im.v1.message.get({
       path: { message_id: cleanParentId }, params: { user_id_type: 'open_id' },
     });
     const resData = recordUtils.toPlainObject(res.data);
-    if (!Array.isArray(resData.items) || resData.items.length === 0) return '';
+    if (!Array.isArray(resData.items) || resData.items.length === 0) {
+      return { summary: '', mediaRefs: [], sourceMessageId: cleanParentId };
+    }
     const firstObj = recordUtils.toPlainObject(resData.items[0]);
-    if (firstObj.deleted === true) return '【回复的消息：已撤回】';
+    if (input.expectedChatId !== undefined && firstObj.chat_id !== input.expectedChatId) {
+      return { summary: '', mediaRefs: [], sourceMessageId: '' };
+    }
+    if (firstObj.deleted === true) return { summary: '【回复的消息：已撤回】', mediaRefs: [], sourceMessageId: cleanParentId };
     const parsed = parseMessageContent({
       messageType: recordUtils.readTextWithFallback({ record: firstObj, keys: ['msg_type'], fallback: 'text' }),
       content: str(recordUtils.toPlainObject(firstObj.body), ['content']),
       mentions: firstObj.mentions, botOpenId: input.botOpenId, botName: input.botName,
     });
     const clean = parsed.text.replaceAll('【', '[').replaceAll('】', ']').trim().slice(0, MAX_QUOTED_CHARS);
-    return clean.length === 0 ? '' : `【回复的消息：${clean}】`;
+    const summary = clean.length === 0 ? '' : `【回复的消息：${clean}】`;
+    return { summary, mediaRefs: parsed.mediaRefs, sourceMessageId: cleanParentId };
+  } catch { return { summary: '', mediaRefs: [], sourceMessageId: '' }; }
+}
+
+/** 拉取飞书引用父消息摘要文本（拉取失败或已撤回时安全降级）。 */
+export async function fetchQuotedParentSummary(input: {
+  readonly client: larkSdk.Client | undefined;    /** 飞书客户端 */
+  readonly parentId: string;                      /** 父消息 ID */
+  readonly expectedChatId?: string;               /** 当前聊天编号，禁止跨聊天读取 */
+  readonly botOpenId?: string;                    /** 可选机器人 open_id */
+  readonly botName?: string;                      /** 可选机器人名称 */
+}): Promise<string> {
+  return (await fetchQuotedParentDetail(input)).summary;
+}
+
+/** 将已落盘的入站附件镜像复制到当前机器人工作区 `inbox/YYYY-MM-DD/` 以便沙箱命令直接解压校验。 */
+async function mirrorAttachmentToWorkspaceInbox(input: {
+  readonly bus: Bus;                /** 总线实例 */
+  readonly botId: string;           /** 机器人编号 */
+  readonly dayDirStr: string;       /** 日期目录 */
+  readonly savedAbsPath: string;    /** 已保存附件路径 */
+  readonly diskName: string;        /** 落盘文件名 */
+}): Promise<string> {
+  try {
+    const botCfg = input.bus.CallFn({
+      from: 'ch_feishu', plugin: 'resources', fn: 'pickBot', args: [input.botId],
+      reason: '解析机器人绑定工作区以同步飞书附件副本',
+    });
+    const safeWs = sanitizeSegment(botCfg?.workspace ?? 'default', 'default', 64);
+    const rootPath = input.bus.CallFn({
+      from: 'ch_feishu', plugin: 'resources', fn: 'getRuntimeDir',
+      args: ['channels'], reason: '校验飞书附件镜像目录边界',
+    });
+    const inboxDir = path.resolve(rootPath, 'ws_' + safeWs, 'inbox', input.dayDirStr);
+    const targetPath = path.resolve(inboxDir, input.diskName);
+    const bounds = { rootPath, targetPath };
+    await pathGuard.校验受控写入祖先(bounds);
+    await fs.promises.mkdir(inboxDir, { recursive: true });
+    await pathGuard.校验受控写入祖先(bounds);
+    const source = await pathGuard.解析受控已存在实路径({ rootPath, targetPath: input.savedAbsPath });
+    await fs.promises.copyFile(source.realPath, targetPath, fs.constants.COPYFILE_EXCL);
+    return `inbox/${input.dayDirStr}/${input.diskName}`;
   } catch { return ''; }
 }
 
-/** 解析并下载入站消息附件与引用父消息，拼装给模型的相对路径文本（绝不暴露宿主机绝对路径）。 */
+/** 解析并下载入站消息及引用父消息的附件，拼装给模型的相对路径文本（绝不暴露宿主机绝对路径）。 */
 export async function resolveInboundContent(input: {
   readonly client: larkSdk.Client | undefined;    /** 飞书客户端 */
   readonly bus: Bus;                              /** 总线门面 */
@@ -844,39 +921,68 @@ export async function resolveInboundContent(input: {
   readonly botName?: string;                      /** 可选机器人名 */
   readonly secrets?: readonly string[];           /** 可选密钥脱敏列表 */
 }): Promise<{ readonly text: string; readonly attachments: Record<string, unknown>[] }> {
-  const quotePrefix = await fetchQuotedParentSummary({
+  const quoted = await fetchQuotedParentDetail({
+    expectedChatId: input.parsed.chatId,
     client: input.client, parentId: input.parsed.parentId, botOpenId: input.botOpenId, botName: input.botName,
   });
+  const quotePrefix = quoted.summary;
   const attachments: Record<string, unknown>[] = [];
   const mediaNotes: string[] = [];
   const channelDirName = `ch_feishu_${sanitizeSegment(input.botId, 'default', 64)}`;
   const dayDirStr = tracer.FormatDateStamp({ separator: '-' });
 
-  if (input.parsed.mediaRefs.length > 0 && input.client !== undefined) {
-    const mediaDir = input.bus.CallFn({
+  const downloadQueue: { readonly ref: FeishuMediaDescriptor; readonly sourceMessageId: string }[] = [];
+  const seenKeys = new Set<string>();
+  const enqueueRef = (ref: FeishuMediaDescriptor, sourceMessageId: string): void => {
+    const dedupeKey = `${sourceMessageId}:${ref.fileKey}`;
+    if (downloadQueue.length >= 8 || sourceMessageId.length === 0 || seenKeys.has(dedupeKey)) return;
+    seenKeys.add(dedupeKey);
+    downloadQueue.push({ ref, sourceMessageId });
+  };
+  for (const ref of input.parsed.mediaRefs) enqueueRef(ref, input.parsed.messageId);
+  for (const ref of quoted.mediaRefs) enqueueRef(ref, quoted.sourceMessageId);
+
+  if (downloadQueue.length > 0 && input.client !== undefined) {
+    const rootPath = input.bus.CallFn({
       from: 'ch_feishu', plugin: 'resources', fn: 'getRuntimeDir',
-      args: [`channels/${channelDirName}/${dayDirStr}/attachments`], reason: '确保飞书入站媒体落盘目录存在',
+      args: ['channels'], reason: '确保飞书入站媒体落盘目录存在',
     });
-    const msgPrefix = sanitizeSegment(input.parsed.messageId, 'msg', 48);
-    for (let idx = 0; idx < input.parsed.mediaRefs.length; idx += 1) {
-      const ref = input.parsed.mediaRefs[idx];
-      if (ref === undefined) continue;
+    const mediaDir = path.resolve(rootPath, channelDirName, dayDirStr, 'attachments');
+    await pathGuard.校验受控写入祖先({ rootPath, targetPath: mediaDir });
+    await fs.promises.mkdir(mediaDir, { recursive: true });
+    await pathGuard.解析受控已存在实路径({ rootPath, targetPath: mediaDir });
+    const budget = { remaining: 80 * 1024 * 1024 };
+    for (let idx = 0; idx < downloadQueue.length; idx += 1) {
+      if (budget.remaining <= 0) break;
+      const item = downloadQueue[idx];
+      if (item === undefined) continue;
+      const { ref, sourceMessageId } = item;
+      const msgPrefix = sanitizeSegment(sourceMessageId, 'msg', 48);
       const tempPath = path.resolve(mediaDir, `.tmp_${msgPrefix}_${String(idx + 1)}_${recordUtils.generateId20()}`);
       try {
         const res = await input.client.im.v1.messageResource.get({
-          path: { message_id: input.parsed.messageId, file_key: ref.fileKey }, params: { type: ref.resourceType },
+          path: { message_id: sourceMessageId, file_key: ref.fileKey }, params: { type: ref.resourceType },
         });
-        const loaded = await streamResourceToTemp(res, MAX_MEDIA_BYTES, tempPath);
+        const maxBytes = ref.kind === 'file' ? MAX_FILE_MEDIA_BYTES : MAX_MEDIA_BYTES;
+        const limit = Math.min(maxBytes, budget.remaining);
+        const loaded = await streamResourceToTemp(res, limit, tempPath, budget);
         const ext = MIME_TO_EXT.get(loaded.contentType.toLowerCase()) ?? '.bin';
         const fallbackName = `${ref.kind}_${String(idx + 1)}${ext}`;
         const diskName = `${msgPrefix}_${sanitizeSegment(ref.fileName || fallbackName, fallbackName, 96)}`;
-        fs.renameSync(tempPath, path.resolve(mediaDir, diskName));
+        const savedAbsPath = path.resolve(mediaDir, diskName);
+        fs.renameSync(tempPath, savedAbsPath);
         const relPath = `channels/${channelDirName}/${dayDirStr}/attachments/${diskName}`;
+        const wsInboxRel = await mirrorAttachmentToWorkspaceInbox({
+          bus: input.bus, botId: input.botId, dayDirStr, savedAbsPath, diskName,
+        });
         attachments.push({
-          kind: ref.kind, fileKey: ref.fileKey, fileName: diskName,
+          kind: ref.kind, fileKey: ref.fileKey, fileName: diskName, sourceMessageId,
           mimeType: loaded.contentType || 'application/octet-stream', sizeBytes: loaded.totalBytes, relPath,
+          ...(wsInboxRel.length > 0 ? { workspacePath: wsInboxRel } : {}),
         });
         mediaNotes.push(`[附件已保存: ${relPath}]`);
+        const copyNotes = wsInboxRel ? [`[工作区附件副本: ${wsInboxRel}]`] : [];
+        mediaNotes.push(...copyNotes);
       } catch (err) {
         fs.rmSync(tempPath, { force: true });
         const safeErr = sanitizeSecretText({ text: recordUtils.getErrorMessage(err), secrets: input.secrets });

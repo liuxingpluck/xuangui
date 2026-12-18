@@ -180,6 +180,8 @@ export function CustomTagCardsBar(props: CustomTagCardsBarProps): react.JSX.Elem
     <div className="jb-custom-tag-cards" role="region" aria-label="自定义标签筛选卡片栏">
       <button type="button" className="jb-custom-tag-cards__item" data-active={isAllActive}
         onClick={() => props.onApplyFilter({ tags: [], category: '' })}><span>全部</span></button>
+      <button type="button" className="jb-custom-tag-cards__add" onClick={() => setModalOpen(true)}>
+        <antdIcons.PlusOutlined /><span>自定义标签卡片</span></button>
       {visibleCards.map((card) => {
         const active = isCardMatched(card, props.activeTags, props.activeTagMode, props.activeCategory);
         const cardMode: CustomTagMatchMode = card.tagMode === 'or' ? 'or' : 'and';
@@ -201,8 +203,6 @@ export function CustomTagCardsBar(props: CustomTagCardsBarProps): react.JSX.Elem
               onClick={() => void handleRemoveCard(card.id)}>×</button>}</div>
         );
       })}
-      <button type="button" className="jb-custom-tag-cards__add" onClick={() => setModalOpen(true)}>
-        <antdIcons.PlusOutlined /><span>自定义标签卡片</span></button>
       <antd.Modal title="新建自定义标签筛选卡片" open={modalOpen} confirmLoading={saving} okText="保存卡片" cancelText="取消"
         onCancel={() => { if (!saving) setModalOpen(false); }} onOk={() => void handleSaveCard()}
         okButtonProps={{ disabled: saveDisabled }}>

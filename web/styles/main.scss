@@ -5,6 +5,7 @@
 @use './base.scss';
 @use './content.scss';
 @use './chat.scss';
+@use './sharedPreview.scss';
 @use './chatCanvas.scss';
 @use './stage.scss';
 @use './trace.scss';
@@ -16,3 +17,5 @@
 @use './workspaces.scss';
 @use './workspaceTree.scss';
 @use './settings.scss';
+@use './floatingGuide.scss';
+@use './downloads.scss';

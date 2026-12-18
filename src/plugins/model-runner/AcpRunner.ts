@@ -2,7 +2,7 @@
  * 玄圭 AI Antigravity ACP（Agent Client Protocol）常驻双向协议运行器（归属 `model-runner` 插件）：
  * 1. 核心职责：按供应商懒启动并复用单个常驻 `agy acp --dangerously-skip-permissions` 子进程，通过 `stdin/stdout`
  *    按行收发 JSON-RPC 2.0 报文，消除 `agy -p` 每次调用冷启动开销，并支持 `session/cancel` 毫秒级中断；
- * 2. 持久化绑定与迁移续接：读写 `<dataDir>/acp-session-bindings.json` 维护飞书作用域与迁移原会话 UUID 的绑定，
+ * 2. 持久化绑定与迁移续接：按供应商和本地会话编号保存上游 UUID，仅为显式声明的迁移种子维护认领记录，
  *    通过 `session/resume` 零重放恢复大体积历史会话，并在首次切流回合自动附带宿主机环境切换说明；
  * 3. 安全隔离工作区：主人默认会话自动挂载 `playground.source_root`，非主人与命名工作区强制落盘隔离至
  *    `<dataDir>/channels/ws_<workspaceId>`，防止跨目录越权；
@@ -12,6 +12,7 @@
 import * as childProcess from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { withKeyLock } from '../../utils/AsyncQueue.ts';
 import type { Bus } from '../../Bus.ts';
 import type { ChatRequest, ModelAnswer, ProviderConfig, SessionMessage } from '../../types/Types.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
@@ -52,8 +53,7 @@ const CHANNELS_AGENTS_MD = [
 /** 持久化 ACP 绑定表磁盘结构。 */
 interface AcpBindingsState {
   readonly botSeeds: Record<string, string>;             /** 机器人预绑定的迁移原会话 UUID（botId -> uuid） */
-  readonly claimedSeeds: Record<string, string>;         /** 已被首个作用域认领的预绑定记录（botId -> scopeToken） */
-  readonly scopeSessions: Record<string, string>;        /** 渠道作用域到 ACP 会话 UUID 的持久化映射 */
+  readonly claimedSeeds: Record<string, string>;         /** 已认领的迁移种子及对应本地会话键 */
   readonly migratedNotified: Record<string, boolean>;    /** 已完成首次宿主机切流声明的迁移 UUID 集合 */
 }
 
@@ -67,7 +67,6 @@ interface PendingRpcWaiter {
 /** 单个 ACP 会话解析与持久化定位结果。 */
 interface ResolvedAcpSessionBinding {
   readonly existingId: string;     /** 已有或预绑定的 ACP 会话 UUID（空串表示新建） */
-  readonly scopeToken: string;     /** 飞书作用域持久化键（非飞书渠道为空串） */
   readonly isSeeded: boolean;      /** 是否命中从 132 迁移的预绑定 UUID */
   readonly isResumed: boolean;     /** 是否属于续聊会话（已存在上下文） */
 }
@@ -91,7 +90,7 @@ export interface AcpRunnerDeps {
 
 /** 创建空白 ACP 会话绑定表对象。 */
 function createEmptyBindings(): AcpBindingsState {
-  return { botSeeds: {}, claimedSeeds: {}, scopeSessions: {}, migratedNotified: {} };
+  return { botSeeds: {}, claimedSeeds: {}, migratedNotified: {} };
 }
 
 /** 从普通对象按过滤器安全提取键值映射（自动剔除原型保留键）。 */
@@ -120,7 +119,6 @@ function loadBindingsFile(filePath: string): AcpBindingsState {
     return {
       botSeeds: readFilteredMap(parsed.botSeeds, pickStr),
       claimedSeeds: readFilteredMap(parsed.claimedSeeds, pickStr),
-      scopeSessions: readFilteredMap(parsed.scopeSessions, pickStr),
       migratedNotified: readFilteredMap(parsed.migratedNotified, pickTrue),
     };
   } catch { return createEmptyBindings(); }
@@ -160,6 +158,7 @@ class AcpConnection {
   readonly sessionModels = new Map<string, string>();                             /** 各会话最近一次生效的模型 ID */
   private nextId = 1;                                                             /** 单调递增 JSON-RPC 请求编号 */
   private stdoutBuf = '';                                                         /** 按行解析 stdout 的残片缓冲区 */
+  private disposed = false;
   private closed = false;                                                         /** 连接是否已关闭或进程已退出 */
   private initPromise: Promise<void> | undefined;                                 /** 单飞 initialize 握手 Promise */
   private lastActiveAt = Date.now();                                              /** 最近一次活跃收发时间戳（毫秒） */
@@ -210,22 +209,30 @@ class AcpConnection {
   }
 
   /** 向常驻 `agy acp` 进程发送 JSON-RPC 2.0 请求并等待对应 `id` 响应。 */
-  sendRpc(method: string, params: Record<string, unknown>, timeoutMs: number): Promise<Record<string, unknown>> {
-    if (!this.isAlive() || this.child.stdin === null) {
-      return Promise.reject(new Error('agy acp 连接已关闭，无法发送请求'));
-    }
+  async sendRpc(
+    method: string, params: Record<string, unknown>, timeoutMs: number, signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    signal?.throwIfAborted();
+    if (!this.isAlive() || this.child.stdin === null) throw new Error('agy acp 连接已关闭，无法发送请求');
     this.lastActiveAt = Date.now();
-    const id = this.nextId;
-    this.nextId += 1;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`agy acp 请求 ${method} 超时（>${String(timeoutMs)}ms）`));
-      }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
-      this.child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`, 'utf8');
-    });
+    const id = this.nextId++;
+    const { promise, resolve, reject } = Promise.withResolvers<Record<string, unknown>>();
+    const timer = setTimeout(() => {
+      reject(new Error(`agy acp 请求 ${method} 超时（>${String(timeoutMs)}ms）`));
+    }, timeoutMs);
+    const abort = () => reject(new Error('上游模型请求已中止'));
+    this.pending.set(id, { resolve, reject, timer });
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`, 'utf8');
+      return await promise;
+    } finally {
+      this.pending.delete(id);
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+    }
   }
+
 
   /** 向常驻 `agy acp` 进程发送无需回执的 JSON-RPC 通知（如 `session/cancel`）。 */
   sendNotification(method: string, params: Record<string, unknown>): void {
@@ -237,6 +244,8 @@ class AcpConnection {
 
   /** 优雅关闭当前常驻 `agy acp` 子进程并精确回收其 Windows 进程树（不触及任何外部进程）。 */
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     this.failAllPending('agy acp 连接已随服务停机或空闲换新关闭');
     try { this.child.stdin?.end(); } catch { /* 忽略已关闭管道异常 */ }
     if (process.platform === 'win32' && typeof this.child.pid === 'number' && this.child.exitCode === null) {
@@ -337,10 +346,50 @@ function isRetryableStaleConnError(err: unknown): boolean {
   return STALE_ACP_CONN_ERR_RE.test(message) || ACP_HANDSHAKE_TIMEOUT_RE.test(message);
 }
 
+/** 只中止当前调用者的等待，共享握手仍可由其他会话继续使用。 */
+async function waitForSignal<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
+  let abort!: () => void;
+  const stopped = new Promise<never>((_, reject) => {
+    abort = () => reject(new Error('上游模型请求已中止'));
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+  });
+  try { return await Promise.race([task, stopped]); }
+  finally { signal.removeEventListener('abort', abort); }
+}
+
+
+/** 续聊只使用同一供应商、本地会话的绑定。旧记录仅允许原模型供应商接管。 */
+export function readAgyBinding(request: ChatRequest, providerId: string): string {
+  const { id, meta } = request.session.row;
+  if (meta.agyLocalSessionId !== undefined && meta.agyLocalSessionId !== id) return '';
+  const bindings = recordUtils.toPlainObject(meta.agyProviderBindings);
+  const saved = bindings[providerId];
+  if (typeof saved === 'string') return saved.trim();
+  const owner = meta.agyProviderId ?? request.model.split('/')[0];
+  if (owner !== providerId || typeof meta.agyConversationId !== 'string') return '';
+  return meta.agyConversationId.trim();
+}
+
+
+/** 先同步供应商归属，最后写入上游编号触发 B2 快照。 */
+export function writeAgyBinding(request: ChatRequest, providerId: string, sessionId: string): void {
+  const { session } = request;
+  const { id, meta } = session.row;
+  const stored = recordUtils.toPlainObject(meta.agyProviderBindings);
+  const bindings = meta.agyLocalSessionId === id ? stored : {};
+  session.写入扩展数据({ key: 'agyLocalSessionId', value: id });
+  session.写入扩展数据({ key: 'agyProviderId', value: providerId });
+  session.写入扩展数据({ key: 'agyProviderBindings', value: { ...bindings, [providerId]: sessionId } });
+  session.写入扩展数据({ key: 'agyConversationId', value: sessionId });
+}
+
+
 /** 统一托管各 `agy-acp` 供应商常驻进程、持久化会话绑定与同会话串行排队。 */
 export class AcpRunnerManager {
   private readonly deps: AcpRunnerDeps;                                    /** 上层注入的总线与辅助函数集合 */
   private readonly connections = new Map<string, AcpConnection>();         /** 按供应商与配置键缓存的常驻连接 */
+  private readonly connectingByKey = new Map<string, Promise<AcpConnection>>();
   private readonly sessionLocks = new Map<string, Promise<void>>();        /** 同 ACP 会话串行互斥锁尾链 */
   private idleSweepTimer: ReturnType<typeof setInterval> | undefined;      /** 空闲连接定时回收定时器 */
 
@@ -377,34 +426,36 @@ export class AcpRunnerManager {
     const { provider, modelId, request } = input;
     const cwd = this.resolveWorkspaceCwd(request);
     const bindingsPath = this.getBindingsFilePath();
-    const binding = this.resolveSessionBinding(provider.id, request, bindingsPath);
-    const lockKey = binding.existingId || binding.scopeToken || request.session.row.id;
+    const lockKey = JSON.stringify([provider.id, request.session.row.id]);
 
-    return this.withSessionLock(lockKey, async () => {
+    return withKeyLock(this.sessionLocks, lockKey, async () => {
+      request.signal.throwIfAborted();
       const execCfg = this.deps.resolveExecConfig(provider);
       return this.runWithStaleRetry(provider, execCfg.executablePath, request.signal, '会话推理', async (conn) => {
+        const binding = this.resolveSessionBinding(provider.id, request, bindingsPath);
         const opened = await this.ensureAcpSession(conn, binding.existingId, cwd);
         const sessionId = opened.sessionId;
         const isResumed = binding.isResumed && opened.resumed;
 
-        request.session.写入扩展数据({ key: 'agyConversationId', value: sessionId });
-        if (binding.scopeToken.length > 0) {
-          const latestState = loadBindingsFile(bindingsPath);
-          if (latestState.scopeSessions[binding.scopeToken] !== sessionId) {
-            latestState.scopeSessions[binding.scopeToken] = sessionId;
-            saveBindingsFile(bindingsPath, latestState);
-          }
-        }
-        await this.ensureSessionModel(conn, sessionId, modelId);
+        await this.saveBinding(request, provider.id, sessionId);
+        request.signal.throwIfAborted();
+        await this.ensureSessionModel(conn, sessionId, modelId, request.signal);
 
         const alreadyNotified = loadBindingsFile(bindingsPath).migratedNotified[sessionId] === true;
         const needsCutoverNotice = binding.isSeeded && isResumed && !alreadyNotified;
         let promptText = this.deps.buildPrompt(request.system, request.messages, isResumed, request.reviewFeedback);
         if (needsCutoverNotice) promptText = `${MIGRATED_CUTOVER_NOTICE}\n\n${promptText}`;
 
-        const replyText = await this.runPromptWithCancel({
-          conn, sessionId, promptText, timeoutMs: execCfg.timeoutMs, signal: request.signal,
-        });
+        let replyText: string;
+        try {
+          replyText = await this.runPromptWithCancel({
+            conn, sessionId, promptText, timeoutMs: execCfg.timeoutMs, signal: request.signal,
+          });
+        } catch (error) {
+          // 上游无明确结束确认，不再续接这个 UUID，避免下一轮混入迟到片段。
+          await this.saveBinding(request, provider.id, '');
+          throw error;
+        }
         if (needsCutoverNotice) {
           const stateAfter = loadBindingsFile(bindingsPath);
           stateAfter.migratedNotified[sessionId] = true;
@@ -426,12 +477,13 @@ export class AcpRunnerManager {
   }): Promise<string> {
     const execCfg = this.deps.resolveExecConfig(input.provider);
     const cwd = this.resolveDefaultSafeDir();
-    return this.runWithStaleRetry(input.provider, execCfg.executablePath, input.signal, '轻量补全', async (conn) => {
+    const task = async (conn: AcpConnection) => {
       const created = await conn.sendRpc('session/new', { cwd, mcpServers: [] }, ACP_CONTROL_TIMEOUT_MS);
       const sessionId = recordUtils.readStringField({ record: created, keys: ['sessionId'] });
       if (sessionId.length === 0) throw new Error('agy acp session/new 未返回有效的 sessionId');
       try {
-        await this.ensureSessionModel(conn, sessionId, input.modelId);
+        input.signal.throwIfAborted();
+        await this.ensureSessionModel(conn, sessionId, input.modelId, input.signal);
         const promptText = this.deps.buildPrompt(
           [input.systemPrompt], [{ role: 'user', text: input.userPrompt, timestamp: Date.now() }], false,
         );
@@ -443,7 +495,9 @@ export class AcpRunnerManager {
         conn.sessionModels.delete(sessionId);
         void conn.sendRpc('session/close', { sessionId }, 5000).catch(() => undefined);
       }
-    });
+    };
+    const running = this.runWithStaleRetry(input.provider, execCfg.executablePath, input.signal, '轻量补全', task);
+    return waitForSignal(running, input.signal);
   }
 
   /** 获取连接并执行任务，若复用连接发生可重试断管/假死错误则销毁后透明重连 1 次。 */
@@ -452,14 +506,16 @@ export class AcpRunnerManager {
     label: string, task: (conn: AcpConnection) => Promise<T>,
   ): Promise<T> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const { conn, reused } = await this.getOrCreateConnection(provider, executablePath);
+      signal.throwIfAborted();
+      const connecting = this.getOrCreateConnection(provider, executablePath);
+      const { conn, reused } = await waitForSignal(connecting, signal);
+      signal.throwIfAborted();
       try {
         return await task(conn);
       } catch (err: unknown) {
-        if (attempt === 0 && reused && !signal.aborted && isRetryableStaleConnError(err)) {
-          conn.dispose();
-          continue;
-        }
+        if (!isRetryableStaleConnError(err)) throw err;
+        conn.dispose();
+        if (attempt === 0 && reused && !signal.aborted) continue;
         throw err;
       }
     }
@@ -517,29 +573,39 @@ export class AcpRunnerManager {
     providerId: string, request: ChatRequest, bindingsPath: string,
   ): ResolvedAcpSessionBinding {
     const state = loadBindingsFile(bindingsPath);
-    const seedSet = new Set(Object.values(state.botSeeds));
-    const readExt = (key: string): string => recordUtils.readNonEmptyText({ value: request.session.读取扩展数据(key) });
-    const extId = readExt('agyConversationId');
-    if (extId.length > 0) return { existingId: extId, scopeToken: '', isSeeded: seedSet.has(extId), isResumed: true };
-    const [channel, botId, scopeKey] = [readExt('channel'), readExt('botId'), readExt('scopeKey')];
-    if (channel !== 'feishu' || botId.length === 0 || scopeKey.length === 0) {
-      return { existingId: '', scopeToken: '', isSeeded: false, isResumed: false };
-    }
-    const scopeToken = `${providerId}:${botId}:${scopeKey}`;
-    const boundId = state.scopeSessions[scopeToken];
-    if (typeof boundId === 'string' && boundId.length > 0) {
-      return { existingId: boundId, scopeToken, isSeeded: seedSet.has(boundId), isResumed: true };
-    }
+    const { session } = request;
+    const existingId = readAgyBinding(request, providerId);
+    const readExt = (key: string): string => recordUtils.readNonEmptyText({ value: session.读取扩展数据(key) });
+    const botId = readExt('botId');
     const seededId = state.botSeeds[botId];
-    const claimedBy = state.claimedSeeds[botId] ?? '';
-    if (typeof seededId === 'string' && seededId.length > 0 && (claimedBy.length === 0 || claimedBy === scopeToken)) {
-      state.claimedSeeds[botId] = scopeToken;
-      state.scopeSessions[scopeToken] = seededId;
+    if (existingId) return { existingId, isSeeded: seededId === existingId, isResumed: true };
+    const claimed = Object.hasOwn(state.claimedSeeds, botId);
+    const owner = session.读取扩展数据('isOwner') === true;
+    if (readExt('channel') === 'feishu' && owner && typeof seededId === 'string' && !claimed) {
+      state.claimedSeeds[botId] = JSON.stringify([providerId, session.row.id]);
       saveBindingsFile(bindingsPath, state);
-      return { existingId: seededId, scopeToken, isSeeded: true, isResumed: true };
+      return { existingId: seededId, isSeeded: true, isResumed: true };
     }
-    return { existingId: '', scopeToken, isSeeded: false, isResumed: false };
+    return { existingId: '', isSeeded: false, isResumed: false };
   }
+
+
+  /** 首次绑定和异常重置均等待当前会话快照写入，纯内存运行时跳过。 */
+  private async saveBinding(request: ChatRequest, providerId: string, sessionId: string): Promise<void> {
+    const { session } = request;
+    if (session.row.meta.agyConversationId === sessionId && session.row.meta.agyProviderId === providerId) return;
+    writeAgyBinding(request, providerId, sessionId);
+    const online = this.deps.bus.CallFn({
+      from: 'model-runner', plugin: 'resources', fn: 'isPluginOnline', args: ['session-store'],
+      reason: '确认会话存储已装配，再等待模型会话绑定写入',
+    });
+    if (!online) return;
+    await this.deps.bus.CallFn({
+      from: 'model-runner', plugin: 'sessionStore', fn: 'flushSnapshot', args: [session.row.id],
+      reason: '在发送首条提示词前确认本地会话与上游编号绑定落盘',
+    });
+  }
+
 
   /** 新建并登记一条 `AcpConnection`。 */
   private spawnConnection(connKey: string, executablePath: string, proxy: string | undefined): AcpConnection {
@@ -554,28 +620,39 @@ export class AcpRunnerManager {
   /** 获取或懒启动目标供应商对应的常驻 `AcpConnection` 并完成握手（空闲超 45 分钟自动换新）。 */
   private async getOrCreateConnection(provider: ProviderConfig, executablePath: string) {
     const connKey = `${provider.id}|${executablePath}|${provider.proxy ?? ''}`;
-    let conn = this.connections.get(connKey);
-    if (conn !== undefined && conn.isAlive() && conn.isIdleExpired(Date.now())) {
-      this.connections.delete(connKey);
-      conn.dispose();
-      conn = undefined;
-    }
-    const reused = conn !== undefined && conn.isAlive();
-    if (!reused) conn = this.spawnConnection(connKey, executablePath, provider.proxy);
-    const activeConn = conn as AcpConnection;
-    try {
-      await activeConn.ensureInitialized();
-      return { conn: activeConn, reused };
-    } catch (err: unknown) {
-      if (reused && isRetryableStaleConnError(err)) {
-        activeConn.dispose();
-        const fresh = this.spawnConnection(connKey, executablePath, provider.proxy);
-        await fresh.ensureInitialized();
-        return { conn: fresh, reused: false };
+    const pending = this.connectingByKey.get(connKey);
+    if (pending) return { conn: await pending, reused: false };
+    const current = this.connections.get(connKey);
+    const reused = !!current && current.isAlive() && !current.isIdleExpired(Date.now());
+    if (current && !reused) current.dispose();
+    const opening = (async () => {
+      let active = current;
+      if (!reused || !active) active = this.spawnConnection(connKey, executablePath, provider.proxy);
+      try {
+        await active.ensureInitialized();
+        return active;
+      } catch (error) {
+        const retry = reused && this.connections.get(connKey) === active && isRetryableStaleConnError(error);
+        active.dispose();
+        if (!retry) throw error;
       }
-      throw err;
+      const fresh = this.spawnConnection(connKey, executablePath, provider.proxy);
+      try {
+        await fresh.ensureInitialized();
+        return fresh;
+      } catch (error) {
+        fresh.dispose();
+        throw error;
+      }
+    })();
+    this.connectingByKey.set(connKey, opening);
+    try {
+      return { conn: await opening, reused };
+    } finally {
+      if (this.connectingByKey.get(connKey) === opening) this.connectingByKey.delete(connKey);
     }
   }
+
 
   /** 在常驻连接中确保目标会话已通过 `session/resume` 恢复或通过 `session/new` 新建。 */
   private async ensureAcpSession(conn: AcpConnection, existingId: string, cwd: string) {
@@ -595,9 +672,11 @@ export class AcpRunnerManager {
   }
 
   /** 若会话当前模型与请求模型不同，则发送 `session/set_model` 切换。 */
-  private async ensureSessionModel(conn: AcpConnection, sessionId: string, modelId: string): Promise<void> {
+  private async ensureSessionModel(
+    conn: AcpConnection, sessionId: string, modelId: string, signal: AbortSignal,
+  ): Promise<void> {
     if (modelId.length === 0 || conn.sessionModels.get(sessionId) === modelId) return;
-    await conn.sendRpc('session/set_model', { sessionId, modelId }, ACP_CONTROL_TIMEOUT_MS);
+    await conn.sendRpc('session/set_model', { sessionId, modelId }, ACP_CONTROL_TIMEOUT_MS, signal);
     conn.sessionModels.set(sessionId, modelId);
   }
 
@@ -610,35 +689,20 @@ export class AcpRunnerManager {
     readonly signal: AbortSignal;     /** 中止信号 */
   }): Promise<string> {
     if (input.signal.aborted) throw new Error('上游模型请求已中止');
-    const onAbort = (): void => { input.conn.sendNotification('session/cancel', { sessionId: input.sessionId }); };
-    input.signal.addEventListener('abort', onAbort, { once: true });
-    input.conn.beginTurnCapture(input.sessionId);
+    const { conn, sessionId, signal } = input;
+    conn.beginTurnCapture(sessionId);
     try {
       const prompt = [{ type: 'text', text: input.promptText }];
-      await input.conn.sendRpc('session/prompt', { sessionId: input.sessionId, prompt }, input.timeoutMs);
-      return input.conn.endTurnCapture(input.sessionId).trim();
+      await conn.sendRpc('session/prompt', { sessionId, prompt }, input.timeoutMs, signal);
+      signal.throwIfAborted();
+      return conn.endTurnCapture(sessionId).trim();
     } catch (err) {
-      input.conn.endTurnCapture(input.sessionId);
-      if (input.signal.aborted) throw new Error('上游模型请求已中止', { cause: err });
+      conn.sendNotification('session/cancel', { sessionId });
+      conn.endTurnCapture(sessionId);
+      conn.openedSessions.delete(sessionId);
+      conn.sessionModels.delete(sessionId);
+      if (signal.aborted) throw new Error('上游模型请求已中止', { cause: err });
       throw err;
-    } finally {
-      input.signal.removeEventListener('abort', onAbort);
-    }
-  }
-
-  /** 按会话键串行化并发请求，避免同一 ACP 会话流式输出相互穿插。 */
-  private async withSessionLock<T>(lockKey: string, task: () => Promise<T>): Promise<T> {
-    const prior = this.sessionLocks.get(lockKey) ?? Promise.resolve();
-    let release: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    const nextTail = prior.then(() => gate);
-    this.sessionLocks.set(lockKey, nextTail);
-    try {
-      await prior;
-      return await task();
-    } finally {
-      release();
-      if (this.sessionLocks.get(lockKey) === nextTail) this.sessionLocks.delete(lockKey);
     }
   }
 }

@@ -8,6 +8,8 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as url from 'node:url';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { Bus } from '../../Bus.ts';
+import * as httpCore from './HttpCore.ts';
 import * as pathGuard from '../../utils/PathGuard.ts';
 
 /** 常见前端静态资源扩展名到 `Content-Type` 映射表。 */
@@ -58,10 +60,9 @@ export async function sendWebFile(input: {
   const relCheck = path.relative(webDistDir, candidatePath);
   if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) return deny();
   try {
-    if (!(await fs.stat(candidatePath)).isFile()) return false;
-    const realRoot = await fs.realpath(webDistDir);
-    const realFile = await fs.realpath(candidatePath);
-    if (!pathGuard.严格位于目录内({ rootPath: realRoot, targetPath: realFile, allowRoot: false })) return deny();
+    const checked = await pathGuard.解析受控已存在实路径({ rootPath: webDistDir, targetPath: candidatePath });
+    if (!checked.stat.isFile()) return false;
+    const realFile = checked.realPath;
     const buffer = await fs.readFile(realFile);
     const isCacheable = relativePath.startsWith('assets/') || relativePath.startsWith('avatars/');
     const contentType = STATIC_MIME_MAP[path.extname(realFile).toLowerCase()] ?? 'application/octet-stream';
@@ -70,7 +71,10 @@ export async function sendWebFile(input: {
     void reply.header('x-content-type-options', 'nosniff');
     await reply.code(200).send(buffer);
     return true;
-  } catch { return false; }
+  } catch (error) {
+    if (httpCore.readErrorStatusCode(error) === 403) return deny();
+    return false;
+  }
 }
 
 /** 统一响应指定静态目录的入口 `index.html`，缺少构建产物时返回 503 构建引导 HTML。 */
@@ -92,6 +96,7 @@ async function serveSubdirAssetRequest(
 
 /** 向 Fastify 实例挂载桌面端与独立手机版静态资源路由。 */
 export function 挂载前端静态路由(deps: {
+  readonly bus?: Bus;                                /** 总线门面 */
   readonly app: FastifyInstance;                     /** Fastify 实例 */
   readonly webDistDir: string | undefined;           /** 桌面端静态构建目录 */
   readonly mobileWebDistDir?: string | undefined;    /** 手机版静态构建目录 */
@@ -99,7 +104,9 @@ export function 挂载前端静态路由(deps: {
   const { app, webDistDir, mobileWebDistDir } = deps;
   app.get('/', async (_req, reply) => serveIndexPage(webDistDir, PC_MISSING_HTML, reply));
   app.get('/index.html', async (_req, reply) => serveIndexPage(webDistDir, PC_MISSING_HTML, reply));
-  app.get('/SKILL.md', async (_req, reply) => {
+  app.get('/SKILL.md', async (req, reply) => {
+    if (!deps.bus) { await httpCore.fail(reply, 401, '未授权'); return; }
+    httpCore.assertSessionRequestAuthorized({ bus: deps.bus, req });
     if (!(await sendWebFile({ webDistDir, relativePath: 'SKILL.md', reply }))) {
       await reply.code(404).send({ ok: false, error: 'not_found' });
     }

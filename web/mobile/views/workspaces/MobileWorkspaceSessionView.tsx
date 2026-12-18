@@ -7,15 +7,16 @@
  */
 import * as I from '@ant-design/icons';
 import { Alert, App as AntdApp, Button, Input, Select, Tag } from 'antd';
-import { useEffect, useMemo, useRef, useState, type JSX } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type JSX } from 'react';
 import {
-  sendWorkspaceMessage, useWorkspaceSender, stopWorkspaceSession, useWorkspaceSessionDetail,
+  sendWorkspaceMessage, type useWorkspaceSender, stopWorkspaceSession, useWorkspaceSessionDetail,
 } from '../../../flow.ts';
 import { isNodeArchived } from '../../../plugins/workspaces/WorkspaceTreeHelper.ts';
 import {
   AssistantTurnCard, RunningStatusTurnCard, ToolResultTurnCard, UserTurnCard,
 } from '../../../shared/ChatTurnCards.tsx';
 import { ModelSearchSelect } from '../../../shared/ModelSearchSelect.tsx';
+import { useScopedDraft } from '../../../shared/ComposerDraft.ts';
 import { useBotStore } from '../../../stores/BotStore.ts';
 import { useSessionLogStore } from '../../../stores/SessionLogStore.ts';
 import { useWorkspaceStore } from '../../../stores/WorkspaceStore.ts';
@@ -25,7 +26,7 @@ import { buildBotSelectOptions, buildModelSelectOptions, resolveBotAttribution }
 import {
   composeMessageWithAttachments, copyWithToast, mkAction, MobileActionSheet, MobileBottomSheet, MobileCenterSpin,
   MobileComposerInput, MobileField, MobileIconBtn, MobileRenameSessionModal, MobileRunningActions, MobileSelect,
-  onEv, onStr, runWithToast, useComposerAttachments, type MobileActionSheetItem,
+  onEv, onStr, runWithToast, type MobileActionSheetItem, type UseComposerAttachmentsResult,
 } from '../../shared/MobileSharedParts.tsx';
 
 
@@ -49,18 +50,31 @@ export function MobileWorkspaceForkSheet(p: {
   const [submitting, setSubmitting] = useState(false);
   const bots = useBotStore((s) => s.bots);
 
-  useEffect(() => {
+  const openTick = useRef(0);
+  useLayoutEffect(() => {
+    openTick.current += 1;
     if (!p.open) return;
-    setBotId(p.defaultBotGuess.trim() || p.defaultBotId.trim() || bots[0]?.id || ''); setDraft('');
-  }, [p.open, p.sourceSessionId, p.defaultBotGuess, p.defaultBotId, bots]);
+    setBotId(p.defaultBotGuess.trim() || p.defaultBotId.trim() || bots[0]?.id || '');
+    setDraft('');
+    setSubmitting(false);
+    return () => { openTick.current += 1; };
+  }, [p.open, p.workspaceId, p.sourceSessionId]);
 
   const botOpts = useMemo(() => buildBotSelectOptions({ bots }), [bots]);
   const handleSubmit = async (): Promise<void> => {
     const cleanText = draft.trim(); if (!cleanText || !p.workspaceId || submitting) return;
+    const tick = openTick.current;
+    const revision = useWorkspaceStore.getState().navigationRevision;
     const res = await runWithToast(antdMsg, () => sendWorkspaceMessage({
       workspaceId: p.workspaceId, text: cleanText, botId, forkFromSessionId: p.sourceSessionId,
-    }), { ok: (s) => `已分叉新分支 #${s.sessionId.slice(-4)}`, errPrefix: '分叉失败：', setBusy: setSubmitting });
-    if (res !== undefined) p.onClose();
+    }), {
+      ok: (s) => `已分叉新分支 #${s.sessionId.slice(-4)}`, errPrefix: '分叉失败：',
+      setBusy: (busy) => { if (tick === openTick.current) setSubmitting(busy); },
+    });
+    const ws = useWorkspaceStore.getState();
+    if (res === undefined || openTick.current !== tick || ws.navigationRevision !== revision) return;
+    ws.enterSessionView({ sessionId: res.sessionId });
+    p.onClose();
   };
 
   return (
@@ -68,7 +82,8 @@ export function MobileWorkspaceForkSheet(p: {
       <div className="jb-m-fork-sheet">
         <MobileField label="执行机器人"><MobileSelect value={botId || undefined} options={botOpts}
           placeholder="选择执行 Bot" onChange={setBotId} /></MobileField>
-        <MobileField label="新分支首条任务指令"><Input.TextArea autoSize={{ minRows: 3, maxRows: 6 }} value={draft}
+        <MobileField label="新分支首条任务指令"><Input.TextArea disabled={submitting}
+          autoSize={{ minRows: 3, maxRows: 6 }} value={draft}
           placeholder="基于当前节点上下文开启独立分支对话…" onChange={onEv(setDraft)} /></MobileField>
         <div className="jb-m-fork-sheet__actions">
           <Button size="large" onClick={p.onClose}>取消</Button>
@@ -82,8 +97,17 @@ export function MobileWorkspaceForkSheet(p: {
 
 // ================================== 工作区多轮输入与模型选择底栏（MobileWorkspaceSessionComposer） ==================================
 
+/** 手机工作区输入由目录页持有，回到目录后保留对应会话的草稿与附件。 */
+interface MobileSessionDraft {
+  readonly sender: ReturnType<typeof useWorkspaceSender>;            /** 按工作区和会话分开的发送锁 */
+  readonly text: string;                                             /** 当前会话输入文本 */
+  readonly setText: React.Dispatch<React.SetStateAction<string>>;    /** 仅更新原会话草稿 */
+  readonly att: UseComposerAttachmentsResult;                        /** 当前会话待发送附件 */
+}
+
+
 /** 渲染工作区二级会话页面底部机器人/模型选择器与吸底安全区输入发送栏。 */
-function MobileWorkspaceSessionComposer(p: {
+function MobileWorkspaceSessionComposer(p: MobileSessionDraft & {
   readonly workspaceId: string; readonly selectedSessionId: string; readonly resolvedBotId: string;
   readonly botDefaultModel: string; readonly displayModel: string; readonly isArchived: boolean;
   readonly baselineLen: number;
@@ -94,16 +118,13 @@ function MobileWorkspaceSessionComposer(p: {
   const { bots, models } = useBotStore();
 
 
-  const [text, setText] = useState(''); const [pickedBot, setPickedBot] = useState<string | null>(null);
-  const [pickedModel, setPickedModel] = useState<string | null>(null);
-  const { sending, sendError, setSendError, send } = useWorkspaceSender(p);
+  const { text, setText, att, sender } = p;
+  const { scope, sending, sendError, setSendError, send } = sender;
+  const [pickedBot, setPickedBot] = useScopedDraft<string | null>(scope, null);
+  const [pickedModel, setPickedModel] = useScopedDraft<string | null>(scope, null);
 
   const isNew = p.selectedSessionId.length === 0;
   const disabled = !p.workspaceId || sending || (!isNew && p.isArchived);
-  const att = useComposerAttachments(disabled); const clearAtt = att.clearAttachments;
-  useEffect(() => {
-    setPickedBot(null); setPickedModel(null); setSendError(''); clearAtt();
-  }, [p.workspaceId, p.selectedSessionId, clearAtt]);
 
   let effBotId = p.resolvedBotId; if (isNew && pickedBot?.trim()) effBotId = pickedBot.trim();
   let effBotDefModel = p.botDefaultModel;
@@ -122,12 +143,12 @@ function MobileWorkspaceSessionComposer(p: {
 
   const handleSend = async (): Promise<void> => {
     // 1. 校验附件上传完成、文本非空与非归档冻结状态
-    if (att.uploadingCount > 0) return;
+    if (disabled || att.uploadingCount > 0) return;
     const cleanText = composeMessageWithAttachments(text, att.pendingAttachments);
     const result = await send({ text: cleanText, botId: effBotId, model: effModel.trim() });
     if (!result) return;
-    setText('');
-    clearAtt();
+    setText((prev) => (prev === text ? '' : prev));
+    att.clearAttachments();
     if (p.selectedSessionId) p.onAppendAccepted({
       sessionId: p.selectedSessionId, text: cleanText, baselineLen: p.baselineLen, responseModel: result.model,
     });
@@ -148,7 +169,7 @@ function MobileWorkspaceSessionComposer(p: {
           disabled={disabled} value={effModel} options={modelOpts}
           placeholder="选择执行模型" ariaLabel="选择执行模型" onChange={setPickedModel}
         /></div>
-      <MobileComposerInput att={att} value={text} disabled={disabled}
+      <MobileComposerInput key={scope} att={att} value={text} disabled={disabled}
         canSend={!disabled && att.uploadingCount === 0 && hasText} sending={sending}
         placeholder={placeholder} sendAriaLabel="发送工作区消息" onChange={setText} onSubmit={() => void handleSend()} />
     </footer>
@@ -159,7 +180,7 @@ function MobileWorkspaceSessionComposer(p: {
 // ==================================== 手机端工作区二级全屏对话主视图（MobileWorkspaceSessionView） ====================================
 
 /** 渲染手机端工作区二级全屏对话页面。 */
-export function MobileWorkspaceSessionView(): JSX.Element {
+export function MobileWorkspaceSessionView(draft: MobileSessionDraft): JSX.Element {
   // 1. 订阅工作区/机器人/轨迹 Store，拉取当前会话多轮详情并维持自动滚底
   const { message: antdMsg } = AntdApp.useApp();
   const {
@@ -181,10 +202,8 @@ export function MobileWorkspaceSessionView(): JSX.Element {
   });
 
   const [sheet, setSheet] = useState<'none' | 'more' | 'fork' | 'rename'>('none');
-  const [stopping, setStopping] = useState(false); const scrollBodyRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (scrollBodyRef.current !== null) scrollBodyRef.current.scrollTop = scrollBodyRef.current.scrollHeight;
-  }, [detail.selectedId, detail.turnItems.length, detail.optimisticTurns.length]);
+  const [stopping, setStopping] = useState(false);
+  useLayoutEffect(() => { setSheet('none'); }, [selectedWorkspaceId, detail.selectedId]);
 
 
   // 2. 定义查看轨迹、停止执行、归档/恢复回调并组装底部「更多」操作表
@@ -265,7 +284,7 @@ export function MobileWorkspaceSessionView(): JSX.Element {
           <Alert type="warning" showIcon message="该会话已移入已删除归档，当前仅只读查看"
             action={<Button size="small" onClick={() => void toggleArchive(false)}>恢复</Button>} /></div>
       )}
-      <div ref={scrollBodyRef} className="jb-m-ws-session-body">
+      <div ref={detail.scrollRef} onScroll={detail.onScroll} className="jb-m-ws-session-body">
         {isNew && (
           <div className="jb-m-welcome">
             <div className="jb-m-welcome__avatar"><I.AppstoreOutlined /></div>
@@ -316,7 +335,7 @@ export function MobileWorkspaceSessionView(): JSX.Element {
             actions={<MobileRunningActions stopping={stopping} onTrace={openTrace}
               onStop={() => void stopRunning()} />} />)}
       </div>
-      <MobileWorkspaceSessionComposer workspaceId={selectedWorkspaceId} selectedSessionId={detail.selectedId}
+      <MobileWorkspaceSessionComposer {...draft} workspaceId={selectedWorkspaceId} selectedSessionId={detail.selectedId}
         resolvedBotId={isNew ? defaultBotId : detail.resolvedBotId}
         botDefaultModel={isNew ? botSummaryModel : detail.botDefaultModel}
         displayModel={isNew ? botSummaryModel : detail.displayModel}

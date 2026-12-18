@@ -20,8 +20,73 @@ interface FeishuMeta {
 /** 群聊回复联动回调类型。 */
 export type GroupReplyHandler = (input: {
   readonly groupMeta: Record<string, unknown>;    /** 群聊元数据 */
+  readonly sessionId: string;                     /** 原始群会话编号 */
   readonly text: string;                          /** 回复正文 */
 }) => Promise<{ readonly skipped: boolean; readonly deliveredCount: number }>;
+
+/** 已绑定的节点不能通过省略 workerId 读取全局队列。 */
+export function resolveWorkerId(auth: httpCore.HttpAuthContext, requested: string): string {
+  if (auth.workerId && requested && requested !== auth.workerId) {
+    throw httpCore.createRouteError({ statusCode: 403, message: '中继节点未授权' });
+  }
+  return auth.workerId || requested;
+}
+
+/** 读取并核验中继归属，再原子认领一次投递。 */
+export function claimRelay(bus: Bus, auth: httpCore.HttpAuthContext, id: number) {
+  const row = bus.CallFn({
+    from: 'ch_web_api', plugin: 'store', fn: 'queryOne',
+    args: [{
+      sql: 'SELECT r.*, s.workspace_id FROM relay_messages r LEFT JOIN sessions s ON s.id=r.session_id WHERE r.id=?',
+      params: [id],
+    }],
+    reason: '按原始记录校验中继节点和工作区归属',
+  });
+  if (!row) throw httpCore.createRouteError({ statusCode: 404, message: '未找到中继消息' });
+  const workspace = recordUtils.readNonEmptyText({ value: row.workspace_id, fallback: 'default' });
+  if ((auth.workerId && auth.workerId !== row.worker_id)
+    || !httpCore.allows(auth.allowedWorkspaces, workspace)
+    || !httpCore.allows(auth.allowedBots, String(row.bot_id))) {
+    throw httpCore.createRouteError({ statusCode: 403, message: '无权回复此中继消息' });
+  }
+  const sql = "UPDATE relay_messages SET state = 'delivering' WHERE id = ? AND state IN ('pending', 'failed') "
+    + 'AND state = ? AND ext_json = ?';
+  const result = execRelaySql(bus, sql, [id, row.state, row.ext_json], '原子认领中继回复，防止并发重复发送');
+  if (result.changes !== 1) throw httpCore.createRouteError({ statusCode: 409, message: '该消息已回复或正在投递' });
+  const ext = readRelayObject(row.ext_json);
+  const groupMeta = readRelayObject(row.feishu_meta_json);
+  const results = new Map<string, Record<string, unknown>>();
+  if (Array.isArray(ext.channelResults)) {
+    for (const entry of ext.channelResults) {
+      if (recordUtils.isPlainObject(entry) && typeof entry.channel === 'string') results.set(entry.channel, entry);
+    }
+  }
+  return { record: parseRelayRow(row), groupMeta, ext, results };
+}
+
+function readRelayObject(value: unknown): Record<string, unknown> {
+  if (typeof value !== 'string') return {};
+  try { return recordUtils.toPlainObject(JSON.parse(value) as unknown); } catch { return {}; }
+}
+
+/** 每次投递都保留回执，失败时重试只处理尚未送达的渠道。 */
+export function saveDelivery(input: {
+  bus: Bus;                                      /** 总线实例 */
+  id: number;                                    /** 中继消息编号 */
+  claim: ReturnType<typeof claimRelay>;          /** 本次认领和历史回执 */
+  state: 'delivering' | 'failed' | 'replied';    /** 投递进度 */
+  sessionId: string;                             /** 回写会话 */
+  text: string;                                  /** 回复正文 */
+}): number {
+  const { bus, id, claim, state, sessionId, text } = input;
+  const repliedAt = state === 'replied' ? Date.now() : 0;
+  const ext = JSON.stringify({ ...claim.ext, channelResults: [...claim.results.values()] });
+  const sql = 'UPDATE relay_messages SET state = ?, ext_json = ?, reply_text = ?, replied_at = ?, session_id = ? '
+    + "WHERE id = ? AND state = 'delivering'";
+  const res = execRelaySql(bus, sql, [state, ext, text, repliedAt, sessionId, id], '保存各渠道投递回执');
+  if (res.changes !== 1) throw httpCore.createRouteError({ statusCode: 409, message: '中继投递状态已变化' });
+  return repliedAt;
+}
 
 /** 经强类型 Bus 调用 store.runSql 执行参数化写 SQL。 */
 export function execRelaySql(
@@ -101,6 +166,7 @@ export async function sendFeishuReply(input: {
   readonly text: string;                                  /** 回复正文 */
   readonly botId?: string;                                /** 可选机器人 ID */
   readonly files?: readonly Record<string, unknown>[];    /** 可选附件列表 */
+  readonly allowTrustedLocalPath: boolean;                /** 仅允许管理员指定本地文件 */
   readonly storedMeta: unknown;                           /** 入站留存飞书元数据 */
   readonly feishuTarget: Record<string, unknown>;         /** 请求覆盖目标参数 */
 }): Promise<Record<string, unknown>> {
@@ -121,7 +187,7 @@ export async function sendFeishuReply(input: {
     for (const rawFile of input.files ?? []) {
       const sendFileArg = boardRoomUtils.buildFeishuSendFileArgs(recordUtils.toPlainObject(rawFile), {
         chatId, appId: appId || undefined, botId: input.botId || undefined,
-        allowTrustedLocalPath: true, defaultRecordToWeb: false,
+        allowTrustedLocalPath: input.allowTrustedLocalPath, defaultRecordToWeb: false,
       });
       const fRes = await input.bus.CallFn({
         from: 'ch_web_api', plugin: 'feishu', fn: 'sendFile', args: [sendFileArg], reason: '外置中继回复向飞书同步发送附带文件或图片',
@@ -145,7 +211,62 @@ export async function sendFeishuReply(input: {
     const out: Record<string, unknown> = { channel: 'feishu', ok: true, chunks, messageIds };
     if (sentFiles.length > 0) out.files = sentFiles;
     return out;
-  } catch (sendError) {
-    return { channel: 'feishu', ok: false, error: recordUtils.getErrorMessage(sendError) };
+  } catch {
+    return { channel: 'feishu', ok: false, error: '飞书同步失败' };
   }
+}
+
+
+// ======================================= 两个中继入口共用同一份收件查询 =======================================
+interface RelayFilter {
+  auth: httpCore.HttpAuthContext;    /** 认证主体 */
+  bus: Bus;                          /** 总线实例 */
+  workerId: string;                  /** 中继节点编号 */
+  botId?: string;                    /** 机器人编号 */
+  state: string;                     /** 当前状态 */
+}
+
+function relayFilter(input: RelayFilter) {
+  const { workerId, botId, state } = input;
+  const conditions: string[] = [];
+  const sqlParams: unknown[] = [];
+  if (state !== 'all') { conditions.push('state = ?'); sqlParams.push(state); }
+  if (workerId.length > 0) { conditions.push('worker_id = ?'); sqlParams.push(workerId); }
+  if (botId) { conditions.push('bot_id = ?'); sqlParams.push(botId); }
+  const { allowedWorkspaces, allowedBots } = input.auth;
+  if (!allowedWorkspaces.includes('*')) {
+    conditions.push("COALESCE((SELECT NULLIF(s.workspace_id, '') FROM sessions s "
+      + "WHERE s.id = relay_messages.session_id), 'default') IN (SELECT value FROM json_each(?))");
+    sqlParams.push(JSON.stringify(allowedWorkspaces));
+  }
+  if (!allowedBots.includes('*')) {
+    conditions.push('bot_id IN (SELECT value FROM json_each(?))');
+    sqlParams.push(JSON.stringify(allowedBots));
+  }
+  const whereSql = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : '';
+  return { whereSql, sqlParams };
+}
+
+/** 统计已授权节点的全部待处理中继。建议英文 countPendingRelays。 */
+export function 统计待处理中继(bus: Bus, auth: httpCore.HttpAuthContext): number {
+  if (!httpCore.isPluginOnline({ bus, pluginName: 'store', reason: '统计待处理中继前检查存储插件' })) return 0;
+  const { whereSql, sqlParams } = relayFilter({ bus, auth, workerId: auth.workerId, state: 'pending' });
+  const row = bus.CallFn({
+    from: 'ch_web_api', plugin: 'store', fn: 'queryOne',
+    args: [{ sql: 'SELECT COUNT(*) AS cnt FROM relay_messages' + whereSql, params: sqlParams }],
+    reason: '按收件权限统计全部待处理中继消息',
+  });
+  return Number(row?.cnt ?? 0);
+}
+
+/** 按指定节点、机器人和投递状态取出待处理消息。建议英文 readRelayInbox。 */
+export function 读取中继收件(input: RelayFilter & { limit: number }) {
+  const { bus, limit } = input;
+  const { whereSql, sqlParams } = relayFilter(input);
+  sqlParams.push(limit);
+  return bus.CallFn({
+    from: 'ch_web_api', plugin: 'store', fn: 'queryAll',
+    args: [{ sql: `SELECT * FROM relay_messages${whereSql} ORDER BY id ASC LIMIT ?`, params: sqlParams }],
+    reason: '按渠道过滤条件读取中继收件箱',
+  }).map(parseRelayRow);
 }

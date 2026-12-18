@@ -119,6 +119,7 @@ export class Scheduler extends cordis.Service {
     ],
   };
 
+  readonly activeRunSessionByJobId = new Map<string, string>();
   readonly bus: busService.Bus;
   private readonly db: BunSQLiteDatabase;
   private scanTimer: ReturnType<typeof setInterval> | undefined;
@@ -268,27 +269,10 @@ export class Scheduler extends cordis.Service {
   /** 自动归档同一定时任务下超出最近 `MAX_VISIBLE_RUNS_PER_JOB` 条的已结束历史会话，防止工作区侧栏刷屏。 */
   archiveOlderJobSessions(jobId: string): void {
     try {
-      const rows = this.bus.CallFn({
-        from: 'scheduler', plugin: 'store', fn: 'queryAll',
-        args: [{
-          sql: "SELECT id, ext_json FROM sessions WHERE channel = 'scheduler' "
-            + "AND state IN ('done', 'failed', 'stopped') "
-            + "AND json_extract(meta_json, '$.scheduledJobId') = ? ORDER BY id DESC",
-          params: [jobId],
-        }],
-        reason: `清理定时任务 ${jobId} 历史执行记录以防工作区侧栏刷屏`,
+      this.bus.CallFn({
+        from: 'scheduler', plugin: 'sessionStore', fn: 'archiveOlderJobSessions',
+        args: [jobId, MAX_VISIBLE_RUNS_PER_JOB], reason: '由会话存储统一归档该任务的旧执行记录',
       });
-      for (let idx = MAX_VISIBLE_RUNS_PER_JOB; idx < rows.length; idx += 1) {
-        const row = rows[idx];
-        const sid = typeof row?.id === 'string' ? row.id.trim() : '';
-        const rawExt = typeof row?.ext_json === 'string' ? row.ext_json : '';
-        if (sid.length === 0 || rawExt.includes('"archived":true')) continue;
-        void this.bus.CallFn({
-          from: 'scheduler', plugin: 'sessions', fn: 'setArchived',
-          args: [{ sessionId: sid, archived: true }],
-          reason: `定时任务 ${jobId} 超过最近 ${String(MAX_VISIBLE_RUNS_PER_JOB)} 条，自动归档旧会话 ${sid}`,
-        }).catch(() => undefined);
-      }
     } catch { /* 忽略查询或停机期清理异常 */ }
   }
 

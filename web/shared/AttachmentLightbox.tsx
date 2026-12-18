@@ -8,7 +8,9 @@ import * as antdIcons from '@ant-design/icons';
 import * as react from 'react';
 import * as reactDom from 'react-dom';
 import * as apiClient from '../core/ApiClient.ts';
-import * as commonUtils from '../utils/CommonUtils.ts';
+import * as logger from '../core/Logger.ts';
+import * as feedback from './CopyFeedback.ts';
+import * as keyboard from './OverlayKeyboard.ts';
 
 
 // ======================================= 缩放常量与灯箱属性契约 =======================================
@@ -27,32 +29,83 @@ interface AttachmentLightboxProps {
 
 // ======================================= 全屏高清图片灯箱组件（AttachmentLightbox） =======================================
 
+/** 剪贴板地址独立于预览地址构造，禁止把链接自带的令牌或用户信息带出页面。 */
+function getCopyHref(rawUrl: string): string {
+  try {
+    let path = rawUrl;
+    if (apiClient.isAttachmentApiUrl({ rawUrl })) path = logger.resolveApiRequestPath(rawUrl);
+    const url = new URL(path, document.baseURI);
+    url.username = '';
+    url.password = '';
+    for (const key of [...url.searchParams.keys()]) {
+      if (key.toLowerCase() === 'token') url.searchParams.delete(key);
+    }
+    return url.href;
+  } catch {
+    return '';
+  }
+}
+
+
 /** 渲染全屏高清图片灯箱预览浮层（支持缩放、下载、复制地址与 ESC 关闭）。 */
 export function AttachmentLightbox(props: AttachmentLightboxProps): react.ReactPortal | null {
   const [zoom, setZoom] = react.useState(1);
-  const [copiedUrl, setCopiedUrl] = react.useState(false);
   const { target, onClose } = props;
+  const panel = react.useRef<HTMLDivElement>(null);
+  const stage = react.useRef<HTMLDivElement>(null);
+  const image = react.useRef<HTMLImageElement>(null);
+  const [fitWidth, setFitWidth] = react.useState(0);
+  const { copied: copiedUrl, copy } = feedback.useCopyFeedback(target?.rawSrc ?? '');
+  keyboard.useOverlayKeyboard({ open: !!target, ref: panel, onClose });
 
-  react.useEffect(() => { setZoom(1); setCopiedUrl(false); }, [target]);
-  react.useEffect(() => {
-    if (!target || typeof window === 'undefined') return undefined;
-    const onKey = (ev: KeyboardEvent): void => { if (ev.key === 'Escape') { ev.preventDefault(); onClose(); } };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [target, onClose]);
+  react.useLayoutEffect(() => {
+    const box = stage.current;
+    const img = image.current;
+    if (!target || !box || !img) return;
+    setZoom(1);
+    setFitWidth(0);
+    box.scrollTo(0, 0);
+    // 按真实图片尺寸改变布局宽度，溢出时自动外边距归零，左上角始终可滚动到达。
+    const measure = (): void => {
+      if (!img.naturalWidth || !img.naturalHeight) return;
+      const css = getComputedStyle(box);
+      const width = box.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+      const height = box.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
+      setFitWidth(Math.min(img.naturalWidth, width, height * img.naturalWidth / img.naturalHeight));
+    };
+    const onWheel = (ev: WheelEvent): void => {
+      const overflow = box.scrollHeight > box.clientHeight || box.scrollWidth > box.clientWidth;
+      if (!ev.deltaY || (overflow && !ev.ctrlKey && !ev.metaKey)) return;
+      ev.preventDefault();
+      const step = ev.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP;
+      setZoom((prev) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, prev + step)));
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    img.addEventListener('load', measure);
+    box.addEventListener('wheel', onWheel, { passive: false });
+    measure();
+    return () => {
+      observer.disconnect();
+      img.removeEventListener('load', measure);
+      box.removeEventListener('wheel', onWheel);
+    };
+  }, [target?.rawSrc]);
 
   if (!target || typeof document === 'undefined') return null;
 
   const viewHref = apiClient.resolveAttachmentHref({ rawUrl: target.rawSrc, download: false });
   const downloadHref = apiClient.resolveAttachmentHref({ rawUrl: target.rawSrc, download: true });
+  const copyHref = getCopyHref(target.rawSrc);
+  let imageStyle: react.CSSProperties | undefined;
+  if (fitWidth > 0) imageStyle = { width: fitWidth * zoom, maxWidth: 'none', maxHeight: 'none' };
   const titleText = target.alt.trim() || '图片预览';
   const zoomIn = (): void => setZoom((prev) => Math.min(MAX_ZOOM, Number((prev + ZOOM_STEP).toFixed(2))));
   const zoomOut = (): void => setZoom((prev) => Math.max(MIN_ZOOM, Number((prev - ZOOM_STEP).toFixed(2))));
 
   return reactDom.createPortal(
-    <div className="jb-lightbox-backdrop" role="dialog" aria-modal="true" aria-label={`图片预览：${titleText}`}
-      onClick={(ev) => { ev.stopPropagation(); onClose(); }}
-      onWheel={(ev) => { if (ev.deltaY < 0) zoomIn(); else if (ev.deltaY > 0) zoomOut(); }}>
+    <div ref={panel} className="jb-lightbox-backdrop" role="dialog" aria-modal="true" aria-label={`图片预览：${titleText}`}
+      onClick={(ev) => { ev.stopPropagation(); onClose(); }}>
       <div className="jb-lightbox-bar" onClick={(ev) => ev.stopPropagation()}>
         <span className="jb-lightbox-bar__title" title={titleText}>{titleText}</span>
         <div className="jb-lightbox-bar__tools">
@@ -63,13 +116,8 @@ export function AttachmentLightbox(props: AttachmentLightboxProps): react.ReactP
           <button type="button" className="jb-lightbox-btn" title="放大 (滚轮向上)" aria-label="放大图片"
             disabled={zoom >= MAX_ZOOM} onClick={zoomIn}><antdIcons.ZoomInOutlined /></button>
           <button type="button" className="jb-lightbox-btn" aria-label="复制图片地址"
-            title={copiedUrl ? '已复制图片地址' : '复制图片地址'} onClick={() => {
-              void commonUtils.copyTextSafe({ text: viewHref }).then((ok) => {
-                if (!ok) return;
-                setCopiedUrl(true);
-                window.setTimeout(() => setCopiedUrl(false), 1500);
-              });
-            }}>
+            disabled={!copyHref} title={copiedUrl ? '已复制图片地址' : '复制图片地址'}
+            onClick={() => void copy({ text: copyHref })}>
             {copiedUrl ? <antdIcons.CheckOutlined /> : <antdIcons.CopyOutlined />}
           </button>
           <a className="jb-lightbox-btn" href={downloadHref} download={titleText} title="下载图片到本地"
@@ -78,9 +126,10 @@ export function AttachmentLightbox(props: AttachmentLightboxProps): react.ReactP
             aria-label="关闭预览" onClick={onClose}><antdIcons.CloseOutlined /></button>
         </div>
       </div>
-      <div className="jb-lightbox-stage" onClick={(ev) => ev.stopPropagation()}>
-        <img src={viewHref} alt={titleText} className="jb-lightbox-stage__img"
-          style={{ transform: `scale(${String(zoom)})` }} referrerPolicy="no-referrer" />
+      <div ref={stage} className="jb-lightbox-stage" onClick={(ev) => ev.stopPropagation()}>
+        <img ref={image} key={viewHref} src={viewHref} alt={titleText} className="jb-lightbox-stage__img"
+          style={imageStyle}
+          referrerPolicy="no-referrer" />
       </div>
     </div>,
     document.body,

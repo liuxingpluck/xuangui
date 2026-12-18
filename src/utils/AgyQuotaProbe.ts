@@ -15,6 +15,7 @@ const AGY_USER_AGENT = 'antigravity/1.5.28 windows/amd64';
 const REQUEST_TIMEOUT_MS = 8_000;
 const CLI_USAGE_TIMEOUT_MS = 22_000;
 const QUOTA_CACHE_TTL_MS = 60_000;
+const OAUTH_TOKEN_FILENAMES = ['antigravity-oauth-token-unified', 'antigravity-oauth-token'] as const;
 const EMPTY_POOL: AgyPoolQuota = { fiveHour: null, weekly: null };
 const ASSIST_PAYLOAD = JSON.stringify({
   metadata: { ideType: 'ANTIGRAVITY', platform: 'WINDOWS_AMD64', pluginType: 'GEMINI' },
@@ -72,6 +73,7 @@ export interface DiscoveredAgyAccount {
   readonly acpProviders: string[];          /** 归属该账号的 ACP 供应商 ID */
   readonly cliProviders: string[];          /** 归属该账号的 CLI 供应商 ID */
   readonly models: string[];                /** 合并去重后的声明模型名列表 */
+  readonly planName?: string;               /** 配置明确声明的物理账号套餐 */
 }
 
 /** 官方 CLI 响应与脱敏错误信息。 */
@@ -89,6 +91,7 @@ interface AccountOAuthInfo {
   readonly refreshToken: string;    /** 刷新令牌 */
   readonly expiryMs: number;        /** 过期毫秒时间戳（未知为 0） */
   readonly maskedEmail: string;     /** 脱敏邮箱 */
+  readonly planName?: string;       /** 本地缓存的订阅套餐展示名（如 Google AI Ultra） */
 }
 
 const binarySecretCache = new Map<string, readonly string[]>();
@@ -157,8 +160,9 @@ function resolveAccountRootFromBaseUrl(providerId: string, baseUrl: string) {
   if (path.basename(parentDir).toLowerCase() === 'bin') accountRoot = path.dirname(parentDir);
   const rawBaseName = path.basename(accountRoot).trim();
   const safeId = rawBaseName.length > 0 && !/[:\\/]/u.test(rawBaseName) ? rawBaseName : providerId;
+  const groupKey = process.platform === 'win32' ? accountRoot.toLowerCase() : accountRoot;
   return {
-    groupKey: accountRoot.toLowerCase(), accountId: safeId, accountRoot,
+    groupKey, accountId: safeId, accountRoot,
     executablePath: normalized, executableName: path.basename(normalized) || 'agy.exe',
   };
 }
@@ -183,6 +187,11 @@ export function discoverAgyAccounts(
       grouped.set(loc.groupKey, entry);
     } else if (entry.proxyUrl === undefined && proxyInfo.proxyUrl !== undefined) {
       entry = { ...entry, proxyUrl: proxyInfo.proxyUrl, proxyLabel: proxyInfo.proxyLabel };
+      grouped.set(loc.groupKey, entry);
+    }
+    const plan = prov.planName?.trim() || prov.plan_name?.trim();
+    if (plan && !entry.planName) {
+      entry = { ...entry, planName: plan };
       grouped.set(loc.groupKey, entry);
     }
     if (api === 'agy-acp' && !entry.acpProviders.includes(id)) entry.acpProviders.push(id);
@@ -243,11 +252,10 @@ export function parseAgyCliUsageJson(rawStdout: string): {
       const b = recordUtils.toPlainObject(rawBucket);
       const id = str(b, ['id', 'bucketId']).toLowerCase();
       const winKind = str(b, ['window']).toLowerCase();
-      const frac = typeof b.remaining_fraction === 'number' ? b.remaining_fraction : b.remainingFraction;
-      const win = buildQuotaWindow(frac, b.reset_time ?? b.resetTime, str(b, ['description']));
+      const win = buildQuotaWindow(readBucketFraction(b), readBucketResetTime(b), str(b, ['description']));
       if (win === null) continue;
-      const isGemini = id.startsWith('gemini-') || grpName.includes('gemini');
-      const isClaude = id.startsWith('3p-') || id.startsWith('claude-') || grpName.includes('claude');
+      const isGemini = /^gemini(?:-|$)/u.test(id) || grpName.includes('gemini');
+      const isClaude = /^(?:3p|claude)(?:-|$)/u.test(id) || grpName.includes('claude') || grpName === '3p';
       const isWeekly = winKind === 'weekly' || id.endsWith('-weekly') || id.endsWith('-week');
       const is5h = winKind === '5h' || id.endsWith('-5h');
       if (isGemini && isWeekly) geminiWeekly = win;
@@ -311,10 +319,10 @@ function readBucketFraction(rec: Record<string, unknown>): unknown {
 function readBucketResetTime(rec: Record<string, unknown>): unknown {
   const direct = str(rec, ['resetTime', 'reset_time']);
   if (direct.length > 0) return direct;
-  const rawSec = recordUtils.toPlainObject(rec.resetTime).seconds;
+  const rawSec = recordUtils.toPlainObject(rec.resetTime ?? rec.reset_time).seconds;
   if (typeof rawSec === 'number' || typeof rawSec === 'string') {
     const sec = Number(rawSec);
-    if (Number.isFinite(sec) && sec > 0) return new Date(sec * 1000).toISOString();
+    if (Number.isFinite(sec) && sec > 0 && sec <= 8.64e12) return new Date(sec * 1000).toISOString();
   }
   return null;
 }
@@ -366,8 +374,18 @@ export function parseAgyQuotaPayloads(input: {
 /** 异步调用账号专属 `agyX.exe usage --json` 获取与客户端 `View Usage` 1:1 一致的真实双池额度。 */
 function runAgyCliUsageJson(account: DiscoveredAgyAccount): Promise<CliUsageResult> {
   return new Promise((resolve) => {
-    const child = childProcess.spawn(account.executablePath, ['usage', '--json'], {
-      env: recordUtils.buildProxyChildEnv(account.proxyUrl, true), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    const env = recordUtils.buildProxyChildEnv(account.proxyUrl, true);
+    const home = path.join(account.accountRoot, 'home');
+    if (account.accountRoot && fs.existsSync(home)) {
+      env.HOME = home;
+      if (process.platform === 'win32') env.USERPROFILE = home;
+    }
+    const windowsScript = process.platform === 'win32' && /\.sh$/iu.test(account.executablePath);
+    const command = windowsScript ? 'bash.exe' : account.executablePath;
+    const args = ['usage', '--json'];
+    if (windowsScript) args.unshift('--', account.executablePath);
+    const child = childProcess.spawn(command, args, {
+      env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';
     let stderr = '';
@@ -395,7 +413,7 @@ function runAgyCliUsageJson(account: DiscoveredAgyAccount): Promise<CliUsageResu
     child.on('error', () => { failCli('无法启动本地 agy CLI 查询额度'); });
     child.on('close', (code) => {
       const parsed = parseAgyCliUsageJson(stdout);
-      if (parsed.ok) {
+      if (code === 0 && parsed.ok) {
         finish({ ok: true, gemini: parsed.gemini, claude: parsed.claude, isAuthErr: false, errorMessage: '' });
         return;
       }
@@ -412,15 +430,77 @@ function runAgyCliUsageJson(account: DiscoveredAgyAccount): Promise<CliUsageResu
 
 
 // ======================================= 4. 登录状态与套餐查询 =======================================
-/** 定位并读取单个 Antigravity 账号的 OAuth 凭证文件。 */
+/** 只读实际套餐，allowedTiers 和 ineligibleTiers 是可选项，不能证明当前订阅。 */
+function readPlanField(raw: Record<string, unknown>): string {
+  return str(recordUtils.toPlainObject(raw.paidTier), ['name'])
+    || str(raw, ['tier_display_name', 'tierDisplayName', 'plan_name', 'planName', 'subscription_name'])
+    || str(recordUtils.toPlainObject(raw.tier), ['name'])
+    || str(recordUtils.toPlainObject(raw.subscription), ['name']);
+}
+
+
+/** 只读取账号目录内显式声明的套餐名，不执行脚本或加载其余环境变量。 */
+function readConfiguredPlan(account: DiscoveredAgyAccount): string {
+  if (account.planName) return account.planName;
+  if (!account.accountRoot) return '';
+  try {
+    const envFile = path.join(account.accountRoot, '.env');
+    const stat = fs.lstatSync(envFile);
+    if (!stat.isFile() || stat.size > 64 * 1024) return '';
+    const line = /^(?:[ \t]*export\s+)?[ \t]*AGY_PLAN_NAME[ \t]*=[ \t]*(.+)$/mu;
+    const value = line.exec(fs.readFileSync(envFile, 'utf8'))?.[1]?.trim() ?? '';
+    return value.replace(/\s+#.*$/u, '').replace(/^(['"])(.*)\1$/u, '$2').trim().slice(0, 120);
+  } catch { return ''; }
+}
+
+
+/** 只把上游或登录文件明确返回的套餐写入私有目录，推断结果不参与缓存。 */
+function resolvePlanFallback(account: DiscoveredAgyAccount, maskedEmail: string, authoritative: string): string {
+  const configured = readConfiguredPlan(account);
+  const key = JSON.stringify([account.accountRoot, account.accountId, maskedEmail]);
+  if (authoritative) planNameCache.set(key, authoritative);
+  if (!account.accountRoot) return authoritative || configured || planNameCache.get(key) || '';
+  const dir = path.join(account.accountRoot, 'home', '.gemini', 'antigravity-cli');
+  const file = path.join(dir, '.xgai-plan-cache.json');
+  if (authoritative) {
+    const data = { accountId: account.accountId, maskedEmail, planName: authoritative };
+    const tmp = file + '.' + recordUtils.generateId20() + '.tmp';
+    try {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600, flag: 'wx' });
+      fs.renameSync(tmp, file);
+    } catch {
+      try { fs.unlinkSync(tmp); } catch { /* 缓存不可写不影响额度接口 */ }
+    }
+    return authoritative;
+  }
+  if (configured) return configured;
+  const cached = planNameCache.get(key);
+  if (cached) return cached;
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size > 4096) return '';
+    const data = recordUtils.toPlainObject(JSON.parse(fs.readFileSync(file, 'utf8')) as unknown);
+    if (data.accountId !== account.accountId || data.maskedEmail !== maskedEmail) return '';
+    const name = str(data, ['planName']).slice(0, 120);
+    if (name) planNameCache.set(key, name);
+    return name;
+  } catch { return ''; }
+}
+
+
+/** 定位并读取单个 Antigravity 账号的 OAuth 凭证文件（兼容 1.5.32 unified 与旧文件名）。 */
 function readAccountOAuthFile(account: DiscoveredAgyAccount): AccountOAuthInfo | null {
   const candidates: string[] = [];
   if (account.accountRoot.length > 0) {
-    candidates.push(path.join(account.accountRoot, 'home', '.gemini', 'antigravity-cli', 'antigravity-oauth-token'));
+    const cliDir = path.join(account.accountRoot, 'home', '.gemini', 'antigravity-cli');
+    for (const fileName of OAUTH_TOKEN_FILENAMES) candidates.push(path.join(cliDir, fileName));
   }
-  const userProfile = process.env.USERPROFILE?.trim() ?? '';
+  let userProfile = process.env.USERPROFILE?.trim() ?? '';
+  if (userProfile.length === 0) userProfile = process.env.HOME?.trim() ?? '';
   if (userProfile.length > 0 && candidates.length === 0) {
-    candidates.push(path.join(userProfile, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'));
+    const cliDir = path.join(userProfile, '.gemini', 'antigravity-cli');
+    for (const fileName of OAUTH_TOKEN_FILENAMES) candidates.push(path.join(cliDir, fileName));
   }
   for (const filePath of candidates) {
     if (!fs.existsSync(filePath)) continue;
@@ -429,12 +509,15 @@ function readAccountOAuthFile(account: DiscoveredAgyAccount): AccountOAuthInfo |
       const tokenObj = recordUtils.toPlainObject(raw.token);
       const expiryRaw = str(tokenObj, ['expiry', 'expiry_date']);
       const parsedExpiry = expiryRaw.length > 0 ? Date.parse(expiryRaw) : 0;
-      return {
+      const planName = readPlanField(raw) || readPlanField(recordUtils.toPlainObject(raw.unified));
+      const base: AccountOAuthInfo = {
         accessToken: str(tokenObj, ['access_token', 'accessToken']),
         refreshToken: str(tokenObj, ['refresh_token', 'refreshToken']),
         expiryMs: Number.isFinite(parsedExpiry) ? parsedExpiry : 0,
         maskedEmail: maskAccountEmail(str(raw, ['id_token_email', 'email'])),
       };
+      if (planName.length > 0) return { ...base, planName };
+      return base;
     } catch { return null; }
   }
   return null;
@@ -499,8 +582,11 @@ function discoverClientSecretsFromBinary(account: DiscoveredAgyAccount): readonl
   const pushUnique = (val: string): void => { if (val.length > 0 && !ordered.includes(val)) ordered.push(val); };
   if (verifiedClientSecret.length > 0) pushUnique(verifiedClientSecret);
   for (const s of readIdeMainSecrets()) pushUnique(s);
+  const resolvedSrc = cliSource(account);
   const exeCandidates = [
     account.accountRoot.length > 0 ? path.join(account.accountRoot, 'bin', 'agy.exe') : '',
+    account.accountRoot.length > 0 ? path.resolve(account.accountRoot, '..', 'bin', 'agy') : '',
+    resolvedSrc,
     account.executablePath,
   ].filter((p) => p.length > 0 && fs.existsSync(p));
   for (const binPath of exeCandidates) {
@@ -552,7 +638,9 @@ async function refreshAccessTokenInMemory(
         const seconds = bodyObj.expires_in;
         const valid = typeof seconds === 'number' && Number.isFinite(seconds);
         const expiresIn = valid ? Math.max(180, seconds - 120) : 3000;
-        refreshedTokenCache.set(account.accountId, { accessToken: token, expiresAt: Date.now() + expiresIn * 1000 });
+        refreshedTokenCache.set(account.executablePath || account.accountId, {
+          accessToken: token, expiresAt: Date.now() + expiresIn * 1000,
+        });
         return token;
       }
     } catch { continue; }
@@ -565,7 +653,7 @@ async function resolveValidToken(
   account: DiscoveredAgyAccount, oauth: AccountOAuthInfo, oauthTokenUrl: string,
 ): Promise<string> {
   const now = Date.now();
-  const memCached = refreshedTokenCache.get(account.accountId);
+  const memCached = refreshedTokenCache.get(account.executablePath || account.accountId);
   const usingMemToken = memCached !== undefined && now < memCached.expiresAt;
   let token = usingMemToken ? memCached.accessToken : oauth.accessToken;
   const expiresSoon = oauth.expiryMs > 0 && oauth.expiryMs - now < 60_000;
@@ -592,40 +680,106 @@ async function postLoadCodeAssistWithRetry(
   return { res, token };
 }
 
-/** 轻量查询生产 `loadCodeAssist` 补全套餐徽章名称（如 `Google AI Ultra`），命中缓存后零网络开销。 */
+/** CLI 自行管理刷新。并行查询只读对应时刻的访问令牌，不与包装器并发续期。 */
 async function resolveAccountPlanName(
-  account: DiscoveredAgyAccount, oauth: AccountOAuthInfo | null, endpointBase: string, oauthTokenUrl: string,
+  account: DiscoveredAgyAccount, oauth: AccountOAuthInfo | null, endpointBase: string,
 ): Promise<string> {
-  const cachedPlan = planNameCache.get(account.accountId);
-  if (cachedPlan !== undefined && cachedPlan.length > 0) return cachedPlan;
-  if (oauth === null) return '';
-  const token = await resolveValidToken(account, oauth, oauthTokenUrl);
-  if (token.length === 0) return '';
+  if (!oauth?.accessToken) return '';
   try {
-    const { res } = await postLoadCodeAssistWithRetry(account, oauth, endpointBase, oauthTokenUrl, token);
+    const url = endpointBase + '/v1internal:loadCodeAssist';
+    const res = await postJsonWithProxy(url, buildBearerHeaders(oauth.accessToken), ASSIST_PAYLOAD, account.proxyUrl);
     if (!res.ok) return '';
-    const planName = parseAgyQuotaPayloads({ codeAssist: res.data }).planName;
-    if (planName.length > 0) planNameCache.set(account.accountId, planName);
-    return planName;
+    return parseAgyQuotaPayloads({ codeAssist: res.data }).planName;
   } catch { return ''; }
 }
 
 
 // ======================================= 5. 单账号与全量额度查询 =======================================
+type UsageReader = (account: DiscoveredAgyAccount) => Promise<CliUsageResult>;
+
+
+/** 从小型包装脚本提取底层指向的真实 CLI 或共享启动器路径。 */
+function resolveWrapperTarget(scriptPath: string): string | undefined {
+  const info = fs.statSync(scriptPath);
+  if (!info.isFile() || info.size > 64 * 1024) return undefined;
+  const script = fs.readFileSync(scriptPath, 'utf8');
+  if (!script.startsWith('#!')) return undefined;
+  const base = path.dirname(scriptPath);
+  const execTarget = /(?:^|\s)exec\s+["']?([^\s"'$]+)["']?(?:\s|$)/mu.exec(script)?.[1];
+  const binMatch = /TARGET_BIN=["']?\$\{AGY_BIN:-([^}"']+)\}["']?/u.exec(script)?.[1];
+  const candidates = [
+    execTarget ? path.resolve(base, execTarget) : '',
+    binMatch?.startsWith('/') ? binMatch : '',
+    path.resolve(base, '../bin/agy'),
+    path.resolve(base, '../../bin/agy'),
+    path.resolve(base, 'agy.exe'),
+  ].filter((p) => p.length > 0 && fs.existsSync(p));
+  return candidates[0] ? fs.realpathSync(candidates[0]) : undefined;
+}
+
+
+/** 解析账号包装器指向的 CLI 实体，供同批次账号比对程序来源，不执行包装脚本的任何命令。 */
+function cliSource(account: DiscoveredAgyAccount): string {
+  try {
+    let current = fs.realpathSync(account.executablePath);
+    for (let hop = 0; hop < 2; hop += 1) {
+      const next = resolveWrapperTarget(current);
+      if (!next || next === current) break;
+      current = next;
+    }
+    return current;
+  } catch { return account.executablePath; }
+}
+
+
+/** 未使用的窗口可能没有下次重置时间，按 CLI 的窗口类型确认四个桶均存在。 */
+function hasPaidWindows(card: AgyAccountQuotaCard): boolean {
+  return card.status === 'ok' && [card.gemini, card.claude].every((pool) =>
+    pool.fiveHour !== null && pool.weekly !== null);
+}
+
+
+/** 按同源已解析付费套餐、旗舰模型和四个窗口的顺序补全显示，绝不将推断写入缓存。 */
+function inferBatchPlans(cards: AgyAccountQuotaCard[], sources: Map<string, string>): AgyAccountQuotaCard[] {
+  const sourceOf = (card: AgyAccountQuotaCard) => sources.get(card.acpProviders[0] ?? card.cliProviders[0]);
+  return cards.map((card) => {
+    const source = sourceOf(card);
+    if (!source || card.planName || !hasPaidWindows(card)) return card;
+    const peers = cards.filter((other) => sourceOf(other) === source && hasPaidWindows(other));
+    const paid = peers.map((other) => other.planName).filter((name) => /\b(?:ultra|pro|premium)\b/iu.test(name));
+    if (new Set(paid).size === 1) return { ...card, planName: paid[0] };
+    const flagship = card.models.some((id) => /claude.*opus|gemini.*pro.*(?:high|max|ultra)/iu.test(id));
+    if (flagship) return { ...card, planName: 'Google AI Ultra' };
+    return card;
+  });
+}
+
+
 /** 针对单个物理账号执行额度探测：实机优先调用官方 `agy usage --json`，离线环境走 HTTP 探针路径。 */
 async function probeSingleAccount(
-  account: DiscoveredAgyAccount, endpointBase: string, oauthTokenUrl: string, useOfficialCli: boolean,
+  account: DiscoveredAgyAccount, endpointBase: string, oauthTokenUrl: string,
+  readUsage: UsageReader | undefined, sources: Map<string, string>,
 ): Promise<AgyAccountQuotaCard> {
   const oauth = readAccountOAuthFile(account);
 
   // 1. 实机首选路径：直接调用该账号官方 `agyX.exe usage --json` + 并行补全套餐徽章
-  if (useOfficialCli && account.executablePath.length > 0 && fs.existsSync(account.executablePath)) {
-    const [cliRes, planName] = await Promise.all([
-      runAgyCliUsageJson(account), resolveAccountPlanName(account, oauth, endpointBase, oauthTokenUrl),
+  if (readUsage && account.executablePath.length > 0 && fs.existsSync(account.executablePath)) {
+    const [cliRes, fetchedPlan] = await Promise.all([
+      readUsage(account), resolveAccountPlanName(account, oauth, endpointBase),
     ]);
     const latestOAuth = readAccountOAuthFile(account) ?? oauth;
     const maskedEmail = latestOAuth?.maskedEmail ?? '';
+    const switched = !!oauth && oauth.maskedEmail !== maskedEmail;
+    let upstreamPlan = switched ? '' : fetchedPlan;
+    const changed = latestOAuth?.accessToken !== oauth?.accessToken
+      || latestOAuth?.refreshToken !== oauth?.refreshToken;
+    if (cliRes.ok && !upstreamPlan && (changed || switched)) {
+      refreshedTokenCache.delete(account.executablePath || account.accountId);
+      upstreamPlan = await resolveAccountPlanName(account, latestOAuth, endpointBase);
+    }
+    const planName = resolvePlanFallback(account, maskedEmail, upstreamPlan || latestOAuth?.planName || '');
     if (cliRes.ok) {
+      sources.set(account.acpProviders[0] ?? account.cliProviders[0], cliSource(account));
       return makeCard(account, { status: 'ok', maskedEmail, planName, claude: cliRes.claude, gemini: cliRes.gemini });
     }
     let status: AgyAccountQuotaCard['status'] = 'network_error';
@@ -636,7 +790,11 @@ async function probeSingleAccount(
 
   // 2. 离线测试或无可执行文件回退路径：走 Cloud Code HTTP 端点查询
   if (oauth === null || (oauth.accessToken.length === 0 && oauth.refreshToken.length === 0)) {
-    return makeCard(account, { status: 'no_token', errorMessage: '未检测到本地 Antigravity OAuth 登录凭证' });
+    const maskedEmail = oauth?.maskedEmail ?? '';
+    const planName = resolvePlanFallback(account, maskedEmail, oauth?.planName || '');
+    return makeCard(account, {
+      status: 'no_token', maskedEmail, planName, errorMessage: '未检测到本地 Antigravity OAuth 登录凭证',
+    });
   }
   const initialToken = await resolveValidToken(account, oauth, oauthTokenUrl);
   if (initialToken.length === 0) {
@@ -671,8 +829,9 @@ async function probeSingleAccount(
       summary: summaryRes.ok ? summaryRes.data : undefined,
       models: modelsRes.ok ? modelsRes.data : undefined,
     });
+    const planName = resolvePlanFallback(account, oauth.maskedEmail, parsed.planName || oauth.planName || '');
     return makeCard(account, {
-      status: 'ok', maskedEmail: oauth.maskedEmail, planName: parsed.planName,
+      status: 'ok', maskedEmail: oauth.maskedEmail, planName,
       claude: parsed.claude, gemini: parsed.gemini,
     });
   } catch {
@@ -685,6 +844,7 @@ async function probeSingleAccount(
 /** 并发探测全部 Antigravity 物理账号的双池实时额度（60 秒内存缓存 + 并发请求去重）。 */
 export async function probeAgyAccountsQuota(input: {
   readonly providers: Readonly<Record<string, ProviderConfig>>;    /** config.yaml 中的供应商映射 */
+  readonly readUsage?: UsageReader;                                /** 可注入官方额度查询器 */
   readonly forceRefresh?: boolean;                                 /** 是否穿透 60 秒缓存强制重查 */
   readonly endpointBase?: string;                                  /** 可选 Cloud Code 基址覆盖 */
   readonly oauthTokenUrl?: string;                                 /** 可选 OAuth 令牌端点覆盖 */
@@ -696,7 +856,8 @@ export async function probeAgyAccountsQuota(input: {
   const endpointBase = (input.endpointBase?.trim() || envBase || DEFAULT_CLOUDCODE_BASE).replace(/\/+$/u, '');
   const oauthTokenUrl = input.oauthTokenUrl?.trim() || envOAuth || DEFAULT_OAUTH_TOKEN_URL;
   const accountKeys = accounts.map((a) => [
-    a.accountId, a.acpProviders.join(','), a.cliProviders.join(','), a.proxyLabel,
+    a.executablePath, a.accountId, a.planName, a.models.join(','), a.acpProviders.join(','),
+    a.cliProviders.join(','), a.proxyLabel,
   ].join(':'));
   const cacheKey = `${endpointBase}|${accountKeys.join('|')}`;
   const now = Date.now();
@@ -706,14 +867,16 @@ export async function probeAgyAccountsQuota(input: {
   if (inFlightProbe !== null && inFlightProbe.key === cacheKey) return inFlightProbe.promise;
 
   const runPromise = (async (): Promise<AgyQuotaSummaryResult> => {
+    const sources = new Map<string, string>();
+    const readUsage = input.readUsage ?? (hasEndpointOverride ? undefined : runAgyCliUsageJson);
     const cards = await Promise.all(
-      accounts.map((account) => probeSingleAccount(account, endpointBase, oauthTokenUrl, !hasEndpointOverride)),
+      accounts.map((account) => probeSingleAccount(account, endpointBase, oauthTokenUrl, readUsage, sources)),
     );
     const totalAcpProviders = accounts.reduce((sum, a) => sum + a.acpProviders.length, 0);
     const totalCliProviders = accounts.reduce((sum, a) => sum + a.cliProviders.length, 0);
     const result: AgyQuotaSummaryResult = {
       totalAccounts: accounts.length, totalAcpProviders, totalCliProviders,
-      cached: false, fetchedAt: Date.now(), accounts: cards,
+      cached: false, fetchedAt: Date.now(), accounts: inferBatchPlans(cards, sources),
     };
     quotaCache = { key: cacheKey, expiresAt: Date.now() + QUOTA_CACHE_TTL_MS, result };
     return result;

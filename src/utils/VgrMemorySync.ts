@@ -5,6 +5,7 @@ import * as sqlite from 'bun:sqlite';
 import type { Bus } from '../Bus.ts';
 import type { ConfigSnapshot, SessionInstance, SessionMessage } from '../types/Types.ts';
 import * as boardRoomUtils from './BoardAndRoomUtils.ts';
+import { withKeyLock } from './AsyncQueue.ts';
 import * as recordUtils from './RecordUtils.ts';
 
 
@@ -245,6 +246,8 @@ export function buildVerbatimExchangeDrawers(input: {
   return docs;
 }
 
+const drawerWriteTails = new Map<string, Promise<void>>();
+
 /** 回合停顿 `<5ms` Fire-and-Forget 异步将增量原文抽屉刷往常驻 VGR `:30188/ingest`。 */
 export function scheduleSessionDrawerFlush(input: {
   readonly bus: Bus;                    /** 总线门面 */
@@ -269,12 +272,25 @@ export function scheduleSessionDrawerFlush(input: {
       sessionId: sid, botId: identity.botId, vgrCustomer: identity.vgrCustomer,
       messages: input.session.messages, fromIndex: prevCursor, toIndex: targetEnd,
     });
-    recordUtils.setBoundedMap(flushedCursorBySession, sid, targetEnd, MAX_FLUSH_CURSOR_ENTRIES);
     if (docs.length === 0) return 0;
-    void fetch(`${vgrCfg.upstreamUrl}/ingest`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ docs }), signal: AbortSignal.timeout(FLUSH_TIMEOUT_MS),
-    }).catch(() => { /* 上游 VGR 离线或瞬断时静默降级 */ });
+    void withKeyLock(drawerWriteTails, sid, async () => {
+      const fromIndex = flushedCursorBySession.get(sid) ?? 0;
+      if (targetEnd <= fromIndex) return;
+      let pending = docs;
+      if (prevCursor !== fromIndex) {
+        pending = buildVerbatimExchangeDrawers({
+          sessionId: sid, botId: identity.botId, vgrCustomer: identity.vgrCustomer,
+          messages: input.session.messages, fromIndex, toIndex: targetEnd,
+        });
+      }
+      if (!pending.length) return;
+      const res = await fetch(`${vgrCfg.upstreamUrl}/ingest`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ docs: pending }), signal: AbortSignal.timeout(FLUSH_TIMEOUT_MS),
+      });
+      if (res.ok) recordUtils.setBoundedMap(flushedCursorBySession, sid, targetEnd, MAX_FLUSH_CURSOR_ENTRIES);
+      await res.body?.cancel();
+    }).catch(() => { /* 上游瞬断保留游标，下次从最近一次成功位置继续 */ });
     return docs.length;
   } catch { return 0; }
 }
@@ -286,6 +302,7 @@ export async function purgeSessionFromVgr(input: {
 }): Promise<number> {
   const cleanId = input.sessionId.trim();
   if (!recordUtils.SAFE_SESSION_ID_RE.test(cleanId)) return 0;
+  await drawerWriteTails.get(cleanId);
   flushedCursorBySession.delete(cleanId);
   let cfg: ConfigSnapshot;
   try {

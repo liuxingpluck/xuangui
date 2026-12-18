@@ -27,6 +27,7 @@ export interface ChatStoreState {
   readonly clearForBotSwitch: (input: { readonly botId: string }) => void;
   readonly locateSessionInStream: (input: { readonly sessionId: string }) => void;
   readonly sendMessage: (input: {
+    readonly source?: 'voice';
     readonly botId: string; readonly botName: string; readonly model?: string;
     readonly thinkingEffort?: types.ThinkingEffort; readonly executionMode?: 'auto' | 'approve';
     readonly text: string; readonly forkFromSessionId?: string;
@@ -45,6 +46,7 @@ const GROUP_POLL_MS = 2_500;
 const pollersBySession = new Map<string, number>();
 let localTurnSeq = 0;
 let botMessagesRequestSeq = 0;
+const pendingGroupSends = new Set<string>();
 let groupTimerId: number | undefined;
 
 const nextTurnKey = (): string => `${String(Date.now())}-${String(++localTurnSeq)}`;
@@ -61,6 +63,18 @@ const stopGroupPoll = (): void => { window.clearInterval(groupTimerId); groupTim
 
 // ======================================= 切换机器人与读取历史 =======================================
 
+function sameTimeline(left: readonly types.ChatStreamEntry[], right: readonly types.ChatStreamEntry[]): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((entry, index) => {
+    const next = right[index];
+    if (!next || entry.id !== next.id || entry.sessionId !== next.sessionId) return false;
+    return entry.role === next.role && entry.text === next.text && entry.turnState === next.turnState
+      && entry.steps === next.steps && entry.sessionModel === next.sessionModel
+      && entry.thinkingEffort === next.thinkingEffort;
+  });
+}
+
+
 /** 全局机器人连续聊天流 Zustand 5 Store 实例。 */
 export const useChatStore = zustand.create<ChatStoreState>((set, get) => ({
   activeBotId: '', typingMembersByBotId: {}, timelineEntries: [], runningTurns: {},
@@ -68,27 +82,31 @@ export const useChatStore = zustand.create<ChatStoreState>((set, get) => ({
 
   clearForBotSwitch(input): void {
     get().disposePolls();
+    pendingGroupSends.clear();
     set({
       activeBotId: input.botId.trim(), timelineEntries: [], runningTurns: {},
-      loadingMessages: true, highlightedSessionId: '', errorMessage: '',
+      loadingMessages: true, highlightedSessionId: '', locateTick: 0, errorMessage: '',
     });
   },
 
   async loadBotMessages(input): Promise<void> {
     const cleanBotId = input.botId.trim();
-    if (!cleanBotId) return;
+    if (!cleanBotId || botStoreMod.useBotStore.getState().selectedBotId !== cleanBotId) return;
     const silent = input.silent === true;
     const isSwitch = get().activeBotId !== cleanBotId;
-    const hasPending = get().timelineEntries.some((i) => i.role === 'running-turn' && !i.sessionId);
-    if (!isSwitch && silent && hasPending) return;
     if (isSwitch) get().clearForBotSwitch({ botId: cleanBotId });
-    else if (!silent) set({ loadingMessages: true, errorMessage: '' });
+    const hasPending = get().timelineEntries.some((i) => i.role === 'running-turn' && !i.sessionId);
+    if (hasPending || pendingGroupSends.size > 0) return;
+    if (!silent) set({ loadingMessages: true, errorMessage: '' });
     const mySeq = ++botMessagesRequestSeq;
+    const sendVersion = localTurnSeq;
+    const firstPage = get().timelineEntries.length === 0;
+    const runningAtStart = get().runningTurns;
     try {
       const messages = await apiClient.fetchBotMessages({ botId: cleanBotId, limit: input.limit, silent });
       if (mySeq !== botMessagesRequestSeq) return;
       const botState = botStoreMod.useBotStore.getState();
-      if (botState.selectedBotId && botState.selectedBotId !== cleanBotId) return;
+      if (botState.selectedBotId !== cleanBotId || get().activeBotId !== cleanBotId) return;
       const botName = botStoreMod.getBotOrGroupName({
         bots: botState.bots, groups: botState.groups, targetId: cleanBotId, fallback: cleanBotId,
       });
@@ -96,20 +114,39 @@ export const useChatStore = zustand.create<ChatStoreState>((set, get) => ({
       const isGroup = botState.groups.some((g) => g.id === cleanBotId);
       let finalEntries = built.entries;
       if (isGroup) finalEntries = built.entries.filter((e) => e.role !== 'running-turn');
-      const finalRunning = isGroup ? {} : built.runningTurns;
       const prev = get().timelineEntries;
-      const prevLast = prev[prev.length - 1];
-      const nextLast = finalEntries[finalEntries.length - 1];
-      const sameLast = prev.length === finalEntries.length
-        && (prev.length === 0 || (prevLast?.id === nextLast?.id && prevLast?.text === nextLast?.text));
-      const noRun = Object.keys(finalRunning).length === 0 && Object.keys(get().runningTurns).length === 0;
-      if (silent && !isSwitch && noRun && sameLast) return;
-      stopAllPolls();
+      // 不用旧历史替换刚发出的行或停止新轮询。首屏在途时仅补回最早本地行之前的历史。
+      if (sendVersion !== localTurnSeq && prev.length > 0) {
+        const before = prev[0]?.timestamp ?? 0;
+        if (firstPage) {
+          const prefix = finalEntries.filter((row) => row.timestamp < before && row.role !== 'running-turn');
+          set({ timelineEntries: [...prefix, ...prev], loadingMessages: false });
+        } else if (get().loadingMessages) set({ loadingMessages: false });
+        return;
+      }
+
+      // 有会话编号后仍由原轮询负责替换对应运行行。请求期间完结的会话也保留终态，
+      // 防止迟到的 running 快照把同一轮重新启动。下一次新鲜历史会整段接管已完成会话。
+      const protectedSessions = new Set(Object.keys(runningAtStart));
+      if (protectedSessions.size) {
+        const remote = finalEntries.filter((row) => !protectedSessions.has(row.sessionId));
+        const local = prev.filter((row) => protectedSessions.has(row.sessionId));
+        finalEntries = [...remote, ...local].sort((a, b) => a.timestamp - b.timestamp);
+      }
+      const newTurns = Object.values(built.runningTurns).filter((turn) => (
+        !isGroup && !protectedSessions.has(turn.sessionId)
+      ));
+      if (silent && !isSwitch && newTurns.length === 0 && sameTimeline(prev, finalEntries)) {
+        if (get().loadingMessages) set({ loadingMessages: false });
+        return;
+      }
+      const runningTurns = { ...get().runningTurns };
+      for (const turn of newTurns) runningTurns[turn.sessionId] = turn;
       set({
-        activeBotId: cleanBotId, timelineEntries: finalEntries, runningTurns: finalRunning,
+        activeBotId: cleanBotId, timelineEntries: finalEntries, runningTurns,
         loadingMessages: false, errorMessage: '',
       });
-      for (const turn of Object.values(finalRunning)) startConcurrentPoll(turn);
+      for (const turn of newTurns) startConcurrentPoll(turn);
     } catch (err: unknown) {
       if (mySeq !== botMessagesRequestSeq) return;
       const sel = botStoreMod.useBotStore.getState().selectedBotId;
@@ -124,9 +161,7 @@ export const useChatStore = zustand.create<ChatStoreState>((set, get) => ({
     const hasMatch = get().timelineEntries.some((i) => i.sessionId === sid);
     set((p) => ({ highlightedSessionId: sid, locateTick: p.locateTick + 1 }));
     if (!hasMatch && get().activeBotId && !get().loadingMessages) {
-      void get().loadBotMessages({ botId: get().activeBotId, limit: 500, silent: true }).then(() => {
-        if (get().highlightedSessionId === sid) set((p) => ({ locateTick: p.locateTick + 1 }));
-      });
+      void get().loadBotMessages({ botId: get().activeBotId, limit: 500, silent: true });
     }
   },
 
@@ -144,6 +179,7 @@ export const useChatStore = zustand.create<ChatStoreState>((set, get) => ({
         id: `user-${nextTurnKey()}`, sessionId: '', role: 'user', text: cleanText, timestamp: Date.now(),
       };
       if (get().activeBotId === cleanBotId) {
+        pendingGroupSends.add(optEntry.id);
         set((p) => ({ timelineEntries: [...p.timelineEntries, optEntry], errorMessage: '' }));
       }
       try {
@@ -153,12 +189,13 @@ export const useChatStore = zustand.create<ChatStoreState>((set, get) => ({
           reason: '群聊广播消息', detail: `group=${cleanBotId} delivered=${String(res.deliveredCount)}`,
         });
         const stillHere = () => get().activeBotId === cleanBotId && uiStoreMod.useUiStore.getState().authMe === authMe;
+        pendingGroupSends.delete(optEntry.id);
         if (!stillHere()) return res.sessionId;
         await get().loadBotMessages({ botId: cleanBotId, silent: true });
         if (stillHere()) startGroupPoll(cleanBotId);
         return res.sessionId;
       } catch (err: unknown) {
-        if (get().activeBotId !== cleanBotId) return undefined;
+        if (!pendingGroupSends.delete(optEntry.id) || get().activeBotId !== cleanBotId) return undefined;
         set({ errorMessage: `发送群聊消息失败：${commonUtils.extractErrorMessage({ err })}` });
         return undefined;
       }
@@ -199,11 +236,14 @@ export const useChatStore = zustand.create<ChatStoreState>((set, get) => ({
     }
 
     try {
+      let executionMode = input.executionMode;
+      if (input.source === 'voice') executionMode = domainUtils.readExecutionMode();
       const accepted = await apiClient.sendMessageAsync({
         botId: input.botId, model: optModel, thinkingEffort: activeEffort,
-        executionMode: input.executionMode, forkFromSessionId: input.forkFromSessionId?.trim() || undefined,
+        executionMode, forkFromSessionId: input.forkFromSessionId?.trim() || undefined,
         text: cleanText,
       });
+      if (!accepted.ok || !accepted.accepted || !accepted.sessionId) throw new Error('服务端未接收消息');
       const sid = accepted.sessionId;
       if (uiStoreMod.useUiStore.getState().authMe !== authMe) return sid;
       logger.logLine({
@@ -211,7 +251,8 @@ export const useChatStore = zustand.create<ChatStoreState>((set, get) => ({
         reason: '发送并发对话消息', detail: `bot=${input.botId} session=${sid}`,
       });
       if (!get().timelineEntries.some((i) => i.id === runEntryId)) return sid;
-      if (accepted.merged === true) {
+      const continuing = get().runningTurns[sid]?.state === 'running' && accepted.status === 'running';
+      if (accepted.control || accepted.merged || continuing) {
         set((p) => ({
           timelineEntries: p.timelineEntries
             .filter((i) => i.id !== runEntryId)
@@ -363,16 +404,20 @@ function startGroupPoll(groupId: string): void {
 
 function applyPollRunningDetail({ meta, detail }: { meta: types.RunningTurnMeta; detail: types.SessionDetail }): void {
   const now = useChatStore.getState();
-  if (!now.timelineEntries.some((i) => i.id === meta.entryId)) return;
   const prevMeta = now.runningTurns[meta.sessionId];
-  const nextRunning = { ...now.runningTurns };
-  if (prevMeta) {
-    nextRunning[meta.sessionId] = {
-      ...prevMeta, model: detail.model.trim() || prevMeta.model,
-      thinkingEffort: detail.thinkingEffort ?? prevMeta.thinkingEffort,
+  if (prevMeta?.entryId !== meta.entryId) return;
+  const model = detail.model.trim() || prevMeta.model;
+  const thinkingEffort = detail.thinkingEffort ?? prevMeta.thinkingEffort;
+  if (model === prevMeta.model && thinkingEffort === prevMeta.thinkingEffort
+    && detail.state === prevMeta.state && detail.steps === prevMeta.steps
+    && detail.reply === prevMeta.liveReplyPreview) return;
+  const nextRunning = {
+    ...now.runningTurns,
+    [meta.sessionId]: {
+      ...prevMeta, model, thinkingEffort,
       state: detail.state, steps: detail.steps, liveReplyPreview: detail.reply,
-    };
-  }
+    },
+  };
   const timelineEntries = now.timelineEntries.map((item) => {
     if (item.id !== meta.entryId) return item;
     return {

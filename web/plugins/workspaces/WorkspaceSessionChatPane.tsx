@@ -15,6 +15,7 @@ import {
   AssistantTurnCard, RunningStatusTurnCard, ToolResultTurnCard, UserTurnCard,
 } from '../../shared/ChatTurnCards.tsx';
 import { handleEnterSubmitKeyDown } from '../../shared/ComposerKeyHelper.ts';
+import { useScopedDraft } from '../../shared/ComposerDraft.ts';
 import { KnowledgeDotCanvas } from '../../shared/knowledge-graph/KnowledgeDotCanvas.tsx';
 import { useThinkingGraphData } from '../../shared/knowledge-graph/useThinkingGraphData.ts';
 import { ModelSearchSelect } from '../../shared/ModelSearchSelect.tsx';
@@ -34,8 +35,6 @@ import { buildWorkspaceAgentApiUrl } from './WorkspaceTreeHelper.ts';
 
 
 // ======================================= 1. 模块常量与主面板属性契约 =======================================
-
-const SCROLL_STICKY_PX = 120;
 
 export interface WorkspaceSessionChatPaneProps {
   readonly workspaceId: string; readonly workspaceTitle: string; readonly workspaceRelPath: string;
@@ -86,12 +85,18 @@ function WorkspaceForkBox(props: {
     const clean = forkDraft.trim();
     if (archived || clean.length === 0 || props.workspaceId.length === 0 || lockRef.current || submitting) return;
     lockRef.current = true; setSubmitting(true);
+    const revision = useWorkspaceStore.getState().navigationRevision;
     try {
       const started = await sendWorkspaceMessage({
         workspaceId: props.workspaceId, text: clean, botId: forkBotId, thinkingEffort,
         forkFromSessionId: props.sourceSessionId,
       });
-      if (mountedRef.current) setForkDraft('');
+      const ws = useWorkspaceStore.getState();
+      if (!mountedRef.current || ws.navigationRevision !== revision || ws.selectedNodeId !== props.sourceSessionId) {
+        return;
+      }
+      setForkDraft('');
+      ws.enterSessionView({ sessionId: started.sessionId });
       void antdMsg.success(`已从节点 #${props.sourceSessionId.slice(-4)} 分叉新对话 #${started.sessionId.slice(-4)}`);
       props.onForked?.({ newSessionId: started.sessionId });
     } catch (err: unknown) { void antdMsg.error(`分叉失败：${extractErrorMessage({ err })}`); }
@@ -237,14 +242,12 @@ function WorkspaceSessionComposer(props: {
   }) => void;
 }): JSX.Element {
   const { bots, models } = useBotStore();
-  const [composerText, setComposerText] = useState('');
-  const [attachments, setAttachments] = useState<readonly UploadedAttachment[]>([]);
-  const [sel, setSel] = useState({ botId: '', botTouched: false, model: '', modelTouched: false });
+  const { scope, sending, sendError, setSendError, send } = useWorkspaceSender(props);
+  const [composerText, setComposerText] = useScopedDraft(scope, '');
+  const uploadCounter = useScopedDraft(scope, 0);
+  const [attachments, setAttachments] = useScopedDraft<readonly UploadedAttachment[]>(scope, []);
+  const [sel, setSel] = useScopedDraft(scope, { botId: '', botTouched: false, model: '', modelTouched: false });
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const { sending, sendError, setSendError, send } = useWorkspaceSender(props);
-  useEffect(() => {
-    setSel({ botId: '', botTouched: false, model: '', modelTouched: false }); setSendError('');
-  }, [props.workspaceId, props.selectedSessionId]);
 
   const isNew = props.selectedSessionId.length === 0;
   let effectiveBotId = props.resolvedBotId;
@@ -288,7 +291,12 @@ function WorkspaceSessionComposer(props: {
     const text = mergeMessageWithAttachments({ text: composerText, attachments });
     const result = await send({ text, botId: effectiveBotId, model: effectiveModel.trim(), thinkingEffort });
     if (!result) return;
-    setComposerText(''); setAttachments([]);
+    setComposerText((prev) => {
+      if (prev === composerText) return '';
+      if (composerText && prev.startsWith(composerText)) return prev.slice(composerText.length).trimStart();
+      return prev;
+    });
+    setAttachments((prev) => prev.filter((item) => !attachments.includes(item)));
     if (props.selectedSessionId) props.onAppendAccepted({
       sessionId: props.selectedSessionId, text, baselineLen: props.baselineTranscriptLen,
       responseModel: result.model, responseThinkingEffort: result.thinkingEffort ?? thinkingEffort,
@@ -301,11 +309,13 @@ function WorkspaceSessionComposer(props: {
         {sendError.length > 0 && (
           <Alert type="error" showIcon closable message={sendError} onClose={() => setSendError('')}
             className="jb-ws-chat-pane__error-alert" />)}
-        <ChatComposerPanel workspaceId={props.workspaceId} draft={composerText} onChangeDraft={setComposerText}
+        <ChatComposerPanel scope={scope} workspaceId={props.workspaceId} botId={effectiveBotId}
+          uploadCounter={uploadCounter}
+          draft={composerText} onChangeDraft={setComposerText}
           attachments={attachments} onChangeAttachments={setAttachments} disabled={disabled} sending={sending}
           autoSize={{ minRows: 2, maxRows: 8 }} placeholder={placeholder} ariaLabel="输入工作区多轮对话消息"
           textAreaRef={(el) => { inputRef.current = el; }}
-          voiceSlot={<ComposerVoiceDock draft={composerText} onChangeDraft={setComposerText}
+          voiceSlot={<ComposerVoiceDock key={scope} draft={composerText} onChangeDraft={setComposerText}
             botId={effectiveBotId} disabled={disabled} />}
           toolbarExtra={(
             <>
@@ -336,16 +346,15 @@ export function WorkspaceSessionChatPane(props: WorkspaceSessionChatPaneProps): 
   const [selectedDotId, setSelectedDotId] = useState('');
   const [forkBoxOpen, setForkBoxOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const ref = useRef<{
-    mounted: boolean; forkTick: number; paneView: 'chat' | 'map'; scrollCtx: string; pendingScrollId: string;
-  }>({ mounted: true, forkTick: props.focusForkTick, paneView: 'chat', scrollCtx: '', pendingScrollId: '' });
+  const ref = useRef({ mounted: true, forkTick: props.focusForkTick });
 
   const tools = useBotStore((s) => s.tools);
   const patchSession = useWorkspaceStore((s) => s.patchSession);
   const { node } = props;
 
-  const d = useWorkspaceSessionDetail({ workspaceId: props.workspaceId, defaultBotId: props.defaultBotId, node });
+  const d = useWorkspaceSessionDetail({
+    workspaceId: props.workspaceId, defaultBotId: props.defaultBotId, node, chatVisible: paneView === 'chat',
+  });
   const graph = useThinkingGraphData({ botId: d.resolvedBotId, enabled: paneView === 'map' });
   const { thinkingNodes: tNodes, thinkingChecks: tChecks, loadingThinking, refreshThinkingGraph } = graph;
 
@@ -357,27 +366,6 @@ export function WorkspaceSessionChatPane(props: WorkspaceSessionChatPaneProps): 
     if (forkTriggered && d.selectedId.length > 0) { setPaneView('chat'); setForkBoxOpen(true); return; }
     setForkBoxOpen(false);
   }, [props.workspaceId, d.selectedId, props.focusForkTick]);
-
-  useEffect(() => {
-    const r = ref.current;
-    const ctxKey = `${props.workspaceId}:${d.selectedId}`;
-    const switched = r.scrollCtx !== ctxKey;
-    const returned = r.paneView === 'map' && paneView === 'chat';
-    r.scrollCtx = ctxKey; r.paneView = paneView;
-    if ((switched || returned) && d.selectedId.length > 0) r.pendingScrollId = d.selectedId;
-    if (paneView !== 'chat' || scrollRef.current === null) return;
-    const el = scrollRef.current;
-    if (r.pendingScrollId === d.selectedId && d.selectedId.length > 0) {
-      if (d.turnItems.length > 0) { el.scrollTop = el.scrollHeight; r.pendingScrollId = ''; return; }
-      if (!d.loadingDetail && d.detail?.id === d.selectedId) r.pendingScrollId = '';
-    }
-    if (el.scrollHeight - el.scrollTop - el.clientHeight <= SCROLL_STICKY_PX || d.optimisticTurns.length > 0) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [
-    props.workspaceId, paneView, d.selectedId, d.loadingDetail,
-    d.detail, d.turnItems.length, d.optimisticTurns.length, d.isRunning,
-  ]);
 
   const handleRename = async (args: { readonly sessionId: string; readonly nextTitle: string }): Promise<void> => {
     try { await patchSession({ sessionId: args.sessionId, title: args.nextTitle }); void antdMsg.success('已更新会话标题'); }
@@ -485,8 +473,15 @@ export function WorkspaceSessionChatPane(props: WorkspaceSessionChatPaneProps): 
           <KnowledgeDotCanvas botId={d.resolvedBotId} thinkingNodes={tNodes} tools={tools} checks={tChecks}
             activeSessionId={d.selectedId} selectedDotId={selectedDotId} loading={loadingThinking}
             hasInspector={hasInspector} safeLeftInsetPx={0} onSelectDot={({ nodeId }) => setSelectedDotId(nodeId)}
-            onRefresh={() => { refreshThinkingGraph({ silent: false }); void antdMsg.success('已刷新思考网图谱'); }}
-            onNodeCreated={({ nodeId }) => { refreshThinkingGraph({ silent: true }); setSelectedDotId(nodeId); }} />
+            onRefresh={() => {
+              void refreshThinkingGraph({ silent: false }).then((ok) => {
+                if (ok) void antdMsg.success('已刷新思考网图谱');
+              });
+            }}
+            onNodeCreated={({ nodeId }) => {
+              void refreshThinkingGraph({ silent: true });
+              setSelectedDotId(nodeId);
+            }} />
           {hasInspector && (
             <ThinkingNodeInspector botId={d.resolvedBotId} node={selectedThinkingNode} virtualTool={selectedVirtualTool}
               activeSessionId={d.selectedId} allThinkingNodes={tNodes} allChecks={tChecks}
@@ -496,11 +491,11 @@ export function WorkspaceSessionChatPane(props: WorkspaceSessionChatPaneProps): 
               onLocateChat={({ sessionId }) => {
                 setPaneView('chat');
                 if (sessionId.length > 0 && sessionId !== d.selectedId) props.onSelectNode({ sessionId });
-              }} onGraphMutated={() => refreshThinkingGraph({ silent: true })} />)}</div>)}
+              }} onGraphMutated={() => void refreshThinkingGraph({ silent: true })} />)}</div>)}
 
       {paneView === 'chat' && (
         <>
-          <div ref={scrollRef} className="jb-ws-chat-pane__stream" aria-label="多轮对话消息记录">
+          <div ref={d.scrollRef} onScroll={d.onScroll} className="jb-ws-chat-pane__stream" aria-label="多轮对话消息记录">
             {node !== undefined && (
               <div className="jb-ws-turns-inner">
                 <WorkspaceChatTurnList node={node} turnItems={d.turnItems} optimisticTurns={d.optimisticTurns}

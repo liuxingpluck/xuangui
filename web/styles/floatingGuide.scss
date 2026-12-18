@@ -1,0 +1,32 @@
+/**
+ * AI 自由透明悬浮引导气泡覆盖层样式（方案 C · floatingGuide.scss）：
+ * 全透明零遮罩、不拦截页面鼠标交互，自动适配深色与护眼柔绿浅色双主题 CSS 变量。
+ */
+@keyframes jb-guide-bubble-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.jb-guide-layer { position: fixed; inset: 0; pointer-events: none; z-index: 1500; overflow: hidden; }
+.jb-guide-bubble {
+  position: fixed; visibility: hidden; pointer-events: auto; width: 276px; box-sizing: border-box; max-width: calc(100vw - 24px);
+  padding: 10px 30px 10px 13px; border-radius: 12px;
+  border: 1px solid var(--jb-cyan-border); background: var(--jb-glass-bg);
+  backdrop-filter: blur(var(--jb-glass-blur)); -webkit-backdrop-filter: blur(var(--jb-glass-blur));
+  color: var(--jb-text-primary); box-shadow: var(--jb-shadow-panel);
+  display: flex; flex-direction: column; gap: 4px;
+  animation: jb-guide-bubble-in 0.18s ease-out;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+.jb-guide-bubble[data-exiting=true] { opacity: 0; transform: translateY(-4px) scale(0.97); pointer-events: none; }
+.jb-guide-bubble__head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.jb-guide-bubble__dot { width: 7px; height: 7px; border-radius: 999px; flex: 0 0 7px; background: var(--jb-cyan); opacity: 0.85; }
+.jb-guide-bubble__title { font-size: 12.5px; font-weight: 700; line-height: 1.35; color: var(--jb-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jb-guide-bubble__text { max-height: min(28dvh, 200px); overflow-y: auto; margin-top: 4px; font-size: 12px; line-height: 1.55; color: var(--jb-text-secondary); overflow-wrap: anywhere; white-space: pre-wrap; }
+.jb-guide-bubble__close {
+  position: absolute; top: 7px; right: 7px; width: 20px; height: 20px; padding: 0;
+  border: none; border-radius: 6px; background: transparent; color: var(--jb-text-muted);
+  font-size: 11px; display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; transition: background 0.14s ease, color 0.14s ease;
+}
+.jb-guide-bubble__close:hover, .jb-guide-bubble__close:focus-visible { background: var(--jb-bg-surface-hover); color: var(--jb-text-primary); }

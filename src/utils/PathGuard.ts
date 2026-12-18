@@ -7,6 +7,7 @@
  *    与 `src/utils/BoardAndRoomUtils.ts` 共享安全边界。
  */
 import * as fs from 'node:fs';
+import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 
 
@@ -72,4 +73,85 @@ export function 校验相对路径段(input: {
   }
   if (cleanSegments.length === 0 && !input.allowRoot) throw new Error('不允许对工作区根目录执行该操作');
   return cleanSegments;
+}
+
+
+// ======================================= 校验受控读写路径 =======================================
+
+/** 拒绝 Windows 设备、数据流和尾点别名，避免同一段在不同系统指代不同文件。 */
+export function 是否危险路径段(name: string): boolean {
+  return RESERVED_DEVICE_RE.test(name) || /[:\0]|[. ]$/u.test(name);
+}
+
+function 拒绝越界路径(): never {
+  throw Object.assign(new Error('目标不在安全访问范围内'), { statusCode: 403 });
+}
+
+interface 受控路径 {
+  readonly rootPath: string;      /** 允许访问的目录 */
+  readonly targetPath: string;    /** 实际目标 */
+}
+
+/** 逐级 lstat，不能只看最终的 realpath，否则会放行中间的链接或设备文件。 */
+async function 校验路径链(input: 受控路径, allowMissing: boolean) {
+  const root = path.resolve(input.rootPath);
+  const target = path.resolve(input.targetPath);
+  if (!严格位于目录内({ rootPath: root, targetPath: target, allowRoot: true })) 拒绝越界路径();
+  const parts = path.relative(root, target).split(path.sep).filter(Boolean);
+  if (parts.some(是否危险路径段)) 拒绝越界路径();
+  let cursor = root;
+  let stat = await fsp.lstat(root);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) 拒绝越界路径();
+  const realRoot = await fsp.realpath(root);
+  for (const part of parts) {
+    cursor = path.join(cursor, part);
+    try {
+      stat = await fsp.lstat(cursor);
+    } catch (error) {
+      if (allowMissing && error instanceof Error && 'code' in error && error.code === 'ENOENT') break;
+      throw error;
+    }
+    if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory())) 拒绝越界路径();
+    if (stat.isFile() && cursor !== target) 拒绝越界路径();
+    const actual = await fsp.realpath(cursor);
+    if (!严格位于目录内({ rootPath: realRoot, targetPath: actual, allowRoot: false })) 拒绝越界路径();
+  }
+  return { realPath: path.join(realRoot, ...parts), stat };
+}
+
+/** 校验已存在的文件或目录，返回真实位置及末端类型。 */
+export async function 解析受控已存在实路径(input: 受控路径) {
+  return 校验路径链(input, false);
+}
+
+/** 校验目标及所有已存在的祖先，创建缺失目录后应在写入前复核。 */
+export async function 校验受控写入祖先(input: 受控路径): Promise<void> {
+  await 校验路径链(input, true);
+}
+
+/** 按预算预读文件，只返回实际读取的字节。 */
+export async function 读取文件前缀(filePath: string, limit: number): Promise<Buffer> {
+  const handle = await fsp.open(filePath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(limit);
+    let received = 0;
+    while (received < limit) {
+      const { bytesRead } = await handle.read(buf, received, limit - received, received);
+      if (bytesRead === 0) break;
+      received += bytesRead;
+    }
+    return buf.subarray(0, received);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** 受控发布目录下的清单最大 1 MiB，读取期间变大也不能突破预算。 */
+export async function 读取发布清单(rootPath: string): Promise<string> {
+  const targetPath = path.join(rootPath, 'manifest.json');
+  const file = await 解析受控已存在实路径({ rootPath, targetPath });
+  const limit = 1024 * 1024;
+  if (!file.stat.isFile() || file.stat.size > limit) return '';
+  const buf = await 读取文件前缀(file.realPath, limit + 1);
+  return buf.length > limit ? '' : buf.toString('utf8');
 }

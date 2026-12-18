@@ -180,7 +180,7 @@ export function BotChannelsSection(props: BotChannelsSectionProps): react.JSX.El
           {whFields.map(([key, label, ph, isPwd]) => {
             const Cmp = isPwd ? antd.Input.Password : antd.Input;
             return (
-              <div key={key} className="jb-bot-cfg-field">
+              <div key={key} className="jb-bot-cfg-field" data-sensitive={isPwd}>
                 <label className="jb-bot-cfg-label">{label}</label>
                 <Cmp
                   size="small" placeholder={ph} value={draft[key]}

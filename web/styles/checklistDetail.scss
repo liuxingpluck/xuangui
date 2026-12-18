@@ -15,8 +15,9 @@
 .jb-chk-detail__meta { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
 .jb-chk-detail__time, .jb-chk-detail__save-status { font-size: 11.5px; color: var(--jb-text-muted); white-space: nowrap; }
 .jb-chk-detail__btns { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; }
-.jb-chk-detail__title-input { font-size: 16.5px; font-weight: 700; padding: 4px 10px; }
-.jb-chk-detail__tags-inline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-height: 30px; }
+.jb-chk-detail__title-tags-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.jb-chk-detail__title-input { flex: 0 1 340px; min-width: 200px; max-width: 360px; font-size: 16px; font-weight: 700; padding: 4px 10px; }
+.jb-chk-detail__tags-inline { flex: 1 1 220px; min-width: 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-height: 30px; }
 .jb-chk-detail__tags-icon { flex: 0 0 auto; font-size: 12px; color: var(--jb-cyan); }
 .jb-chk-detail__scroll { display: flex; flex-direction: column; gap: 14px; }
 .jb-chk-detail__content-section, .jb-chk-blocks__list, .jb-chk-block-card__editor { display: flex; flex-direction: column; gap: 8px; }

@@ -155,7 +155,7 @@ export function formatCompactModelName(input: { readonly model: string }): strin
 // ======================================= 4. URL 深度直达链接（Deep-Linking）解析与站内跳转 =======================================
 
 export const DEEP_LINK_EVENT = 'jimubots:deeplink';
-type DeepLinkNav = 'bots' | 'workspace' | 'checklist' | 'knowledge' | 'model-tree' | 'settings';
+type DeepLinkNav = 'bots' | 'workspace' | 'checklist' | 'knowledge' | 'model-tree' | 'settings' | 'downloads';
 type DeepLinkKnowledgeView = 'board' | 'canvas';
 type DeepLinkKnowledgeLayout = 'tree-lr' | 'pyramid' | 'star';
 interface DeepLinkState {
@@ -166,7 +166,9 @@ interface DeepLinkSyncPatch {
   readonly nav: DeepLinkNav; readonly item?: string; readonly doc?: string;
   readonly cat?: string; readonly view?: DeepLinkKnowledgeView; readonly layout?: DeepLinkKnowledgeLayout;
 }
-const VALID_NAVS = new Set<string>(['bots', 'workspace', 'checklist', 'knowledge', 'model-tree', 'settings']);
+const VALID_NAVS = new Set<string>([
+  'bots', 'workspace', 'checklist', 'knowledge', 'model-tree', 'settings', 'downloads',
+]);
 const VALID_VIEWS = new Set<string>(['board', 'canvas']);
 const VALID_LAYOUTS = new Set<string>(['tree-lr', 'pyramid', 'star']);
 const DEEP_LINK_KEYS: readonly string[] = ['nav', 'item', 'doc', 'cat', 'view', 'layout'];
@@ -212,13 +214,21 @@ export function syncDeepLinkToUrl(patch: DeepLinkSyncPatch): void {
   }
   const nextRel = `${url.pathname}${url.search}${url.hash}`;
   const curRel = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-  if (nextRel !== curRel) window.history.replaceState(null, '', nextRel);
+  if (nextRel === curRel) return;
+  window.history.replaceState(null, '', nextRel);
+  window.dispatchEvent(new CustomEvent<DeepLinkState>(DEEP_LINK_EVENT, { detail: patch }));
 }
 
 export const buildChecklistItemUrl = (itemId: string): string =>
   buildDeepLinkUrl([['nav', 'checklist'], ['item', itemId]]);
 export const buildKnowledgeDocUrl = (docId: string): string =>
   buildDeepLinkUrl([['nav', 'knowledge'], ['doc', docId]]);
+
+/** 部署根不含尾斜杠。手机页面目录与入口文件不属于 API 路径。 */
+export function resolveDeploymentRoot(pathname: string): string {
+  return pathname.replace(/\/(?:index\.html)?$/u, '').replace(/\/m$/u, '');
+}
+
 
 /** 尝试拦截站内同源或 `?nav=...` 深度直达链接并广播页内零刷新跳转事件。 */
 export function tryNavigateInternalDeepLink(href: string): boolean {
@@ -228,7 +238,9 @@ export function tryNavigateInternalDeepLink(href: string): boolean {
   let parsed: URL;
   try { parsed = new URL(cleanHref, window.location.href); } catch { return false; }
   if (parsed.origin !== window.location.origin) return false;
-  if (parsed.pathname !== window.location.pathname && parsed.pathname !== '/') return false;
+  const currentRoot = resolveDeploymentRoot(window.location.pathname);
+  if (parsed.pathname !== '/' && resolveDeploymentRoot(parsed.pathname) !== currentRoot) return false;
+  parsed.searchParams.delete('token');
   const detail = readDeepLinkFromSearch(parsed.search);
   if (detail.nav === undefined) return false;
   window.history.pushState(null, '', `${window.location.pathname}${parsed.search}${parsed.hash}`);

@@ -72,9 +72,8 @@
 .jb-rt-mode-btn[data-active=true] { border-color: var(--jb-cyan-border); background: var(--jb-cyan-soft); color: var(--jb-cyan); }
 .jb-rt-link-pop { width: 240px; display: flex; flex-direction: column; gap: 8px; }
 .jb-rt-link-pop__actions { display: flex; justify-content: flex-end; gap: 6px; }
-/* 拖拽上传半透明遮罩 */
-.jb-rt-drop-overlay { position: absolute; inset: 0; z-index: 8; display: flex; align-items: center; justify-content: center; background: rgba(10, 14, 24, 0.72); border: 2px dashed var(--jb-cyan); border-radius: inherit; color: var(--jb-cyan); font-size: 13px; font-weight: 650; pointer-events: none; }
-[data-theme=light] .jb-rt-drop-overlay { background: rgba(248, 250, 255, 0.84); }
+/* 拖拽上传顶部漂浮穿透提示胶囊 */
+.jb-rt-drop-overlay { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 12; padding: 5px 14px; border-radius: 999px; border: 1px dashed var(--jb-cyan); background: var(--jb-bg-elevated); color: var(--jb-cyan); font-size: 12.5px; font-weight: 600; white-space: nowrap; box-shadow: var(--jb-shadow-panel); pointer-events: none; user-select: none; }
 /* TipTap 编辑区内自定义图片与附件节点视图 */
 .jb-rt-image-node { display: inline-flex; flex-direction: column; max-width: min(100%, 340px); margin: 4px 6px 4px 0; border-radius: 9px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-elevated); overflow: hidden; vertical-align: middle; }
 .jb-rt-image-node[data-selected=true] { border-color: var(--jb-accent); box-shadow: 0 0 0 2px var(--jb-accent-soft); }

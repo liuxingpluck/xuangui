@@ -17,14 +17,18 @@ import type { ModuleManifest } from '../../types/Types.ts';
 import * as configParser from '../../utils/ConfigUtils.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as apiRoutes from './ApiRoutes.ts';
+import * as externalAiRoutes from './ExternalAiRoutes.ts';
 import * as featureRoutes from './FeatureRoutes.ts';
+import * as fsInspectRoutes from './FsInspectRoutes.ts';
 import * as groupAndAttachmentRoutes from './GroupAndAttachmentRoutes.ts';
 import * as httpCore from './HttpCore.ts';
 import * as modelTreeRoutes from './ModelTreeRoutes.ts';
+import * as releaseCenterRoutes from './ReleaseCenterRoutes.ts';
 import * as relayRoutes from './RelayRoutes.ts';
 import * as sessionRoutes from './SessionRoutes.ts';
 import * as shareRoutes from './ShareRoutes.ts';
 import * as staticServe from './StaticServe.ts';
+import * as turnCanvasTracker from './TurnCanvasTracker.ts';
 import * as uiBridgeRoutes from './UiBridgeRoutes.ts';
 import * as vgrRoutes from './VgrRoutes.ts';
 import * as workspaceAgentReply from './WorkspaceAgentReply.ts';
@@ -62,6 +66,12 @@ export class WebApiChannel extends cordis.Service {
       { event: 'resources/config-reloaded', handler: 'onConfigReloaded', description: '配置热重载后经 Socket.IO 推送前端刷新' },
       { event: 'session/before-tool', handler: '检查客户工具权限', description: '外部客户沙箱会话工具白名单与单次交卷幂等门禁' },
       { event: 'session/after-model', handler: '检查客户答复是否提交', description: '拦截外部会话未调 submit_reply 的停跑并提醒' },
+      { event: 'session/request-ready', handler: 'trackTurnRequestReady',
+        description: '首步上下文就绪时在聚焦画布建立本轮执行卡与初始理解规划节点' },
+      { event: 'session/after-model', handler: 'trackTurnAfterModel', description: '模型重试驳回时标记本轮拐点原因，供后续工具步骤挂接分支' },
+      { event: 'session/after-tool', handler: 'trackTurnAfterTool', description: '工具调用完成后在聚焦画布实时追加步骤节点或异常拐点子节点' },
+      { event: 'session/change', handler: 'trackTurnSessionChange',
+        description: '会话收敛为 done/failed/stopped 终态时收口步骤并固化轮次快照' },
     ],
     exports: [
       { name: 'host', kind: 'readonly', description: '当前 HTTP 服务监听主机地址' },
@@ -105,7 +115,8 @@ export class WebApiChannel extends cordis.Service {
     this.app = fastify.fastify({ logger: false, bodyLimit: MAX_HTTP_BODY_BYTES, forceCloseConnections: true });
     const { io, registerTopic } = httpCore.创建实时网关({ app: this.app, bus: this.bus });
     httpCore.挂载请求日志钩子({ app: this.app, bus: this.bus });
-    staticServe.挂载前端静态路由({ app: this.app, webDistDir, mobileWebDistDir });
+    httpCore.installRoleGuard(this.app, this.bus);
+    staticServe.挂载前端静态路由({ bus: this.bus, app: this.app, webDistDir, mobileWebDistDir });
     const configSyncHandle = apiRoutes.registerApiAndSystemRoutes({
       app: this.app, bus: this.bus, io, registerTopic, getPort: () => this.port, appVersion,
     });
@@ -115,7 +126,8 @@ export class WebApiChannel extends cordis.Service {
       handler: () => { configSyncHandle.notifyConfigReloaded(); },
     });
     const disposeExternalGuard = workspaceAgentReply.mountExternalReplyGuard(this.bus);
-    this.ctx.effect(() => () => { disposeExternalGuard(); });
+    const disposeTurnCanvas = turnCanvasTracker.mountTurnCanvasTracker(this.bus);
+    this.ctx.effect(() => () => { disposeExternalGuard(); disposeTurnCanvas(); });
 
     const routeDeps = { app: this.app, bus: this.bus, io, registerTopic };
     workspaceRoutes.registerWorkspaceAndBoardRoutes(routeDeps);
@@ -126,9 +138,16 @@ export class WebApiChannel extends cordis.Service {
       ...routeDeps, notifyRelayWaiters: relayHandle.notifyWaiters,
     });
     relayHandle.setGroupReplyHandler(groupHandle.handleRelayGroupReply);
+    externalAiRoutes.registerExternalAiRoutes({
+      app: this.app, bus: this.bus,
+      waitForInboxWake: relayHandle.waitForInboxWake,
+      getGroupReplyHandler: relayHandle.getGroupReplyHandler,
+    });
     vgrRoutes.registerVgrRoutes(routeDeps);
     shareRoutes.registerShareRoutes(routeDeps);
     modelTreeRoutes.registerModelTreeRoutes(routeDeps);
+    releaseCenterRoutes.registerReleaseCenterRoutes({ app: this.app, bus: this.bus });
+    fsInspectRoutes.registerFsInspectRoutes({ app: this.app, bus: this.bus });
     uiBridgeRoutes.registerUiBridgeRoutes(routeDeps);
     this.ctx.effect(() => async () => {
       const servers = this.httpsServers.splice(0);

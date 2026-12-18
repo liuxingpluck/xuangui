@@ -18,15 +18,7 @@ export function scanDueJobs(input: {
   const triggered: SchedulerTriggerResult[] = [];
   for (const row of enabledRows) {
     if (row.lastRunAt !== null && baseMs - row.lastRunAt < row.intervalMinutes * 60_000) continue;
-    let prevState = '';
-    if (row.lastSessionId.length > 0) {
-      const runningSess = scheduler.bus.CallFn({
-        from: 'scheduler', plugin: 'sessions', fn: 'peek', args: [row.lastSessionId],
-        reason: `定时任务 ${row.id} 防重入检测上次会话运行状态`,
-      });
-      prevState = runningSess?.row.state ?? '';
-    }
-    if (prevState === 'running') continue;
+    if (scheduler.activeRunSessionByJobId.has(row.id)) continue;
     try {
       triggered.push(triggerJobNow({ scheduler, jobId: row.id, nowMs: baseMs }));
     } catch (err: unknown) {
@@ -48,6 +40,17 @@ export function triggerJobNow(input: {
   const job = scheduler.getJob(jobId);
   if (job === undefined) throw new Error(`定时任务不存在：${jobId.trim()}`);
 
+  const active = scheduler.activeRunSessionByJobId;
+  if (active.has(job.id)) throw Object.assign(new Error('定时任务正在运行，请稍后再试'), { statusCode: 409 });
+  if (job.lastSessionId) {
+    const previous = scheduler.bus.CallFn({
+      from: 'scheduler', plugin: 'sessions', fn: 'peek', args: [job.lastSessionId],
+      reason: '检查上次任务是否仍在执行或等待重跑',
+    });
+    if (previous?.hasActiveOrPendingRun) {
+      throw Object.assign(new Error('定时任务正在运行，请稍后再试'), { statusCode: 409 });
+    }
+  }
   const resolved = scheduler.bus.CallFn({
     from: 'scheduler', plugin: 'resources', fn: 'resolveBotAndModel',
     args: [{ botId: job.botId, model: job.model, strictBot: job.botId.length > 0 }],
@@ -69,8 +72,17 @@ export function triggerJobNow(input: {
 
   scheduler.recordRun({ jobId: job.id, sessionId: session.row.id, triggerAt });
   scheduler.archiveOlderJobSessions(job.id);
-  session.send(job.prompt);
-  void 后台运行({ session, source: 'scheduler' }).finally(() => scheduler.archiveOlderJobSessions(job.id));
+  active.set(job.id, session.row.id);
+  try {
+    session.send(job.prompt);
+    void 后台运行({ session, source: 'scheduler' }).finally(() => {
+      if (active.get(job.id) === session.row.id) active.delete(job.id);
+      scheduler.archiveOlderJobSessions(job.id);
+    });
+  } catch (error) {
+    active.delete(job.id);
+    throw error;
+  }
 
   const updatedJob = scheduler.getJob(job.id);
   if (updatedJob === undefined) throw new Error('更新定时任务执行记录后回读失败');

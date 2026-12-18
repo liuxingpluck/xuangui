@@ -62,6 +62,8 @@
 .jb-trace-pane__inner { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; width: 100%; overflow: hidden; }
 .jb-trace-pane__header { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 14px 10px 18px; border-bottom: 1px solid var(--jb-border); background: var(--jb-bg-panel); }
 .jb-trace-pane__controls { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.jb-trace-pane__controls, .jb-trace-pane__controls .ant-segmented { min-width: 0; max-width: 100%; }
+.jb-trace-pane__controls .ant-segmented { overflow-x: auto; }
 .jb-trace-pane__body { flex: 1 1 auto; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 14px 16px 18px 18px; }
 .jb-trace-pane__body--matrix { display: flex; flex-direction: column; overflow: hidden; padding: 12px 14px 14px 18px; }
 .jb-trace-step0-badge { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--jb-accent-border); background: var(--jb-accent-soft); color: var(--jb-accent-bright); font-size: 11px; font-weight: 650; }

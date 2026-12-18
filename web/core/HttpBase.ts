@@ -17,7 +17,19 @@ const SESSION_TOKEN_KEY = 'jimubots.web.sessionToken';
 const REQUEST_TIMEOUT_MS = 30_000;
 const unauthorizedListeners = new Set<() => void>();
 const authTokenListeners = new Set<() => void>();
-const notifyAuthTokenChanged = (): void => { authTokenListeners.forEach((fn) => fn()); };
+let authEpoch = 0;
+
+
+/** 每次显式切换身份都推进代次，包括使用相同令牌重新登录。 */
+export function getAuthEpoch(): number {
+  return authEpoch;
+}
+
+
+function notifyAuthTokenChanged(): void {
+  authEpoch += 1;
+  authTokenListeners.forEach((fn) => fn());
+}
 
 
 // ======================================= 路由识别、接口异常类与 Bearer 令牌存取 =======================================
@@ -50,16 +62,18 @@ export function getSavedAuthToken(): string {
   try {
     const queryToken = new URLSearchParams(window.location.search).get('token')?.trim() ?? '';
     if (queryToken) {
-      commonUtils.writeStorageString({ key: TOKEN_KEY, value: queryToken });
       stripQueryTokenFromUrl();
-      notifyAuthTokenChanged();
+      saveAuthToken({ token: queryToken });
       return queryToken;
     }
     const primary = isMobileRoute() ? MOBILE_TOKEN_STORAGE_KEY : TOKEN_KEY;
     const fallback = isMobileRoute() ? TOKEN_KEY : MOBILE_TOKEN_STORAGE_KEY;
-    const persisted = commonUtils.readStorageString({ key: primary }).trim()
+    let temporary = '';
+    try {
+      temporary = window.sessionStorage?.getItem(SESSION_TOKEN_KEY)?.trim() ?? '';
+    } catch { /* 隐私模式下仍可读取可用的持久凭据 */ }
+    return temporary || commonUtils.readStorageString({ key: primary }).trim()
       || commonUtils.readStorageString({ key: fallback }).trim();
-    return persisted || (window.sessionStorage?.getItem(SESSION_TOKEN_KEY)?.trim() ?? '');
   } catch { return ''; }
 }
 
@@ -116,11 +130,13 @@ const topicSubs = new Set<TopicSub>();
 const socketConnectListeners = new Set<(socket: Socket) => void>();
 let realtimeStatus: RealtimeStatus = 'connecting';
 
-function resolveSocketIoEndpoint(): { readonly origin: string; readonly path: string } {
+/** 语音与业务流共用部署根及壳端覆盖地址，只返回源和路径，不传递查询串。 */
+export function resolveSocketIoEndpoint(): { readonly origin: string; readonly path: string } {
   const custom: unknown = Reflect.get(window, '__JIMUBOTS_SERVER__');
   let url = new URL(logger.resolveApiRequestPath('./api/socket.io'), window.location.href);
-  if (typeof custom === 'string' && custom.trim().startsWith('http')) {
-    url = new URL('/api/socket.io', custom.trim());
+  if (typeof custom === 'string' && /^https?:\/\//iu.test(custom.trim())) {
+    url = new URL(custom.trim());
+    url.pathname = url.pathname.replace(/\/$/u, '') + '/api/socket.io';
   }
   return { origin: url.origin, path: url.pathname };
 }
@@ -256,6 +272,7 @@ export async function requestJson<T>(input: {
   if (isMobileRoute()) headers.set('x-jimubots-mobile', '1');
   if (input.body !== undefined) headers.set('content-type', 'application/json');
   const token = getSavedAuthToken();
+  const epoch = authEpoch;
   if (token) headers.set('authorization', `Bearer ${token}`);
 
   const controller = new AbortController();
@@ -278,7 +295,8 @@ export async function requestJson<T>(input: {
     }
     const parsedErr = (await response.json().catch(() => ({}))) as { readonly error?: string };
     const errText = parsedErr.error?.trim() || `请求失败（HTTP ${String(response.status)}）`;
-    if (response.status === 401 && input.suppressAuthEvent !== true) {
+    const currentAuth = epoch === authEpoch && token === getSavedAuthToken();
+    if (response.status === 401 && currentAuth && input.suppressAuthEvent !== true) {
       unauthorizedListeners.forEach((listener) => listener());
     }
     logger.logLine({

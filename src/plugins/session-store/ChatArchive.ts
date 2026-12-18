@@ -91,13 +91,19 @@ export function formatArchiveBlock(input: {
 /** 全渠道按天聊天归档器：按目标文件维护 Promise 串行链，统一落盘至 `<dataDir>/channels/`。 */
 export class BotChatArchive {
   private readonly rootDir: string;
+  private readonly writesBySession = new Map<string, Set<Promise<void>>>();
+  private readonly onError?: (sessionId: string, error: unknown) => void;
   private readonly writeTails = new Map<string, Promise<void>>();
   private readonly ensuredDirs = new Set<string>();
   private readonly ensuredFiles = new Set<string>();
   private closed = false;
 
   /** 构造统一聊天按天归档器。 */
-  constructor(deps: { readonly rootDir: string /** 渠道归档根目录 */ }) {
+  constructor(deps: {
+    readonly rootDir: string;                                          /** 渠道归档根目录 */
+    readonly onError?: (sessionId: string, error: unknown) => void;    /** 按会话报告归档失败 */
+  }) {
+    this.onError = deps.onError;
     this.rootDir = deps.rootDir;
   }
 
@@ -122,11 +128,25 @@ export class BotChatArchive {
     const text = formatArchiveBlock({
       botId: input.botId, sessionId: input.sessionId, channel: input.channel, message: input.message,
     });
-    this.appendInOrder(filePath, channelPathUtils.resolveChannelDirName(input) || input.botId, text);
+    const { sessionId } = input;
+    const label = channelPathUtils.resolveChannelDirName(input) || input.botId;
+    const task = this.appendInOrder(filePath, label, text, sessionId);
+    const tasks = this.writesBySession.get(sessionId) ?? new Set<Promise<void>>();
+    this.writesBySession.set(sessionId, tasks);
+    tasks.add(task);
+    void task.finally(() => {
+      tasks.delete(task);
+      if (!tasks.size) this.writesBySession.delete(sessionId);
+    });
   }
 
   /** 等待当前全部在途写盘任务完成。 */
-  async flush(): Promise<void> {
+  async flush(sessionId?: string): Promise<void> {
+    if (sessionId) {
+      const tasks = this.writesBySession.get(sessionId);
+      if (tasks) await Promise.allSettled([...tasks]);
+      return;
+    }
     while (this.writeTails.size > 0) await Promise.allSettled([...this.writeTails.values()]);
   }
 
@@ -137,15 +157,19 @@ export class BotChatArchive {
   }
 
   /** 按目标文件路径将追加任务串行挂接到该文件的写盘 Promise 链尾。 */
-  private appendInOrder(filePath: string, label: string, text: string): void {
+  private appendInOrder(filePath: string, label: string, text: string, sessionId: string): Promise<void> {
     const prev = this.writeTails.get(filePath) ?? Promise.resolve();
     const next = prev
       .then(() => this.appendToFile(filePath, label, text))
-      .catch((error: unknown) => { console.error(`[session-store] 聊天归档写入失败：${String(error)}`); });
+      .catch((error: unknown) => {
+        this.onError?.(sessionId, error);
+        console.error(`[session-store] 聊天归档写入失败：${String(error)}`);
+      });
     this.writeTails.set(filePath, next);
     void next.finally(() => {
       if (this.writeTails.get(filePath) === next) this.writeTails.delete(filePath);
     });
+    return next;
   }
 
   /** 按需创建日期目录与首行标题后，异步追加单段 Markdown 归档文本。 */

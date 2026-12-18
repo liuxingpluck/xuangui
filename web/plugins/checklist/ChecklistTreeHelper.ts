@@ -89,7 +89,10 @@ export function computeChecklistStatsMap(input: {
   const kidsMap = new Map<string, ChecklistItem[]>();
   for (const it of input.items) {
     const pId = parentMap.get(it.id);
-    if (pId !== undefined) kidsMap.set(pId, [...(kidsMap.get(pId) ?? []), it]);
+    if (pId === undefined) continue;
+    const children = kidsMap.get(pId) ?? [];
+    children.push(it);
+    kidsMap.set(pId, children);
   }
 
 
@@ -151,8 +154,13 @@ export function buildChecklistTreeRows(input: {
   for (const it of input.items) {
     if (!keptIds.has(it.id)) continue;
     const pId = parentById.get(it.id);
-    if (pId !== undefined && keptIds.has(pId)) visKids.set(pId, [...(visKids.get(pId) ?? []), it]);
-    else visRoots.push(it);
+    if (pId === undefined || !keptIds.has(pId)) {
+      visRoots.push(it);
+      continue;
+    }
+    const children = visKids.get(pId) ?? [];
+    children.push(it);
+    visKids.set(pId, children);
   }
   const byOrd = (a: ChecklistItem, b: ChecklistItem) => (orderById.get(a.id) ?? 0) - (orderById.get(b.id) ?? 0);
   visRoots.sort(byOrd);

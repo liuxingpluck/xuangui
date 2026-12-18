@@ -10,7 +10,7 @@ import * as httpBase from './HttpBase.ts';
 import * as logger from './Logger.ts';
 
 /** 透传底层 Bearer 令牌读写、401 全局监听订阅能力与附件类型。 */
-export const { getSavedAuthToken, saveAuthToken, onUnauthorized } = httpBase;
+export const { getSavedAuthToken, saveAuthToken, getAuthEpoch, onUnauthorized } = httpBase;
 export type UploadedAttachment = types.UploadedAttachment;
 
 type OptSilent = { readonly silent?: boolean };
@@ -43,8 +43,17 @@ async function sendField<T>(method: string, path: string, body: unknown, field: 
 
 // ======================================= 1. 健康探活、鉴权偏好、机器人目录、会话读写与伴生程序 =======================================
 
-export const fetchHealth = (i?: OptSilent): Promise<types.HealthInfo> =>
-  get('./api/health', '探测后端服务健康态与能力清单', i?.silent);
+/** 共享匿名与控制台探活入口。缺少导航能力不代表该模块已经启用。 */
+export async function fetchHealth(i?: OptSilent): Promise<types.HealthInfo> {
+  const health = await get<types.HealthInfo>('./api/health', '探测后端服务健康态与能力清单', i?.silent);
+  return {
+    ...health, ok: health.ok === true,
+    plugins: httpBase.asStrArr(health.plugins), enabledNavs: httpBase.asStrArr(health.enabledNavs),
+    capabilities: health.capabilities ?? {},
+  };
+}
+
+
 export const fetchAuthMe = (i?: OptSilent): Promise<types.AuthMeResponse> =>
   httpBase.requestJson({
     path: './api/auth/me', reason: '探测当前浏览器鉴权身份', silent: i?.silent, suppressAuthEvent: true,
@@ -418,17 +427,14 @@ export async function uploadAttachmentFile(i: {
 export function resolveAttachmentHref(i: { readonly rawUrl: string; readonly download?: boolean }): string {
   const clean = i.rawUrl.trim();
   if (!clean || !isAttachmentApiUrl({ rawUrl: clean })) return clean;
-  let prefixed = clean;
-  if (clean.startsWith('/api/attachments/')) prefixed = `.${clean}`;
-  const resolved = logger.resolveApiRequestPath(prefixed);
-  const qIdx = resolved.indexOf('?');
-  const pathPart = qIdx >= 0 ? resolved.slice(0, qIdx) : resolved;
-  const params = new URLSearchParams(qIdx >= 0 ? resolved.slice(qIdx + 1) : '');
-  if (i.download === true) params.set('download', '1');
+  if (typeof window === 'undefined') return clean;
+  const url = new URL(logger.resolveApiRequestPath(clean), window.location.href);
+  // URL 解析会折叠反斜线和相对路径，解析后再核对同源及附件路由，才可附上令牌。
+  if (url.origin !== window.location.origin || !INTERNAL_ATTACHMENT_RE.test(url.pathname)) return clean;
+  if (i.download === true) url.searchParams.set('download', '1');
   const token = httpBase.getSavedAuthToken();
-  if (token) params.set('token', token);
-  const qs = params.toString();
-  return qs ? `${pathPart}?${qs}` : pathPart;
+  if (token) url.searchParams.set('token', token);
+  return url.href;
 }
 
 export function formatAttachmentMarkdown(i: { readonly attachment: types.UploadedAttachment }): string {
@@ -658,7 +664,8 @@ type SettingsSnapshotResponse = {
   readonly ok: boolean; readonly configRevision: number; readonly settings: Record<string, unknown>;
 };
 export interface GeneralSettingsPatch {
-  readonly defaultModel?: string; readonly voiceDefaultBot?: string;
+  readonly defaultModel?: string; readonly dispatcherModel?: string;
+  readonly dispatcherThinkingEffort?: types.ThinkingEffort; readonly voiceDefaultBot?: string;
   readonly feishuEnabled?: boolean; readonly feishuPingTimeoutSec?: number;
 }
 type SettingsEventsSubscription = {
@@ -761,15 +768,32 @@ export function subscribeSettingsEvents(sub: SettingsEventsSubscription): () => 
 export function extractGeneralConfig(i: {
   readonly settings: Record<string, unknown> | undefined; readonly feishuStatus: types.FeishuStatusSnapshot | undefined;
 }): {
-  readonly defaultModel: string; readonly voiceDefaultBot: string;
+  readonly defaultModel: string; readonly dispatcherModel: string;
+  readonly dispatcherThinkingEffort: types.ThinkingEffort; readonly voiceDefaultBot: string;
   readonly feishuEnabled: boolean; readonly feishuPingTimeoutSec: number;
 } {
   const root = asRec(i.settings);
+  const dec = asRec(root.decision);
+  const gen = asRec(root.general);
   const f = asRec(asRec(root.channels).feishu);
   const feishuEnabled = typeof f.enabled === 'boolean' ? f.enabled : i.feishuStatus?.enabled === true;
   const rawTimeout = f.pingTimeoutSec ?? f.ping_timeout_sec ?? i.feishuStatus?.pingTimeoutSec;
+  const dispatcherModel = readAlias(dec, ['dispatcher_model', 'dispatcherModel'], '')
+    || readAlias(gen, ['dispatcher_model', 'dispatcherModel'], '')
+    || readAlias(root, ['dispatcher_model', 'dispatcherModel'], '');
+  const rawEffort = readAlias(dec, ['dispatcher_thinking_effort', 'dispatcherThinkingEffort'], '')
+    || readAlias(gen, ['dispatcher_thinking_effort', 'dispatcherThinkingEffort'], '')
+    || readAlias(root, ['dispatcher_thinking_effort', 'dispatcherThinkingEffort'], '');
+  const normEffort = rawEffort.toLowerCase();
+  let dispatcherThinkingEffort: types.ThinkingEffort = 'low';
+  if (normEffort === 'none' || normEffort === 'off') dispatcherThinkingEffort = 'none';
+  else if (normEffort === 'low' || normEffort === 'medium' || normEffort === 'high') {
+    dispatcherThinkingEffort = normEffort;
+  }
   return {
     defaultModel: readAlias(root, ['default_model', 'defaultModel'], ''),
+    dispatcherModel,
+    dispatcherThinkingEffort,
     voiceDefaultBot: readAlias(root, ['voice_default_bot', 'voiceDefaultBot'], ''),
     feishuEnabled, feishuPingTimeoutSec: Math.round(asNum(rawTimeout, 10)),
   };
@@ -803,17 +827,14 @@ export function extractDevFields(i: {
   };
 }
 
+/** 未登录时使用空白展示值，不猜测后端端口、版本或路径。 */
 export function extractHealthDigest(h: types.HealthInfo | undefined): HealthDisplayDigest {
-  if (!h) {
-    return {
-      portText: '30186', versionText: '-', dataDirText: '-', dbPathText: '-', logDirText: 'logs',
-      busLogText: '-', webLogText: '-', backendPlugins: [], sourceAvailable: false,
-    };
-  }
   return {
-    portText: String(h.port), versionText: `V${h.version}`, dataDirText: h.dataDirName, dbPathText: h.dbPath,
-    logDirText: h.logDir, busLogText: h.busLogFile, webLogText: h.webLogFile,
-    backendPlugins: h.plugins, sourceAvailable: h.sourceAvailable === true,
+    portText: h?.port ? String(h.port) : '-',
+    versionText: h?.version ? `V${h.version}` : '-',
+    dataDirText: h?.dataDirName || '-', dbPathText: h?.dbPath || '-', logDirText: h?.logDir || '-',
+    busLogText: h?.busLogFile || '-', webLogText: h?.webLogFile || '-',
+    backendPlugins: h?.plugins ?? [], sourceAvailable: h?.sourceAvailable === true,
   };
 }
 
@@ -852,9 +873,24 @@ export interface ModelTreeNodeItem {
   readonly content: string; readonly collapsed: boolean; readonly sortOrder: number;
   readonly createdAt: number; readonly updatedAt: number;
 }
+export interface ModelTreeClipboardSubtree {
+  readonly title: string; readonly causalRole: ModelTreeCausalRole; readonly truthState: ModelTreeTruthState;
+  readonly content: string; readonly collapsed: boolean;
+  readonly children: readonly ModelTreeClipboardSubtree[];
+}
 export interface ModelTreeClipItem {
   readonly id: string; readonly treeId: string; readonly text: string;
   readonly concept: string; readonly createdAt: number;
+  readonly source?: string; readonly suggestedRole?: ModelTreeCausalRole;
+  readonly status?: 'pending' | 'excluded'; readonly dedupeKey?: string;
+}
+export interface YucangOpenedThreadItem {
+  readonly id: string; readonly customerName: string; readonly platform: string;
+  readonly lastMessage: string; readonly lastMessageAt: number; readonly messageCount?: number;
+}
+export interface YucangOpenedThreadsResponse {
+  readonly ok: boolean; readonly reachable: boolean;
+  readonly threads: readonly YucangOpenedThreadItem[];
 }
 export interface ModelTreeSnapshotResponse {
   readonly ok: boolean; readonly trees: readonly ModelTreeNodeItem[];
@@ -886,29 +922,93 @@ export const saveModelTreeNode = (i: {
 export const deleteModelTreeNode = (i: { readonly id: string }): Promise<{ readonly deletedCount: number }> =>
   del<{ readonly deletedCount?: number }>(`./api/model-tree/nodes/${encodeURIComponent(i.id)}`, '删除模型树节点')
     .then((r) => ({ deletedCount: r.deletedCount ?? 0 }));
-export const addModelTreeClip = (
-  i: { readonly treeId: string; readonly text: string; readonly concept?: string },
-): Promise<ModelTreeClipItem> => sendField('POST', './api/model-tree/clips', i, 'clip', '新增模型树中转台碎片');
+export const moveModelTreeSubtree = (i: {
+  readonly nodeId: string; readonly targetParentId: string; readonly targetIndex?: number;
+}): Promise<{ readonly ok: boolean; readonly node: ModelTreeNodeItem; readonly movedCount: number }> =>
+  post('./api/model-tree/nodes/move', i, '移动模型树子树节点');
+export const pasteModelTreeSubtree = (i: {
+  readonly targetParentId: string; readonly mode: 'copy' | 'cut';
+  readonly sourceNodeId?: string; readonly targetIndex?: number; readonly subtree?: ModelTreeClipboardSubtree;
+}): Promise<{
+  readonly ok: boolean; readonly node: ModelTreeNodeItem;
+  readonly pastedCount?: number; readonly movedCount?: number;
+}> => post('./api/model-tree/nodes/paste', i, '粘贴模型树子树节点');
+export const addModelTreeClip = (i: {
+  readonly treeId: string; readonly text: string; readonly concept?: string;
+  readonly source?: string; readonly suggestedRole?: ModelTreeCausalRole;
+  readonly status?: 'pending' | 'excluded'; readonly dedupeKey?: string;
+}): Promise<ModelTreeClipItem> => sendField('POST', './api/model-tree/clips', i, 'clip', '新增模型树收集拼图');
+export const patchModelTreeClip = (input: {
+  readonly id: string; readonly concept?: string; readonly text?: string;
+  readonly source?: string; readonly suggestedRole?: ModelTreeCausalRole;
+  readonly status?: 'pending' | 'excluded';
+}): Promise<{ readonly ok: true; readonly clip: ModelTreeClipItem }> => post(
+  './api/model-tree/clips',
+  {
+    patchClipId: input.id,
+    ...pickDefined(input, ['concept', 'text', 'source', 'suggestedRole', 'status']),
+  },
+  '更新模型树收集拼图',
+);
+export const batchAddModelTreeClips = (input: {
+  readonly treeId: string;
+  readonly clips: ReadonlyArray<{
+    readonly concept?: string; readonly text: string; readonly source?: string;
+    readonly suggestedRole?: ModelTreeCausalRole; readonly status?: 'pending' | 'excluded';
+    readonly dedupeKey?: string;
+  }>;
+}): Promise<{ readonly ok: true; readonly clips: readonly ModelTreeClipItem[] }> => post(
+  './api/model-tree/clips',
+  { treeId: input.treeId, clips: input.clips },
+  '批量存入模型树收集拼图',
+);
 export const deleteModelTreeClip = (i: { readonly id: string }): Promise<void> =>
-  del<unknown>(`./api/model-tree/clips/${encodeURIComponent(i.id)}`, '删除模型树中转台碎片').then(() => undefined);
+  del<unknown>(`./api/model-tree/clips/${encodeURIComponent(i.id)}`, '删除模型树收集拼图').then(() => undefined);
 export const promoteModelTreeClip = (i: {
   readonly clipId: string; readonly parentId: string;
   readonly title?: string; readonly causalRole?: ModelTreeCausalRole;
 }): Promise<ModelTreeNodeItem> => sendField(
   'POST', './api/model-tree/clips',
   { promoteClipId: i.clipId, parentId: i.parentId, title: i.title, causalRole: i.causalRole },
-  'node', '将中转台碎片提炼为模型树子因',
+  'node', '将收集拼图提炼为模型树子因',
 );
+export const fetchYucangOpenedThreads = (i?: OptSilent): Promise<YucangOpenedThreadsResponse> =>
+  get<Partial<YucangOpenedThreadsResponse>>(
+    './api/model-tree/yucang-opened', '检查语舱 AI 已开会话', i?.silent,
+  ).then((r) => ({
+    ok: r.ok === true,
+    reachable: r.reachable === true,
+    threads: Array.isArray(r.threads) ? r.threads : [],
+  }));
 export const importKbToModelTree = (i?: {
   readonly treeTitle?: string; readonly maxNodes?: number;
 }): Promise<{ readonly tree: ModelTreeNodeItem; readonly importedCount: number }> =>
   post('./api/model-tree/import-kb', i ?? {}, '从现有知识库只读复制导入预览模型树');
 
+export interface EarPairingRuleItem {
+  readonly code: string; readonly label: string; readonly enabled: boolean; readonly acceptAudio: boolean;
+  readonly maxAudioMb: number; readonly receivedTextCount: number; readonly lastSyncAt: number | null;
+  readonly rootDocId: string;
+}
+export interface EarPairingsResponse {
+  readonly ok: boolean; readonly items: readonly EarPairingRuleItem[];
+  readonly audioBytesByCode: Readonly<Record<string, number>>;
+  readonly scannerJob: types.ScheduledJob | null;
+}
+export const fetchEarPairings = (o?: { readonly silent?: boolean }): Promise<EarPairingsResponse> =>
+  get<EarPairingsResponse>('./api/ear/pairings', '读取玄圭随听多对接码配置与音频配额统计', o?.silent === true);
+export const saveEarPairings = (items: readonly EarPairingRuleItem[]): Promise<EarPairingsResponse> =>
+  send<EarPairingsResponse>('PUT', './api/ear/pairings', { items }, '保存玄圭随听多对接码配置');
+export const triggerEarChecklistScan = (): Promise<{
+  readonly ok: boolean; readonly jobId: string; readonly sessionId: string;
+}> => post('./api/ear/scan-now', {}, '立即触发 AI 扫描随听知识库并提炼工作清单');
+
 const mkCat = (id: SettingsCategoryId, label: string, subtitle: string, keywords: string): SettingsCategoryItem => ({
   id, label, subtitle, keywords,
 });
 export const DEFAULT_SETTINGS_CATEGORY: SettingsCategoryItem = mkCat(
-  'general', '常规', '管理外观主题、全局默认模型、运行态摘要与远端访问令牌。', '常规 主题 外观 深色 护眼 浅绿 默认模型 令牌 token 运行 端口',
+  'general', '常规', '管理外观主题、全局默认模型、分配总控模型与运行态摘要。',
+  '常规 主题 外观 深色 护眼 浅绿 默认模型 分配 总控 思考档位 令牌 token 运行 端口',
 );
 export const SETTINGS_CATEGORIES: readonly SettingsCategoryItem[] = [
   DEFAULT_SETTINGS_CATEGORY,
@@ -918,7 +1018,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategoryItem[] = [
   ),
   mkCat('models', '模型', '切换全局默认模型，查看可用模型与思考档位支持。', '模型 供应商 provider 思考 档位'),
   mkCat('bots', '机器人', '编辑机器人名称、模型与工作区，保存即写回 config.yaml。', '机器人 bot 名称 工作区'),
-  mkCat('channels', '渠道', '控制飞书总开关与心跳超时，查看多应用实时在线状态。', '渠道 飞书 feishu 开关 心跳'),
+  mkCat('channels', '渠道', '控制飞书渠道与玄圭随听 N 对 N 对接码（文字与压缩录音自动归档知识库）。', '渠道 飞书 feishu 随听 对接码 录音 归档 ear 开关 心跳'),
   mkCat('scheduler', '定时巡检', '监控主动陪伴静默巡检与全部定时任务，支持启停与试跑。', '定时 巡检 主动陪伴 试跑'),
   mkCat('plugins', '插件服务', '探活 Magpie、VGR 等外部插件服务与在线内核插件。', '插件 服务 magpie vgr'),
   mkCat('storage', '存储', '查看 6 大核心数据目录、SQLite 数据库与三轨日志路径。', '存储 目录 channels memory logs'),

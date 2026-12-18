@@ -2,9 +2,17 @@
 <html lang="zh-CN" data-theme="dark-tech">
   <head>
     <meta charset="utf-8" />
+    <script>
+      // 在浏览器解析相对资源之前补齐目录入口的尾斜杠，保留查询串和锚点。
+      const entryUrl = new URL(location.href);
+      if (!entryUrl.pathname.endsWith('/') && !entryUrl.pathname.endsWith('/index.html')) {
+        entryUrl.pathname += '/';
+        history.replaceState(history.state, '', entryUrl.href);
+      }
+    </script>
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <meta name="theme-color" content="#0a0c10" />
     <meta name="apple-mobile-web-app-capable" content="yes" />

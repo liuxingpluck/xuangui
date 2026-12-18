@@ -16,7 +16,9 @@ import * as hierarchyLayout from '../../shared/knowledge-graph/KnowledgeHierarch
 import {
   KnowledgeMasteryBadge, KnowledgeMasteryFilterPills,
 } from '../../shared/knowledge-graph/KnowledgeMasteryWidgets.tsx';
-import { buildPaneResizerProps, usePaneResize } from '../../shared/PaneResizeHook.ts';
+import {
+  buildPaneResizerProps, DEFAULT_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, useCompactSidebar, usePaneResize,
+} from '../../shared/PaneResizeHook.ts';
 import { useBotStore } from '../../stores/BotStore.ts';
 import { useMapStore } from '../../stores/MapStore.ts';
 import { useUiStore } from '../../stores/UiStore.ts';
@@ -130,6 +132,7 @@ function readInitialDeepLink(): {
 
 /** 渲染左侧知识库主导航工作台（Obsidian 折叠拖拽目录树 + 列表卡片墙 + 多形态知识画布 + 宽屏编辑区）。 */
 export function KnowledgeView(props: KnowledgeViewProps): JSX.Element {
+  const compact = useCompactSidebar();
   const { message: antdMsg } = App.useApp();
   const { bots, tools, selectedBotId: storeBotId } = useBotStore();
   const locateSessionInStream = useChatStore((s) => s.locateSessionInStream);
@@ -151,11 +154,16 @@ export function KnowledgeView(props: KnowledgeViewProps): JSX.Element {
   const [sessionNodes, setSessionNodes] = useState<readonly mapTypes.SessionMapNode[]>([]);
   const [createDraft, setCreateDraft] = useState<CreateDraft>(INIT_CREATE_DRAFT);
   const sidebarResize = usePaneResize({
-    storageKey: 'jb:knowledge:sidebar-width', defaultWidth: 304, minWidth: 236, getMaxWidth: () => 460, edge: 'right',
+    storageKey: 'jb:knowledge:sidebar-width', defaultWidth: DEFAULT_SIDEBAR_WIDTH,
+    minWidth: MIN_SIDEBAR_WIDTH, getMaxWidth: () => MAX_SIDEBAR_WIDTH, edge: 'right',
   });
   const drawerResize = usePaneResize({
     storageKey: 'jb:knowledge:canvas-drawer-width', defaultWidth: 560, minWidth: 400,
-    getMaxWidth: () => Math.min(860, Math.floor(window.innerWidth * 0.56)), edge: 'left',
+    getMaxWidth: () => {
+      const left = compact ? 0 : sidebarResize.width;
+      return Math.min(860, Math.floor(window.innerWidth * 0.56), window.innerWidth - left - 340);
+    },
+    edge: 'left',
   });
 
   const reqSeqRef = useRef(0); const mountedRef = useRef(true); const botsRef = useRef(bots);
@@ -178,19 +186,24 @@ export function KnowledgeView(props: KnowledgeViewProps): JSX.Element {
         botsRef.current.map((b) => apiClient.fetchThinkingGraph({ botId: b.id, silent: true })),
       );
       if (isFresh()) setKbNodes(snaps.flatMap((s) => s.nodes));
-    } catch { if (isFresh()) setKbNodes([]); }
+    } catch { /* 部分机器人暂时不可用，保留上次可读的文档。 */ }
     if (isFresh()) setLoadingKb(false);
   }, []);
 
   useEffect(() => {
-    mountedRef.current = true; void loadKbDocs(false);
-    const timerId = window.setInterval(() => {
-      if (typeof document === 'undefined' || !document.hidden) void loadKbDocs(true);
-    }, KB_POLL_INTERVAL_MS);
+    mountedRef.current = true;
+    let stopped = false;
+    let timerId: number | undefined;
+    const poll = async (silent: boolean): Promise<void> => {
+      if (!silent || !document.hidden) await loadKbDocs(silent);
+      if (!stopped) timerId = window.setTimeout(() => void poll(true), KB_POLL_INTERVAL_MS);
+    };
+    void poll(false);
     const onRefreshEvt = (): void => { void loadKbDocs(false); };
     window.addEventListener('jimubots:refresh-thinking-graph', onRefreshEvt);
     return () => {
-      mountedRef.current = false; reqSeqRef.current += 1; window.clearInterval(timerId);
+      mountedRef.current = false; reqSeqRef.current += 1; stopped = true;
+      window.clearTimeout(timerId);
       window.removeEventListener('jimubots:refresh-thinking-graph', onRefreshEvt);
     };
   }, [loadKbDocs]);
@@ -353,15 +366,15 @@ export function KnowledgeView(props: KnowledgeViewProps): JSX.Element {
 
   return (
     <div className="jb-workspace jb-know-workspace" aria-label="知识库管理工作台">
-      <aside className={cx('jb-sidebar jb-know-sidebar', sidebarResize.isResizing, 'is-resizing')}
+      {!compact && <aside className={cx('jb-sidebar jb-know-sidebar', sidebarResize.isResizing, 'is-resizing')}
         style={{ width: sidebarResize.width, flexBasis: sidebarResize.width }} aria-label="知识库目录侧边栏">
         {renderSidebar(false)}
-        <div {...buildPaneResizerProps(sidebarResize, 'right', '拖动调整知识库目录宽度（双击恢复默认）')} /></aside>
+        <div {...buildPaneResizerProps(sidebarResize, 'right', '拖动调整知识库目录宽度（双击恢复默认）')} /></aside>}
 
-      <Drawer title="知识库目录" placement="left" size={304} open={props.mobileSidebarOpen}
+      {compact && <Drawer title="知识库目录" placement="left" size={304} open={props.mobileSidebarOpen}
         onClose={props.onCloseMobileSidebar}
         styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', height: '100%' } }}>
-        {renderSidebar(true)}</Drawer>
+        {renderSidebar(true)}</Drawer>}
 
       <div className="jb-know-main">
         <header className="jb-know-topbar" aria-label="知识库统一工具栏">
@@ -444,6 +457,7 @@ export function KnowledgeView(props: KnowledgeViewProps): JSX.Element {
                     const mastery = hierarchyLayout.resolveKnowledgeMastery({ tags: node.tags });
                     const hiddenTags = Math.max(0, node.tags.length - MAX_VISIBLE_CARD_TAGS);
                     const onCardKey = (ev: KeyboardEvent): void => {
+                      if (ev.nativeEvent.isComposing) return;
                       if (ev.target === ev.currentTarget && (ev.key === 'Enter' || ev.key === ' ')) {
                         ev.preventDefault(); setSelectedNodeId(node.id);
                       }

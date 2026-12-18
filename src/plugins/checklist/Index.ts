@@ -29,6 +29,10 @@ const CHECKLIST_TOOL_SESSION_KINDS = ['front', 'work'] as const;
 const ALLOWED_AUTHOR_ROLES = new Set(['human', 'ai']);
 /** SQLite `IN (...)` 批量拉取记录块时的单批 ID 数量上限（防超过绑定参数限制）。 */
 const SQL_IN_BATCH_SIZE = 90;
+/** 工作清单任务标题最大允许字形簇数量（严格 <= 20 字）。 */
+const CHECKLIST_TITLE_MAX_GRAPHEMES = 20;
+const CHECKLIST_GRAPHEME_SEGMENTER = new Intl.Segmenter('zh', { granularity: 'grapheme' });
+const CHECKLIST_TRAILING_PUNCT_RE = /[\s,，.。;；:：、!！?？\-_|｜/\\(（[【]+$/u;
 
 /** 工作清单主任务表 Drizzle Schema（主键为 20 位毫秒有序数字编号）。 */
 export const checklistItemsTable = sqliteCore.sqliteTable('checklist_items', {
@@ -69,6 +73,27 @@ const BLOCKS_INDEXES = [
 
 
 // ======================================= 二、标签归一化与表行映射辅助 =======================================
+
+/** 按字形簇强制将清单标题钳位至严格 <= 20 字；超长时把原完整标题无损前置写入正文顶部。 */
+function clampChecklistTitle(rawTitle: string, rawContent: string): {
+  readonly title: string;      /** 显示标题 */
+  readonly content: string;    /** 正文 */
+} {
+  const fullTitle = rawTitle.replace(/[\r\n\t]+/gu, ' ').replace(/\s{2,}/gu, ' ').trim();
+  if (fullTitle.length === 0) return { title: '', content: rawContent };
+  const graphemes = Array.from(CHECKLIST_GRAPHEME_SEGMENTER.segment(fullTitle), (s) => s.segment);
+  if (graphemes.length <= CHECKLIST_TITLE_MAX_GRAPHEMES) return { title: fullTitle, content: rawContent };
+  const rawClip = graphemes.slice(0, CHECKLIST_TITLE_MAX_GRAPHEMES).join('');
+  const cleanClip = rawClip.replace(CHECKLIST_TRAILING_PUNCT_RE, '').trim();
+  const title = cleanClip.length > 0 ? cleanClip : rawClip.trim();
+  let content;
+  if (rawContent.includes(fullTitle)) {
+    content = rawContent;
+  } else {
+    content = `> 原完整标题：${fullTitle}\n\n${rawContent}`;
+  }
+  return { title, content };
+}
 
 /** 归一化单个标签字符串（去除首尾空白与全部前导 #）。 */
 function normalizeSingleTag(rawTag: unknown): string {
@@ -172,6 +197,7 @@ export class Checklist extends cordis.Service {
     inject: ['store', 'tools'], emits: [], listens: [],
     exports: [
       { name: 'getMeta', kind: 'method', description: '查询轻量任务总数、单调递增修订号与最近更新时间' },
+      { name: 'listSummaries', kind: 'method', description: '仅读取待办标题和标签供话题分类和查重' },
       { name: 'listItems', kind: 'method', description: '按状态、标签与关键词筛选并列出完整任务列表' },
       { name: 'getItem', kind: 'method', description: '按编号读取单条完整任务（含全部进展记录块）' },
       { name: 'createItem', kind: 'method', description: '新建工作清单任务（自动生成 20 位有序编号）' },
@@ -232,6 +258,16 @@ export class Checklist extends cordis.Service {
     };
   }
 
+  /** 路由只读少量待办标题和标签，不加载正文和记录块。 */
+  listSummaries(title?: string) {
+    const t = checklistItemsTable;
+    const exact = title ? drizzle.sql`lower(trim(${t.title})) = lower(${title})` : undefined;
+    const rows = this.db.select({ id: t.id, title: t.title, tagsJson: t.tagsJson }).from(t)
+      .where(drizzle.and(drizzle.eq(t.done, 0), exact))
+      .orderBy(drizzle.desc(t.updatedAt), drizzle.desc(t.id)).limit(title ? 1 : 12).all();
+    return rows.map((item) => ({ id: item.id, title: item.title, tags: parseTagsJson(item.tagsJson) }));
+  }
+
   /** 按状态、标签与关键词筛选并列出全部匹配工作清单任务（含关联记录块）。 */
   listItems(query?: ChecklistListQuery): ChecklistListResult {
     const statusFilter = query?.status?.trim().toLowerCase() || 'all';
@@ -241,13 +277,15 @@ export class Checklist extends cordis.Service {
       requiredTags = [...new Set(query.tag.split(',').map((p) => normalizeSingleTag(p).toLowerCase()).filter(Boolean))];
     }
 
-    const itemRows = this.db.select().from(checklistItemsTable).orderBy(
+    const conditions: drizzle.SQL[] = [];
+    const t = checklistItemsTable;
+    if (statusFilter === 'todo') conditions.push(drizzle.eq(t.done, 0));
+    if (statusFilter === 'done') conditions.push(drizzle.eq(t.done, 1));
+    const itemRows = this.db.select().from(t).where(drizzle.and(...conditions)).orderBy(
       drizzle.asc(checklistItemsTable.done), drizzle.asc(checklistItemsTable.sortOrder),
       drizzle.desc(checklistItemsTable.updatedAt), drizzle.desc(checklistItemsTable.id),
     ).all();
     const candidateRows = itemRows.filter((row) => {
-      const isDone = row.done === 1;
-      if ((statusFilter === 'todo' && isDone) || (statusFilter === 'done' && !isDone)) return false;
       if (requiredTags.length === 0) return true;
       const lowerSet = new Set(parseTagsJson(row.tagsJson).map((t) => t.toLowerCase()));
       return requiredTags.every((t) => lowerSet.has(t));
@@ -299,8 +337,9 @@ export class Checklist extends cordis.Service {
 
   /** 新建一条工作清单任务（支持附带初始记录块同事务落库，并递增修订号）。 */
   createItem(input: ChecklistCreateInput): ChecklistItem {
-    const cleanTitle = input.title.trim();
-    if (cleanTitle.length === 0) throw new Error('任务标题不能为空');
+    const rawContent = typeof input.content === 'string' ? input.content : '';
+    const clamped = clampChecklistTitle(input.title, rawContent);
+    if (clamped.title.length === 0) throw new Error('任务标题不能为空');
     const cleanParentId = typeof input.parentId === 'string' ? input.parentId.trim() : '';
     if (cleanParentId.length > 0 && this.findItemRow(cleanParentId) === undefined) {
       throw new Error(`父任务不存在：${cleanParentId}`);
@@ -310,8 +349,8 @@ export class Checklist extends cordis.Service {
     const itemId = recordUtils.generateId20();
     this.db.transaction((tx) => {
       tx.insert(checklistItemsTable).values({
-        id: itemId, parentId: cleanParentId, title: cleanTitle,
-        content: typeof input.content === 'string' ? input.content : '',
+        id: itemId, parentId: cleanParentId, title: clamped.title,
+        content: clamped.content,
         tagsJson: JSON.stringify(normalizeTags(input.tags)),
         done: input.done === true ? 1 : 0, sortOrder: resolveSortOrder(input.sortOrder),
         createdAt: nowMs, updatedAt: nowMs,
@@ -333,16 +372,25 @@ export class Checklist extends cordis.Service {
     if (existing === undefined) throw new Error(`任务不存在：${cleanId}`);
 
     let nextTitle = existing.title;
+    let nextContent = input.content ?? existing.content;
     if (input.title !== undefined) {
-      nextTitle = input.title.trim();
-      if (nextTitle.length === 0) throw new Error('任务标题不能为空');
+      const clamped = clampChecklistTitle(input.title, nextContent);
+      if (clamped.title.length === 0) throw new Error('任务标题不能为空');
+      nextTitle = clamped.title;
+      nextContent = clamped.content;
     }
     let nextParentId = existing.parentId;
     if (input.parentId !== undefined) {
       nextParentId = input.parentId.trim();
       if (nextParentId === existing.id) throw new Error('不能将任务设为自身的父任务');
-      if (nextParentId.length > 0 && this.findItemRow(nextParentId) === undefined) {
-        throw new Error(`父任务不存在：${nextParentId}`);
+      const visited = new Set([existing.id]);
+      let cursor = nextParentId;
+      while (cursor) {
+        if (visited.has(cursor)) throw new Error('父任务链不能构成循环');
+        visited.add(cursor);
+        const parent = this.findItemRow(cursor);
+        if (!parent) throw new Error(`父任务不存在：${cursor}`);
+        cursor = parent.parentId;
       }
     }
     const nextDone = input.done !== undefined ? Number(Boolean(input.done)) : existing.done;
@@ -352,7 +400,7 @@ export class Checklist extends cordis.Service {
     if (input.sortOrder !== undefined) nextSort = resolveSortOrder(input.sortOrder);
 
     this.db.update(checklistItemsTable).set({
-      title: nextTitle, content: input.content ?? existing.content, tagsJson: nextTags,
+      title: nextTitle, content: nextContent, tagsJson: nextTags,
       done: nextDone, parentId: nextParentId, sortOrder: nextSort, updatedAt: Date.now(),
     }).where(drizzle.eq(checklistItemsTable.id, existing.id)).run();
     const updated = this.getItem(existing.id);
@@ -482,7 +530,7 @@ export class Checklist extends cordis.Service {
       description: '在工作清单中新建一条任务（支持设置标题、正文、标签数组、父任务 ID 与完成态）。',
       requiredParams: ['title'],
       parameters: objSchema({
-        title: pStr('必填：任务标题'), content: pStr('可选：任务 Markdown 正文说明'),
+        title: pStr('必填：任务标题（严格 <= 20 字，详细内容写进正文）'), content: pStr('可选：任务 Markdown 正文说明'),
         tags: pArr('可选：标签数组'), parentId: pStr('可选：父任务编号（省略为顶层任务）'),
         done: pBool('可选：初始完成状态（默认 false）'), sortOrder: pInt('可选：排序权重整数（默认 0）'),
       }, ['title']),
@@ -505,7 +553,7 @@ export class Checklist extends cordis.Service {
       description: '按任务 ID 局部更新工作清单任务的标题、正文、标签、完成状态、父级或排序权重。',
       requiredParams: ['id'],
       parameters: objSchema({
-        id: pStr('必填：目标任务 20 位编号'), title: pStr('可选：新任务标题'),
+        id: pStr('必填：目标任务 20 位编号'), title: pStr('可选：任务标题（严格 <= 20 字，详细内容写进正文）'),
         content: pStr('可选：新任务正文'), tags: pArr('可选：替换后的标签数组'),
         done: pBool('可选：是否已完成'),
         parentId: pStr('可选：新父任务编号（空串或 null 升为根任务）'),

@@ -161,14 +161,21 @@ function useLongPressGesture(onLongPress: (() => void) | undefined): {
 
 interface BaseTurnCardProps {
   readonly className?: string; readonly traceActive?: boolean; readonly located?: boolean;
-  readonly jumpHighlighted?: boolean; readonly onClick?: () => void;
+  readonly jumpHighlighted?: boolean; readonly turnFocused?: boolean;
+  readonly onClick?: () => void;
+  readonly onTurnClick?: (ev: react.MouseEvent<HTMLDivElement>) => void;
 }
 function TurnShell(
   props: BaseTurnCardProps & { readonly defaultClass: string; readonly children: react.ReactNode },
 ): react.JSX.Element {
+  const handleClick = (ev: react.MouseEvent<HTMLDivElement>): void => {
+    if (props.onTurnClick) props.onTurnClick(ev);
+    else props.onClick?.();
+  };
   return (
     <div className={props.className || props.defaultClass} data-trace-active={props.traceActive}
-      data-located={props.located} data-jump-highlighted={props.jumpHighlighted} onClick={props.onClick}>
+      data-located={props.located} data-jump-highlighted={props.jumpHighlighted}
+      data-turn-focused={props.turnFocused === true ? 'true' : undefined} onClick={handleClick}>
       {props.children}
     </div>
   );
@@ -179,6 +186,7 @@ export function UserTurnCard(props: BaseTurnCardProps & {
   readonly quoteLine?: react.ReactNode; readonly mentionHeader?: react.ReactNode;
   readonly typingIndicator?: react.ReactNode; readonly markdownText: string;
   readonly wrapBubble?: (el: react.JSX.Element) => react.ReactElement;
+  readonly turnFocusBadge?: react.ReactNode;
   readonly clockStr?: string; readonly footerExtra?: react.ReactNode; readonly onLongPress?: () => void;
 }): react.JSX.Element {
   const longPressHandlers = useLongPressGesture(props.onLongPress);
@@ -189,8 +197,12 @@ export function UserTurnCard(props: BaseTurnCardProps & {
   );
   return (
     <TurnShell {...props} defaultClass="jb-turn jb-turn--user">
-      {props.wrapBubble ? props.wrapBubble(rawBubble) : rawBubble}{props.typingIndicator}
-      <div className="jb-turn__foot">{props.clockStr && <span>{props.clockStr}</span>}{props.footerExtra}</div>
+      {props.turnFocusBadge}
+      {props.wrapBubble ? props.wrapBubble(rawBubble) : rawBubble}
+      {props.typingIndicator}
+      <div className="jb-turn__foot">
+        {props.clockStr && <span>{props.clockStr}</span>}{props.footerExtra}
+      </div>
     </TurnShell>
   );
 }
@@ -202,6 +214,7 @@ export function AssistantTurnCard(props: BaseTurnCardProps & {
   readonly clockStr?: string; readonly headActions?: react.ReactNode; readonly quoteLine?: react.ReactNode;
   readonly tools?: readonly types.PairedToolExecution[]; readonly compactTools?: boolean;
   readonly markdownText: string; readonly wrapCard?: (el: react.JSX.Element) => react.ReactElement;
+  readonly turnFocusBadge?: react.ReactNode;
   readonly footerContent?: react.ReactNode; readonly onLongPress?: () => void;
 }): react.JSX.Element {
   const longPressHandlers = useLongPressGesture(props.onLongPress);
@@ -211,7 +224,8 @@ export function AssistantTurnCard(props: BaseTurnCardProps & {
   const hasTools = Boolean(props.tools?.length);
   const hasBody = props.markdownText.trim().length > 0;
   const hasFooter = Boolean(
-    cleanClock || modelName || props.statusTagLabel || props.footerContent || props.headActions || hasBody,
+    cleanClock || modelName || props.statusTagLabel || props.footerContent || props.headActions
+    || hasBody,
   );
   const rawCard = (
     <div className="jb-assistant-card" {...longPressHandlers}>
@@ -221,6 +235,7 @@ export function AssistantTurnCard(props: BaseTurnCardProps & {
   );
   return (
     <TurnShell {...props} defaultClass="jb-turn jb-turn--assistant">
+      {props.turnFocusBadge}
       {props.wrapCard ? props.wrapCard(rawCard) : rawCard}
       {hasFooter && (
         <div className="jb-turn__foot">

@@ -8,7 +8,10 @@ import {
   SafetyCertificateOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { App, Button, Tooltip } from 'antd';
-import { useCallback, useEffect, useRef, useState, type JSX, type ReactNode } from 'react';
+import {
+  useCallback, useEffect, useRef, useState,
+  type JSX, type MouseEvent as ReactMouseEvent, type ReactNode,
+} from 'react';
 import * as apiClient from '../../core/ApiClient.ts';
 import type { ChatTypingMember } from '../../flow.ts';
 import {
@@ -37,15 +40,30 @@ export interface MessageBubbleProps {
   readonly isLogSelected: boolean;
   readonly isLocated?: boolean;
   readonly isJumpHighlighted?: boolean;
+  readonly isTurnFocused?: boolean;
   readonly hasOriginTarget?: boolean;
   readonly replyCount?: number;
   readonly activeTypers?: readonly ChatTypingMember[];
-  readonly isLatestUser?: boolean;
   readonly onQuote: (quote: QuotedMessageRef) => void;
+  readonly onFocusTurn?: (entry: ChatStreamEntry) => void;
   readonly onJumpToOrigin?: () => void;
   readonly onJumpToReply?: () => void;
   readonly onInspectLog: (input: { readonly sessionId: string }) => void;
+  readonly onJumpDispatcher?: (input: { readonly sessionId: string }) => void;
   readonly onStopSession: (input: { readonly sessionId: string }) => void;
+}
+
+const BUBBLE_IGNORE_CLICK_SELECTOR =
+  'button, a, input, textarea, pre, code, .jb-choice-card, .jb-canvas-card, .jb-md-img-wrap';
+
+function handleTurnBubbleClick(
+  ev: ReactMouseEvent<HTMLDivElement>, entry: ChatStreamEntry, onFocusTurn?: (e: ChatStreamEntry) => void,
+): void {
+  if (!onFocusTurn) return;
+  const sel = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
+  if (sel && sel.trim().length > 0) return;
+  if (ev.target instanceof Element && ev.target.closest(BUBBLE_IGNORE_CLICK_SELECTOR) !== null) return;
+  onFocusTurn(entry);
 }
 
 
@@ -72,13 +90,16 @@ export function ExecutionModeToggle(props: {
 
 /** 渲染等待用户允许的 CLI/Bash 命令审核卡片停靠条（支持允许、本会话自动放行与拒绝）。 */
 export function PendingApprovalCardsBar(props: {
-  readonly botId: string; readonly runningCount: number; readonly onSwitchedToAuto?: () => void;
+  readonly botId: string; readonly runningCount: number;
 }): JSX.Element | null {
   const { message: antdMsg } = App.useApp();
   const [items, setItems] = useState<readonly apiClient.ToolApprovalItem[]>([]);
   const [busyId, setBusyId] = useState('');
   const seenIdsRef = useRef<Set<string>>(new Set());
   const loadSeqRef = useRef(0);
+  const botRef = useRef(props.botId);
+  const runningRef = useRef(props.runningCount);
+  runningRef.current = props.runningCount;
 
   const loadApprovals = useCallback(async (): Promise<void> => {
     const cleanBotId = props.botId.trim();
@@ -95,32 +116,43 @@ export function PendingApprovalCardsBar(props: {
   }, [props.botId]);
 
   useEffect(() => {
-    loadSeqRef.current += 1; setItems([]); setBusyId(''); seenIdsRef.current.clear();
-  }, [props.botId]);
-
-  const hasPending = items.length > 0;
-  useEffect(() => {
-    void loadApprovals();
-    let intervalMs = IDLE_APPROVAL_POLL_MS;
-    if (props.runningCount > 0 || hasPending) intervalMs = ACTIVE_APPROVAL_POLL_MS;
-    const timerId = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden && props.runningCount === 0) return;
-      void loadApprovals();
-    }, intervalMs);
-    return () => window.clearInterval(timerId);
-  }, [loadApprovals, props.runningCount, hasPending]);
+    botRef.current = props.botId;
+    setItems([]);
+    setBusyId('');
+    seenIdsRef.current.clear();
+    let timer: number | undefined;
+    let cancelled = false;
+    const poll = async (): Promise<void> => {
+      if (!document.hidden || runningRef.current > 0) await loadApprovals();
+      if (cancelled || botRef.current !== props.botId) return;
+      const active = runningRef.current > 0 || seenIdsRef.current.size > 0;
+      const delay = active ? ACTIVE_APPROVAL_POLL_MS : IDLE_APPROVAL_POLL_MS;
+      timer = window.setTimeout(() => void poll(), delay);
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      botRef.current = '';
+      loadSeqRef.current += 1;
+      window.clearTimeout(timer);
+    };
+  }, [loadApprovals, props.botId]);
 
   const handleDecide = async (targetId: string, decision: apiClient.ToolApprovalDecision): Promise<void> => {
     if (busyId.length > 0) return;
     setBusyId(targetId);
     try {
       await apiClient.decideToolApproval({ id: targetId, decision });
+      if (botRef.current !== props.botId) return;
+      loadSeqRef.current += 1;
+      seenIdsRef.current.delete(targetId);
       setItems((prev) => prev.filter((item) => item.id !== targetId));
       if (decision === 'approve') void antdMsg.success('已允许执行该命令');
       else if (decision === 'approve_all') {
-        void antdMsg.success('已允许执行，本会话后续命令自动放行'); props.onSwitchedToAuto?.();
+        void antdMsg.success('已允许执行，本会话后续命令自动放行');
       } else void antdMsg.info('已拒绝执行该命令');
     } catch (err: unknown) {
+      if (botRef.current !== props.botId) return;
       void antdMsg.error(extractErrorMessage({ err, fallback: '提交审核裁决失败' }));
       void loadApprovals();
     } finally { setBusyId((prev) => (prev === targetId ? '' : prev)); }
@@ -186,6 +218,24 @@ function TraceFootButton(props: {
   );
 }
 
+function DispatcherFootButton(props: {
+  readonly dispatcherSessionId?: string;
+  readonly onJumpDispatcher?: (input: { readonly sessionId: string }) => void;
+}): JSX.Element | null {
+  const sid = (props.dispatcherSessionId ?? '').trim();
+  if (sid.length === 0 || props.onJumpDispatcher === undefined) return null;
+  const jumpFn = props.onJumpDispatcher;
+  return (
+    <Tooltip title={`直跳查看本轮分配总控对话（#${sid.slice(-8)}）`}>
+      <button type="button" className="jb-turn__foot-btn jb-turn__foot-btn--dispatcher"
+        aria-label={`查看分配对话 ${sid}`}
+        onClick={(ev) => { ev.stopPropagation(); jumpFn({ sessionId: sid }); }}>
+        <span aria-hidden="true">🔀</span><span>分配对话</span>
+      </button>
+    </Tooltip>
+  );
+}
+
 /** 渲染单条虚拟流消息（用户气泡 / 迷你运行胶囊 / 透明助手回复 / 工具回执）。 */
 export function MessageBubble(props: MessageBubbleProps): JSX.Element {
   const { message: antdMsg } = App.useApp();
@@ -198,6 +248,10 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
   };
   const traceFootBtn = (
     <TraceFootButton sessionId={entry.sessionId} active={props.isLogSelected} onInspectLog={props.onInspectLog} />
+  );
+  const dispatcherSid = (entry.dispatcherSessionId ?? '').trim();
+  const dispatcherFootBtn = (
+    <DispatcherFootButton dispatcherSessionId={dispatcherSid} onJumpDispatcher={props.onJumpDispatcher} />
   );
   const copyText = (okMsg: string): void => {
     void copyTextSafe({ text: entry.text }).then((ok) => { if (ok) void antdMsg.success(okMsg); });
@@ -214,6 +268,11 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
     if (hasSid) {
       actions = (
         <>
+          {dispatcherSid.length > 0 && props.onJumpDispatcher !== undefined && (
+            <Tooltip title={`查看分配对话（#${dispatcherSid.slice(-8)}）`}>
+              <button type="button" className="jb-running-turn__icon-btn" aria-label="查看分配对话"
+                onClick={(ev) => { ev.stopPropagation(); props.onJumpDispatcher?.({ sessionId: dispatcherSid }); }}>
+                <span aria-hidden="true">🔀</span></button></Tooltip>)}
           <Tooltip title={`查看实时轨迹（会话 #${entry.sessionId.slice(-8)}）`}>
             <button type="button" className="jb-running-turn__icon-btn" data-active={props.isLogSelected}
               aria-label="查看实时轨迹"
@@ -260,13 +319,20 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
     );
   }
 
+  let turnFocusBadge: ReactNode;
+  if (props.isTurnFocused === true) {
+    turnFocusBadge = <div className="jb-turn-focus-badge" role="status">🕰️ 画布正展示此轮</div>;
+  }
+  let onTurnClick: ((ev: ReactMouseEvent<HTMLDivElement>) => void) | undefined;
+  if (props.onFocusTurn) {
+    const focusCb = props.onFocusTurn;
+    onTurnClick = (ev: ReactMouseEvent<HTMLDivElement>) => handleTurnBubbleClick(ev, entry, focusCb);
+  }
+
   if (entry.role === 'user') {
     const parsedUser = splitUserQuoteHeader({ text: entry.text });
     const parsedMentions = splitLeadingMentions(parsedUser.bodyText);
-    const matchedTypers = (props.activeTypers ?? []).filter((t) => (
-      (t.sessionId.length > 0 && entry.sessionId.length > 0 && t.sessionId === entry.sessionId)
-      || props.isLatestUser === true
-    ));
+    const matchedTypers = props.activeTypers ?? [];
     const isTyping = (name: string): boolean => {
       const needle = name.trim().toLowerCase();
       return needle.length > 0
@@ -284,7 +350,7 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
             return (
               <span key={`${name}-${String(idx)}`} className="jb-mention-tag" data-typing={typingNow}
                 title={typingNow ? `${name} 正在敲字处理…` : `@${name}`}>
-                <span>@{name}</span>{typingNow && <MiniKeyTapIcon />}</span>
+                <span>@{name}</span><MiniKeyTapIcon /></span>
             );
           })}</div>
       );
@@ -293,15 +359,15 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
       const tn = t.name.trim().toLowerCase(); const ti = t.id.trim().toLowerCase();
       return !parsedMentions.mentions.some((m) => m.trim().toLowerCase() === tn || m.trim().toLowerCase() === ti);
     });
-    let typingIndicatorEl: ReactNode;
-    if (unmentioned.length > 0) {
-      typingIndicatorEl = (
-        <div className="jb-typing-micro" role="status" aria-live="polite">
-          <MiniKeyTapIcon /><span>{unmentioned.map((t) => t.name).join('、')} 正在处理…</span></div>
-      );
-    }
+    const typingIndicatorEl = (
+      <div className="jb-typing-micro" role="status" aria-live="polite" data-visible={unmentioned.length > 0}>
+        {unmentioned.length > 0 && (
+          <><MiniKeyTapIcon /><span>{unmentioned.map((t) => t.name).join('、')} 正在处理…</span></>)}
+      </div>
+    );
     return (
-      <UserTurnCard {...baseCard} className="jb-turn jb-turn--user" clockStr={clockStr}
+      <UserTurnCard {...baseCard} turnFocused={props.isTurnFocused === true} onTurnClick={onTurnClick}
+        turnFocusBadge={turnFocusBadge} className="jb-turn jb-turn--user" clockStr={clockStr}
         mentionHeader={mentionHeaderEl} typingIndicator={typingIndicatorEl} markdownText={parsedMentions.restText}
         quoteLine={<ReplyOriginQuoteLine text={parsedUser.quoteText} jumpable={props.hasOriginTarget === true}
           onJumpOrigin={props.onJumpToOrigin} />}
@@ -311,7 +377,7 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
             {el}</MessageContextMenuWrapper>)}
         footerExtra={(
           <>
-            {traceFootBtn}{jumpReplyBtn}
+            {traceFootBtn}{dispatcherFootBtn}{jumpReplyBtn}
             <Tooltip title="复制消息">
               <button type="button" className="jb-turn__foot-btn jb-turn__foot-btn--icon" aria-label="复制消息"
                 onClick={(ev) => { ev.stopPropagation(); copyFull(); }}><CopyOutlined /></button></Tooltip></>)} />
@@ -333,11 +399,15 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
     );
   }
   let footerContent: ReactNode;
-  if (hasSid || jumpReplyBtn !== undefined) footerContent = <>{traceFootBtn}{jumpReplyBtn}</>;
+  if (hasSid || dispatcherSid.length > 0 || jumpReplyBtn !== undefined) {
+    footerContent = <>{traceFootBtn}{dispatcherFootBtn}{jumpReplyBtn}</>;
+  }
   return (
-    <AssistantTurnCard {...baseCard} className="jb-turn jb-turn--assistant" botName={props.botName} clockStr={clockStr}
-      model={sessionModel} modelTitle={`本次回复使用模型：${sessionModel}`} thinkingEffort={entry.thinkingEffort}
-      statusTagLabel={statusTagLabel} statusTagColor={statusTagColor} markdownText={entry.text}
+    <AssistantTurnCard {...baseCard} turnFocused={props.isTurnFocused === true} onTurnClick={onTurnClick}
+      turnFocusBadge={turnFocusBadge} className="jb-turn jb-turn--assistant" botName={props.botName}
+      clockStr={clockStr} model={sessionModel} modelTitle={`本次回复使用模型：${sessionModel}`}
+      thinkingEffort={entry.thinkingEffort} statusTagLabel={statusTagLabel} statusTagColor={statusTagColor}
+      markdownText={entry.text}
       quoteLine={<ReplyOriginQuoteLine text={entry.replyToText} jumpable={props.hasOriginTarget === true}
         onJumpOrigin={props.onJumpToOrigin} />}
       wrapCard={(el) => (

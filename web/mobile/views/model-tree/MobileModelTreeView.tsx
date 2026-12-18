@@ -4,8 +4,8 @@
  * 2. 点击任意节点进入详情阅读完整 Markdown 因果分析，适合手机竖屏快速复习与现场复盘。
  */
 import * as I from '@ant-design/icons';
-import { Empty, Spin } from 'antd';
-import { useCallback, useEffect, useMemo, useState, type JSX } from 'react';
+import { App, Empty, Spin } from 'antd';
+import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'react';
 import {
   fetchModelTreeSnapshot, type ModelTreeNodeItem, type ModelTreeSnapshotResponse,
 } from '../../../core/ApiClient.ts';
@@ -49,6 +49,8 @@ function pickPreferredTree(trees: readonly ModelTreeNodeItem[], treeId?: string)
 
 /** 手机端独立模型树因果阅读视图组件。 */
 export default function MobileModelTreeView(props: { readonly refreshTick?: number }): JSX.Element {
+  const { message } = App.useApp();
+  const reqSeq = useRef(0);
   const [loading, setLoading] = useState(true);
   const [snap, setSnap] = useState<ModelTreeSnapshotResponse>();
   const [activeTreeId, setActiveTreeId] = useState('');
@@ -57,21 +59,29 @@ export default function MobileModelTreeView(props: { readonly refreshTick?: numb
   const [detailOpen, setDetailOpen] = useState(false);
 
   const loadSnapshot = useCallback(async (treeId?: string): Promise<void> => {
+    const request = ++reqSeq.current;
     setLoading(true);
     try {
-      const res = await fetchModelTreeSnapshot({ treeId: treeId || undefined, silent: true });
-      setSnap(res);
+      let res = await fetchModelTreeSnapshot({ treeId: treeId || undefined, silent: true });
+      if (request !== reqSeq.current) return;
       const preferred = pickPreferredTree(res.trees, treeId);
-      if (!preferred) return;
-      setActiveTreeId(preferred.id);
-      if (!treeId && preferred.id !== res.trees[0]?.id) {
-        const sub = await fetchModelTreeSnapshot({ treeId: preferred.id, silent: true });
-        setSnap(sub);
+      if (preferred && preferred.id !== (treeId || res.trees[0]?.id)) {
+        res = await fetchModelTreeSnapshot({ treeId: preferred.id, silent: true });
+        if (request !== reqSeq.current) return;
       }
-    } finally { setLoading(false); }
-  }, []);
+      setSnap(res);
+      setActiveTreeId(preferred?.id ?? '');
+    } catch {
+      if (request === reqSeq.current) void message.warning('模型树加载失败，请刷新重试');
+    } finally {
+      if (request === reqSeq.current) setLoading(false);
+    }
+  }, [message]);
 
-  useEffect(() => { void loadSnapshot(activeTreeId || undefined); }, [props.refreshTick]);
+  useEffect(() => {
+    void loadSnapshot(activeTreeId);
+    return () => { reqSeq.current += 1; };
+  }, [props.refreshTick, loadSnapshot]);
 
   const activeTree = useMemo(
     () => snap?.trees.find((t) => t.id === activeTreeId) ?? snap?.trees[0], [snap, activeTreeId],
@@ -121,7 +131,7 @@ export default function MobileModelTreeView(props: { readonly refreshTick?: numb
         {snap.trees.map((t) => (
           <button key={t.id} type="button" role="tab" aria-selected={t.id === activeTree.id}
             className={t.id === activeTree.id ? 'jb-m-mt-tab is-active' : 'jb-m-mt-tab'}
-            onClick={() => { setActiveTreeId(t.id); setSelectedId(t.id); void loadSnapshot(t.id); }}>
+            onClick={() => { setSelectedId(t.id); void loadSnapshot(t.id); }}>
             {t.title}
           </button>
         ))}
@@ -142,7 +152,7 @@ export default function MobileModelTreeView(props: { readonly refreshTick?: numb
           return (
             <div key={node.id} className="jb-m-mt-row" style={{ paddingLeft: `${Math.min(depth, 4) * 16 + 10}px` }}>
               {toggleEl}
-              <button type="button" className="jb-m-mt-card"
+              <button type="button" className="jb-m-mt-card" disabled={loading}
                 onClick={() => { setSelectedId(node.id); setDetailOpen(true); }}>
                 <span className={`jb-m-mt-tag ${meta.cls}`}>{meta.label}</span>
                 <span className="jb-m-mt-card__title">{node.title}</span>

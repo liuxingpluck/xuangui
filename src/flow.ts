@@ -7,7 +7,8 @@ export { loadChannel as loadFeishu } from './flow/A3_Feishu.ts';
 
 // ======================================= B  收件、会话、推理与模型 =======================================
 export { 接收渠道消息 } from './flow/B1_Message.ts';
-export { Session, createFlowSession, 追加并运行, 后台运行 } from './flow/B2_Session.ts';
+export { decideTopicSessionRoute } from './flow/B1_TopicRouter.ts'; // 同题续接、异题并发
+export { Session, 恢复会话, createFlowSession, 追加并运行, 后台运行 } from './flow/B2_Session.ts';
 export { runTurn } from './flow/B3_Turn.ts';
 export { 按需压缩上下文 } from './flow/B4_Summary.ts';
 export { ModelFlow } from './flow/B5_Model.ts';
@@ -26,8 +27,10 @@ export type * as FeishuFlow from './flow/D2_Feishu.ts';    // 飞书入站、去
 export { 执行语音动作 } from './flow/D3_Voice.ts';
 export type * as RelayFlow from './flow/D4_Relay.ts'; // 中继回执和多渠道投递
 export { runCliMessage } from './flow/D5_Cli.ts';
+export type * as ExternalAIFlow from './flow/D6_ExternalAI.ts'; // 外部 AI 推送、清单和回写
 
 
-// ======================================= E  定时任务与外部客户回复 =======================================
+// ======================================= E  定时任务、客户回复与随听同步 =======================================
 export { scanDueJobs, triggerJobNow } from './flow/E1_Scheduler.ts';
-export type * as AgentReplyFlow from './flow/E2_AgentReply.ts'; // 客户隔离、限时执行、审核、落盘
+export type * as AgentReplyFlow from './flow/E2_AgentReply.ts';    // 客户隔离、限时执行、审核、落盘
+export type * as EarSyncFlow from './flow/E3_EarSync.ts';          // 保存设置、定时同步与归档

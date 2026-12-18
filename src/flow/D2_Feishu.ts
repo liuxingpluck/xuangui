@@ -7,6 +7,17 @@ import type * as dedupeStore from '../plugins/ch_feishu/DedupeStore.ts';
 
 
 // ======================================= 飞书入站与回复 =======================================
+// 同一次运行可能收到多个跨秒批次，只允许最后一个批次回复。新一轮会有新的 Promise。
+interface PendingReaction {
+  entry: rt.FeishuAppRuntimeEntry;    /** 飞书应用 */
+  chatId: string;                     /** 聊天编号 */
+  reactionId: string;                 /** 表情编号 */
+  expiresAt: number;                  /** 最晚等待时间 */
+}
+
+const replyOwners = new WeakMap<Promise<unknown>, string>();
+
+
 /** 预投递失败可释放去重键，已投递的消息不重复执行。 */
 export async function handleInboundEvent({ bus, entry, event, config, runtime, dedupe, pending }: {
   bus: Bus;                                                                                         /** 跨插件调用 */
@@ -15,7 +26,7 @@ export async function handleInboundEvent({ bus, entry, event, config, runtime, d
   config: rt.FeishuConfig;                                                                          /** 当前配置 */
   runtime: rt.FeishuClientRuntime;                                                                  /** 飞书客户端 */
   dedupe: dedupeStore.FeishuDedupeStore;                                                            /** 消息去重记录 */
-  pending: Map<string, { entry: rt.FeishuAppRuntimeEntry; chatId: string; reactionId: string }>;    /** 等待外部回复的表情 */
+  pending: Map<string, PendingReaction>;                                                            /** 等待外部回复的表情 */
 }): Promise<void> {
   const secrets = config.apps.map((item) => item.appSecret);
   let claimed = false;
@@ -93,16 +104,20 @@ export async function handleInboundEvent({ bus, entry, event, config, runtime, d
 
     // ======================================= 只回复合并窗口中的最后一条 =======================================
     if (outcome.index < outcome.count - 1) return;
-    const finalRow = await outcome.turn.runResult;
+    const { runResult, control } = outcome.turn;
+    replyOwners.set(runResult, parsed.messageId);
+    const finalRow = await runResult;
+    if (replyOwners.get(runResult) !== parsed.messageId) return;
     if (entry.client === undefined) return;
     let replyText = '';
-    if (finalRow.state === 'done' && finalRow.reply.trim().length > 0) replyText = finalRow.reply.trim();
+    if (control) replyText = '已停止当前任务';
+    else if (finalRow.state === 'done' && finalRow.reply.trim().length > 0) replyText = finalRow.reply.trim();
     else if (finalRow.state === 'failed' && parsed.chatType === 'p2p') {
       replyText = '处理消息时遇到服务内部异常，请稍后重试。';
     }
     if (replyText.length === 0) {
-      if ((finalRow.state === 'done' || finalRow.state === 'running') && reactionId.length > 0 && msgId.length > 0) {
-        pending.set(msgId, { entry, chatId: parsed.chatId, reactionId });
+      if (finalRow.state === 'running' && finalRow.meta.relayWorker && reactionId && msgId) {
+        pending.set(msgId, { entry, chatId: parsed.chatId, reactionId, expiresAt: Date.now() + 30 * 60_000 });
         reactionId = '';
       }
       return;

@@ -106,6 +106,7 @@ export function 写入外置中继收件(input: {
     const messageId = recordUtils.readStringField({ record: metaObj, keys: ['messageId', 'message_id'] });
     if (appId || chatId || messageId) feishuMetaJson = JSON.stringify({ appId, chatId, messageId });
   }
+  if (input.channel === 'group') feishuMetaJson = JSON.stringify(input.metadata ?? {});
   const params = [
     input.workerId, input.botId, input.channel, input.sessionId, input.text,
     feishuMetaJson, JSON.stringify(defaultChannels), 'pending', '', Date.now(), 0,
@@ -118,22 +119,26 @@ export function 写入外置中继收件(input: {
 }
 
 /** 校验同工作区分叉边界：归档或跨工作区父会话均直接抛 409 拒绝。 */
-export async function 校验同工作区分叉({ bus, forkFromSessionId, targetWorkspace }: {
-  bus: busService.Bus;          /** 跨插件调用 */
-  forkFromSessionId: string;    /** 来源会话 */
-  targetWorkspace: string;      /** 目标工作区 */
+export async function 校验同工作区分叉({ bus, from, forkFromSessionId, targetWorkspace }: {
+  bus: busService.Bus;            /** 跨插件调用 */
+  from: 'bots' | 'workspaces';    /** 分叉请求来源 */
+  forkFromSessionId: string;      /** 来源会话 */
+  targetWorkspace: string;        /** 目标工作区 */
 }): Promise<void> {
   if (forkFromSessionId.length === 0) return;
+  if (!recordUtils.ID20_RE.test(forkFromSessionId)) {
+    throw Object.assign(new Error('无效的分叉来源会话编号'), { statusCode: 400 });
+  }
   let parentWsId = '';
   let parentState = '';
   let parentArchived = false;
   const isStoreOnline = bus.CallFn({
-    from: 'bots', plugin: 'resources', fn: 'isPluginOnline', args: ['session-store'],
+    from, plugin: 'resources', fn: 'isPluginOnline', args: ['session-store'],
     reason: '校验分叉父会话前检测 session-store 是否在线',
   });
   if (isStoreOnline) {
     const info = await bus.CallFn({
-      from: 'bots', plugin: 'sessionStore', fn: 'getSessionWorkspaceInfo', args: [forkFromSessionId],
+      from, plugin: 'sessionStore', fn: 'getSessionWorkspaceInfo', args: [forkFromSessionId],
       reason: '查询分叉来源父会话的工作区归属与状态，拦截跨工作区分叉',
     });
     if (info !== undefined) {
@@ -143,7 +148,7 @@ export async function 校验同工作区分叉({ bus, forkFromSessionId, targetW
     }
   } else {
     const mem = bus.CallFn({
-      from: 'bots', plugin: 'sessions', fn: 'peek', args: [forkFromSessionId], reason: '纯内存模式核验分叉父会话工作区',
+      from, plugin: 'sessions', fn: 'peek', args: [forkFromSessionId], reason: '纯内存模式核验分叉父会话工作区',
     });
     if (mem !== undefined) {
       parentWsId = mem.getWorkspaceId();
@@ -151,8 +156,9 @@ export async function 校验同工作区分叉({ bus, forkFromSessionId, targetW
       parentArchived = mem.row.archived === true || mem.读取扩展数据('archived') === true;
     }
   }
+  if (!parentState) throw Object.assign(new Error('未找到分叉来源会话'), { statusCode: 404 });
   if (parentState === 'archived' || parentArchived) throw conflictError(`禁止分叉已归档会话：${forkFromSessionId}`);
-  if (parentWsId.length > 0 && parentWsId !== targetWorkspace) {
+  if ((parentWsId || 'default') !== (targetWorkspace || 'default')) {
     throw conflictError(`禁止跨工作区分叉会话：父会话属于 ${parentWsId}，当前机器人工作区为 ${targetWorkspace}`);
   }
 }

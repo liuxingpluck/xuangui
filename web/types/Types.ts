@@ -7,7 +7,7 @@
 // ======================================= 1. 全局枚举、健康探针、伴生程序与鉴权偏好契约 =======================================
 
 /** 前端主导航、移动端导航、主题、会话状态、日志视图与思考强度联合枚举。 */
-export type ActiveNavTab = 'bots' | 'workspace' | 'checklist' | 'knowledge' | 'model-tree' | 'settings';
+export type ActiveNavTab = 'bots' | 'workspace' | 'checklist' | 'knowledge' | 'model-tree' | 'settings' | 'downloads';
 export type MobileNavId = 'bots' | 'workspace' | 'checklist' | 'knowledge' | 'model-tree';
 export type ThemeMode = 'dark-tech' | 'light';
 export type SessionState = 'idle' | 'running' | 'done' | 'stopped' | 'failed' | 'archived';
@@ -21,12 +21,16 @@ interface ConsoleCapabilities {
   readonly bots: boolean; readonly workspace: boolean; readonly checklist?: boolean; readonly modelTree?: boolean;
   readonly settings: boolean; readonly guide: boolean; readonly theme: boolean;
 }
+
+
+/** 公网探活只公开可用状态，控制台详情仅在鉴权通过后提供。 */
 export interface HealthInfo {
-  readonly ok: boolean; readonly project: string; readonly engine: string; readonly sourceDir: string;
-  readonly dataDirName: string; readonly port: number; readonly version: string; readonly dbPath: string;
-  readonly logDir: string; readonly busLogFile: string; readonly webLogFile: string;
-  readonly plugins: readonly string[]; readonly enabledNavs: readonly string[];
-  readonly capabilities: ConsoleCapabilities; readonly sourceAvailable?: boolean;
+  readonly ok: boolean; readonly status?: string; readonly publicDownloadEnabled?: boolean;
+  readonly project?: string; readonly engine?: string; readonly sourceDir?: string;
+  readonly dataDirName?: string; readonly port?: number; readonly version?: string; readonly dbPath?: string;
+  readonly logDir?: string; readonly busLogFile?: string; readonly webLogFile?: string;
+  readonly plugins?: readonly string[]; readonly enabledNavs?: readonly string[];
+  readonly capabilities?: Partial<ConsoleCapabilities>; readonly sourceAvailable?: boolean;
 }
 
 /** 伴生程序运行态与第三方离线运行时条目。 */
@@ -74,6 +78,7 @@ export interface BotProfile {
   readonly webhooks?: readonly BotWebhookConfig[]; readonly feishuOpenIds?: readonly string[];
   readonly feishu?: BotFeishuBinding; readonly promptDir?: string; readonly promptFiles?: readonly string[];
   readonly lastMessageAt?: number; readonly lastMessagePreview?: string;
+  readonly isDefaultDriver?: boolean;
 }
 export interface PatchBotConfigInput {
   readonly botId: string; readonly name?: string; readonly model?: string; readonly workspace?: string;
@@ -156,8 +161,10 @@ export interface BotChatMessage {
   readonly content: string; readonly createdAt: number; readonly toolCalls?: readonly ToolCallItem[];
   readonly toolCallId?: string; readonly isError?: boolean; readonly sessionState?: SessionState;
   readonly sessionSteps?: number; readonly sessionModel?: string; readonly thinkingEffort?: ThinkingEffort;
+  readonly dispatcherSessionId?: string; readonly topicTitle?: string; readonly sessionRole?: string;
 }
 export interface SendMessageAsyncResult {
+  readonly control?: boolean;
   readonly ok: boolean; readonly accepted: boolean; readonly merged?: boolean; readonly mergedInto?: string;
   readonly mergedCount?: number; readonly mergedIndex?: number; readonly sessionId: string;
   readonly botId: string; readonly botName: string; readonly model?: string;
@@ -260,6 +267,7 @@ export interface ChatStreamEntry {
   readonly replyToText?: string; readonly turnState?: SessionState; readonly steps?: number;
   readonly sessionModel?: string; readonly thinkingEffort?: ThinkingEffort;
   readonly channel?: string; readonly sender?: string;
+  readonly dispatcherSessionId?: string; readonly topicTitle?: string; readonly sessionRole?: string;
 }
 export interface RunningTurnMeta {
   readonly sessionId: string; readonly botId: string; readonly botName: string; readonly originBotId?: string;

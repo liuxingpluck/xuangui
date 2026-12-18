@@ -3,18 +3,20 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
 import * as d3RuntimeManager from './D3RuntimeManager.ts';
+import * as recordUtils from './RecordUtils.ts';
 import * as pathGuard from './PathGuard.ts';
 
 
 // ======================================= 一、安全预算常量、支持格式集合与结果契约 =======================================
 
-export const MAX_DOC_RAW_BYTES = 20 * 1024 * 1024;
+export const MAX_DOC_RAW_BYTES = 50 * 1024 * 1024;
 const MAX_UNZIP_TOTAL_BYTES = 16 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 256;
 export const DEFAULT_EXTRACT_MAX_CHARS = 12_000;
 const MAX_SCOPED_ATTACHMENTS = 6;
 
-const OFFICE_OR_PDF_EXTS = new Set<string>(['.docx', '.xlsx', '.xls', '.ods', '.pptx', '.pdf', '.epub', '.rtf']);
+const OFFICE_OR_PDF_EXTS = new Set<string>(['.docx', '.xlsx', '.xls', '.ods', '.pptx',
+  '.pdf', '.epub', '.rtf', '.zip']);
 const PLAIN_TEXT_EXTS = new Set<string>([
   '.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.jsonl', '.yaml', '.yml',
   '.xml', '.html', '.htm', '.log', '.ini', '.conf', '.ts', '.tsx', '.js', '.mjs',
@@ -26,10 +28,13 @@ const CHANNEL_ATT_REF_RE = new RegExp(
   'channels/((?:ch_feishu_|ch_bot_|ws_)[^\\s\\]"\'>\\\\/]+)/(\\d{4}-\\d{2}-\\d{2})/attachments/([^\\s\\]"\'>\\\\/]+)',
   'gu',
 );
-const WEB_ATT_REF_RE = /(?:\.\/|\/)?api\/attachments\/(att_(\d{8})_[a-f0-9]{12})\b/gu;
+export const ATTACHMENT_ID_RE = /^att_(\d{8})(?:_[a-f0-9]{12}|\d{6,}_[a-z0-9]{4,16})$/iu;
+export const SAFE_STORAGE_EXT_RE = /^\.[a-z0-9]{1,16}$/u;
+export const SAFE_CHANNEL_ATT_DIR_RE = /^(?:ch_feishu_|ch_bot_|ws_)[\p{Script=Han}A-Za-z0-9._-]{1,80}$/u;
+const WEB_ATT_REF_RE = /(?:\.\/|\/)?api\/attachments\/(att_\d{8,}_[a-z0-9]{4,16})\b/giu;
 
 /** 提取出的文档逻辑类别。 */
-export type DocExtractKind = 'docx' | 'xlsx' | 'pptx' | 'pdf' | 'text';
+export type DocExtractKind = 'docx' | 'xlsx' | 'pptx' | 'pdf' | 'zip' | 'text';
 
 /** 单份文档纯文本提取结果。 */
 export interface DocExtractResult {
@@ -56,11 +61,22 @@ export function isExtractableDocFileName(fileName: string): boolean {
 /** 校验目标路径是否为受控根目录内的真实普通文件（拒绝符号链接与越界）。 */
 function resolveRealFileInsideRoot(rootPath: string, targetPath: string): string | undefined {
   if (!pathGuard.严格位于目录内({ rootPath, targetPath, allowRoot: false })) return undefined;
-  const stat = pathGuard.安全读取链接状态({ targetPath });
-  if (stat === undefined || stat.isSymbolicLink() || !stat.isFile()) return undefined;
-  const realFile = fs.realpathSync.native(targetPath);
-  if (!pathGuard.严格位于目录内({ rootPath, targetPath: realFile, allowRoot: false })) return undefined;
-  return realFile;
+  const segments = path.relative(rootPath, targetPath).split(path.sep);
+  if (segments.some(pathGuard.是否危险路径段)) return undefined;
+  let cursor = rootPath;
+  if (!pathGuard.安全读取链接状态({ targetPath: cursor })?.isDirectory()) return undefined;
+  for (const part of segments) {
+    cursor = path.join(cursor, part);
+    const node = pathGuard.安全读取链接状态({ targetPath: cursor });
+    if (!node || node.isSymbolicLink()) return undefined;
+    if (cursor === targetPath && !node.isFile()) return undefined;
+  }
+  try {
+    const realFile = fs.realpathSync.native(targetPath);
+    const realRoot = fs.realpathSync.native(rootPath);
+    if (pathGuard.严格位于目录内({ rootPath: realRoot, targetPath: realFile, allowRoot: false })) return realFile;
+  } catch { return undefined; }
+  return undefined;
 }
 
 /** 解码 XML 命名实体与十进制/十六进制字符引用。 */
@@ -107,37 +123,81 @@ function inflateZipSlice(slice: Buffer, method: number, maxOutputLength: number)
   } catch { return undefined; }
 }
 
-/** 从 PKZIP 缓冲区按中央目录安全解压匹配条目（严格受总解压字节与条目数上限保护）。 */
-function readZipEntries(buffer: Buffer, filterFn: (name: string) => boolean): Map<string, Buffer> {
-  const out = new Map<string, Buffer>();
-  if (buffer.length < 22) return out;
+interface ZipEntry {
+  name: string;           /** 解码后的名称 */
+  uncompSize: number;     /** 解压字节数 */
+  compSize: number;       /** 压缩字节数 */
+  method: number;         /** 压缩算法 */
+  dataStart: number;      /** 压缩数据偏移 */
+}
+
+/** 对照中央目录和本地文件头，拒绝分卷、加密、ZIP64 及越界记录。 */
+function readSafeZipCentralDirectory(buffer: Buffer) {
   const minPos = Math.max(0, buffer.length - 65_557);
   let eocd = -1;
   for (let pos = buffer.length - 22; pos >= minPos; pos -= 1) {
-    if (buffer.readUInt32LE(pos) === 0x06054b50) { eocd = pos; break; }
+    if (buffer.readUInt32LE(pos) !== 0x06054b50 || pos + 22 + buffer.readUInt16LE(pos + 20) !== buffer.length) continue;
+    eocd = pos;
+    break;
   }
-  if (eocd < 0) return out;
-  const cdCount = Math.min(buffer.readUInt16LE(eocd + 10), MAX_ZIP_ENTRIES);
-  let cursor = buffer.readUInt32LE(eocd + 16);
-  let usedBytes = 0;
-  for (let i = 0; i < cdCount && cursor + 46 <= buffer.length; i += 1) {
-    if (buffer.readUInt32LE(cursor) !== 0x02014b50) break;
+  if (eocd < 0 || buffer.readUInt32LE(eocd + 4) !== 0) return undefined;
+  const totalCount = buffer.readUInt16LE(eocd + 10);
+  if (totalCount === 0xffff || totalCount !== buffer.readUInt16LE(eocd + 8)) return undefined;
+  const start = buffer.readUInt32LE(eocd + 16);
+  if (start + buffer.readUInt32LE(eocd + 12) !== eocd) return undefined;
+  let cursor = start;
+  const rows: ZipEntry[] = [];
+  for (let i = 0; i < Math.min(totalCount, MAX_ZIP_ENTRIES); i += 1) {
+    if (cursor + 46 > eocd || buffer.readUInt32LE(cursor) !== 0x02014b50) return undefined;
+    const flags = buffer.readUInt16LE(cursor + 8);
     const method = buffer.readUInt16LE(cursor + 10);
     const compSize = buffer.readUInt32LE(cursor + 20);
+    const uncompSize = buffer.readUInt32LE(cursor + 24);
     const nameLen = buffer.readUInt16LE(cursor + 28);
-    const extraLen = buffer.readUInt16LE(cursor + 30);
-    const commentLen = buffer.readUInt16LE(cursor + 32);
-    const lhOff = buffer.readUInt32LE(cursor + 42);
-    const name = buffer.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
-    cursor += 46 + nameLen + extraLen + commentLen;
-    if (!filterFn(name) || lhOff + 30 > buffer.length || buffer.readUInt32LE(lhOff) !== 0x04034b50) continue;
-    const dataStart = lhOff + 30 + buffer.readUInt16LE(lhOff + 26) + buffer.readUInt16LE(lhOff + 28);
-    if (dataStart + compSize > buffer.length || usedBytes >= MAX_UNZIP_TOTAL_BYTES) continue;
-    const rawSlice = buffer.subarray(dataStart, dataStart + compSize);
-    const inflated = inflateZipSlice(rawSlice, method, MAX_UNZIP_TOTAL_BYTES - usedBytes);
-    if (inflated === undefined) continue;
-    usedBytes += inflated.length;
-    out.set(name, inflated);
+    const local = buffer.readUInt32LE(cursor + 42);
+    const nameBytes = buffer.subarray(cursor + 46, cursor + 46 + nameLen);
+    if ((flags & 1) !== 0 || uncompSize === 0xffffffff || buffer.readUInt16LE(cursor + 34) !== 0) return undefined;
+    if (local + 30 > start || buffer.readUInt32LE(local) !== 0x04034b50) return undefined;
+    if (buffer.readUInt16LE(local + 6) !== flags || buffer.readUInt16LE(local + 8) !== method) return undefined;
+    if (buffer.readUInt16LE(local + 26) !== nameLen) return undefined;
+    if (!nameBytes.equals(buffer.subarray(local + 30, local + 30 + nameLen))) return undefined;
+    const dataStart = local + 30 + nameLen + buffer.readUInt16LE(local + 28);
+    if (dataStart + compSize > start || (method === 0 && compSize !== uncompSize)) return undefined;
+    // bit 3 使用数据描述符时，本地文件头允许两个长度尚未写入。
+    const placeholders = (flags & 8) !== 0 && buffer.readBigUInt64LE(local + 18) === 0n;
+    const sameSize = buffer.readUInt32LE(local + 18) === compSize && buffer.readUInt32LE(local + 22) === uncompSize;
+    if (!placeholders && !sameSize) return undefined;
+    cursor += 46 + nameLen + buffer.readUInt16LE(cursor + 30) + buffer.readUInt16LE(cursor + 32);
+    if (cursor > eocd || nameLen === 0) return undefined;
+    let name: string | undefined;
+    if ((flags & 0x800) === 0) name = decodePlainTextBuffer(nameBytes);
+    else {
+      try { name = new TextDecoder('utf-8', { fatal: true }).decode(nameBytes); } catch { return undefined; }
+    }
+    if (!name || name.includes('\0')) return undefined;
+    rows.push({ name, uncompSize, compSize, method, dataStart });
+  }
+  if (rows.length === totalCount && cursor !== eocd) return undefined;
+  return { rows, totalCount };
+}
+
+function inflateZipEntry(buffer: Buffer, row: ZipEntry, remain: number) {
+  if (!row.uncompSize || row.uncompSize > remain) return undefined;
+  const raw = buffer.subarray(row.dataStart, row.dataStart + row.compSize);
+  const data = inflateZipSlice(raw, row.method, row.uncompSize);
+  return data?.length === row.uncompSize ? data : undefined;
+}
+
+/** 从 PKZIP 缓冲区按中央目录安全解压匹配条目。 */
+function readZipEntries(buffer: Buffer, filterFn: (name: string) => boolean): Map<string, Buffer> {
+  const out = new Map<string, Buffer>();
+  let remain = MAX_UNZIP_TOTAL_BYTES;
+  for (const row of readSafeZipCentralDirectory(buffer)?.rows ?? []) {
+    if (!filterFn(row.name)) continue;
+    const data = inflateZipEntry(buffer, row, remain);
+    if (data) out.set(row.name, data);
+    remain -= row.uncompSize;
+    if (remain <= 0) break;
   }
   return out;
 }
@@ -261,41 +321,55 @@ function decodeHexCodeUnits(hex: string): string {
   return out;
 }
 
-/** 展开单条 PDF `bfrange` 映射记录并写入 CMap（单段上限 2048 项防滥用）。 */
-function applyPdfBfRangeMatch(m: RegExpExecArray, cmap: Map<string, string>): void {
+const MAX_CMAP_ENTRIES = 65_536;
+
+/** 单段最多展开 2048 项，源与目标编码至多四字节，重复映射也计入全局预算。 */
+function applyPdfBfRangeMatch(m: RegExpExecArray, cmap: Map<string, string>, budget: { remain: number }): void {
   const loHex = m[1] ?? '';
+  const hiHex = m[2] ?? '';
+  if (hiHex.length !== loHex.length || loHex.length > 8 || (m[3]?.length ?? 0) > 8) return;
   const lo = Number.parseInt(loHex, 16);
-  const hi = Number.parseInt(m[2] ?? '', 16);
-  if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi < lo || hi - lo > 2048) return;
+  const hi = Number.parseInt(hiHex, 16);
+  if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || hi < lo || hi - lo >= 2048) return;
+  const count = Math.min(hi - lo + 1, budget.remain);
+  budget.remain -= count;
   if (m[3] !== undefined) {
     const baseDst = Number.parseInt(m[3], 16);
-    for (let k = lo; k <= hi; k += 1) {
-      const srcKey = k.toString(16).toUpperCase().padStart(loHex.length, '0');
-      const dstHex = (baseDst + (k - lo)).toString(16).padStart(m[3].length, '0');
+    if (!Number.isSafeInteger(baseDst) || baseDst + count > 16 ** m[3].length) return;
+    for (let idx = 0; idx < count; idx += 1) {
+      const srcKey = (lo + idx).toString(16).toUpperCase().padStart(loHex.length, '0');
+      const dstHex = (baseDst + idx).toString(16).padStart(m[3].length, '0');
       cmap.set(srcKey, decodeHexCodeUnits(dstHex));
     }
     return;
   }
-  if (m[4] === undefined) return;
-  const items = [...m[4].matchAll(/<([0-9A-Fa-f]+)>/gu)].map((x) => x[1] ?? '');
-  for (let idx = 0; idx < items.length && lo + idx <= hi; idx += 1) {
+  let idx = 0;
+  for (const item of (m[4] ?? '').matchAll(/<([0-9A-Fa-f]{1,8})>/gu)) {
+    if (idx >= count) break;
     const srcKey = (lo + idx).toString(16).toUpperCase().padStart(loHex.length, '0');
-    cmap.set(srcKey, decodeHexCodeUnits(items[idx] ?? ''));
+    cmap.set(srcKey, decodeHexCodeUnits(item[1] ?? ''));
+    idx += 1;
   }
 }
 
-/** 解析单个 PDF `/ToUnicode` CMap 流，填充字形十六进制编码到 Unicode 字符的映射表。 */
-function parsePdfToUnicodeCMap(streamText: string, cmap: Map<string, string>): void {
+/** 解析单个 PDF 字形映射流，所有流共享同一上限。 */
+function parsePdfToUnicodeCMap(streamText: string, cmap: Map<string, string>, budget: { remain: number }): void {
+  const pair = /<([0-9A-Fa-f]{1,8})>\s*<([0-9A-Fa-f]{1,8})>/gu;
   for (const sec of streamText.matchAll(/beginbfchar([\s\S]*?)endbfchar/gu)) {
-    for (const m of (sec[1] ?? '').matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/gu)) {
+    for (const m of (sec[1] ?? '').matchAll(pair)) {
+      if (budget.remain <= 0) return;
+      budget.remain -= 1;
       const src = (m[1] ?? '').toUpperCase();
       const dst = decodeHexCodeUnits(m[2] ?? '');
       if (src.length > 0 && dst.length > 0) cmap.set(src, dst);
     }
   }
-  const rangeRe = /<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:<([0-9A-Fa-f]+)>|\[([\s\S]*?)\])/gu;
+  const rangeRe = /<([0-9a-f]{1,8})>\s*<([0-9a-f]{1,8})>\s*(?:<([0-9a-f]{1,8})>|\[([^\]]*)\])/giu;
   for (const sec of streamText.matchAll(/beginbfrange([\s\S]*?)endbfrange/gu)) {
-    for (const m of (sec[1] ?? '').matchAll(rangeRe)) applyPdfBfRangeMatch(m, cmap);
+    for (const m of (sec[1] ?? '').matchAll(rangeRe)) {
+      if (budget.remain <= 0) return;
+      applyPdfBfRangeMatch(m, cmap, budget);
+    }
   }
 }
 
@@ -367,7 +441,9 @@ function collectPdfStreamTexts(buffer: Buffer): string[] {
   const texts: string[] = [];
   let cursor = 0;
   let usedBytes = 0;
-  while (cursor < buffer.length && usedBytes < MAX_UNZIP_TOTAL_BYTES) {
+  let streamCount = 0;
+  while (cursor < buffer.length && usedBytes < MAX_UNZIP_TOTAL_BYTES && streamCount < 4096) {
+    streamCount += 1;
     const sIdx = buffer.indexOf(streamToken, cursor);
     if (sIdx < 0) break;
     const prevByte = sIdx > 0 ? buffer[sIdx - 1] : 10;
@@ -422,8 +498,10 @@ function extractPdfOperatorsText(streamText: string, cmap: ReadonlyMap<string, s
 function extractPdfText(buffer: Buffer): string {
   const streams = collectPdfStreamTexts(buffer);
   const cmap = new Map<string, string>();
+  const budget = { remain: MAX_CMAP_ENTRIES };
   for (const st of streams) {
-    if (st.includes('beginbfchar') || st.includes('beginbfrange')) parsePdfToUnicodeCMap(st, cmap);
+    if (budget.remain <= 0) break;
+    if (st.includes('beginbfchar') || st.includes('beginbfrange')) parsePdfToUnicodeCMap(st, cmap, budget);
   }
   const chunks: string[] = [];
   for (const st of streams) {
@@ -433,6 +511,39 @@ function extractPdfText(buffer: Buffer): string {
     if (text.length > 0) chunks.push(text);
   }
   return chunks.join('\n\n');
+}
+
+/** 提取 `.zip` 压缩包中央目录结构与关键文本文件预览（零外部命令、受解压字节上限保护）。 */
+function extractZipArchiveSummary(buffer: Buffer): string {
+  const directory = readSafeZipCentralDirectory(buffer);
+  if (!directory) return '';
+  const { totalCount, rows } = directory;
+  if (rows.length === 0) return '';
+
+  const lines: string[] = [`[ZIP 压缩包结构：共 ${String(totalCount)} 个条目]`];
+  for (const row of rows.slice(0, 160)) lines.push(`- ${row.name} (${String(row.uncompSize)} B)`);
+  if (rows.length > 160) lines.push(`- … 其余 ${String(rows.length - 160)} 个条目省略`);
+
+  const skipRe = /(?:^|\/)(?:__pycache__|node_modules|\.git|dist|build)\//iu;
+  const prioRe =
+    /(?:readme|check_|app\.py|main\.|index\.|package\.json|pyproject\.toml|requirements\.txt|\.md$|\.txt$)/iu;
+  const textCandidates = rows
+    .filter((r) => !r.name.endsWith('/') && !skipRe.test(r.name) && r.uncompSize > 0 && r.uncompSize <= 65_536)
+    .filter((r) => PLAIN_TEXT_EXTS.has(path.extname(r.name).toLowerCase()))
+    .sort((a, b) => Number(prioRe.test(b.name)) - Number(prioRe.test(a.name)))
+    .slice(0, 6);
+
+  let usedBytes = 0;
+  for (const cand of textCandidates) {
+    const inflated = inflateZipEntry(buffer, cand, MAX_UNZIP_TOTAL_BYTES - usedBytes);
+    usedBytes += cand.uncompSize;
+    if (!inflated) continue;
+    const decoded = decodePlainTextBuffer(inflated);
+    if (decoded !== undefined && decoded.trim().length > 0) {
+      lines.push(`\n--- [包内文件预览: ${cand.name}] ---\n${decoded.trim().slice(0, 1800)}`);
+    }
+  }
+  return lines.join('\n');
 }
 
 /** 解码纯文本缓冲区（优先严格 UTF-8，回退 GB18030，拒绝含 NUL 字节的二进制文件）。 */
@@ -467,6 +578,7 @@ export function extractDocTextFromBuffer(input: {
   if (ext === '.xlsx') return clipDocResult('xlsx', extractXlsxText(buffer), maxChars);
   if (ext === '.pptx') return clipDocResult('pptx', extractPptxText(buffer), maxChars);
   if (ext === '.pdf' || isPdfMagic) return clipDocResult('pdf', extractPdfText(buffer), maxChars);
+  if (ext === '.zip') return clipDocResult('zip', extractZipArchiveSummary(buffer), maxChars);
   if (PLAIN_TEXT_EXTS.has(ext)) {
     const plain = decodePlainTextBuffer(buffer);
     return plain !== undefined ? clipDocResult('text', plain, maxChars) : undefined;
@@ -484,7 +596,7 @@ function mapRustDocKind(rawKind: string, ext: string): DocExtractKind {
   return 'text';
 }
 
-/** 从本地普通文件安全读取并提取纯文本正文（禁止符号链接、限制 ≤20 MiB；三级管线：Rust -> TS -> MinerU）。 */
+/** 从本地普通文件安全读取并提取纯文本正文（禁止符号链接、限制 ≤50 MiB；三级管线：Rust -> TS -> MinerU）。 */
 export function extractDocTextFromFile(input: {
   readonly filePath: string;           /** 目标磁盘绝对路径 */
   readonly fileName?: string;          /** 可选展示文件名（缺省取路径 basename） */
@@ -500,7 +612,7 @@ export function extractDocTextFromFile(input: {
   if (typeof input.d3RuntimeRoot === 'string' && input.d3RuntimeRoot.length > 0) d3Root = input.d3RuntimeRoot;
 
   let rustScannedPdf = false;
-  if (d3Root !== undefined && (OFFICE_OR_PDF_EXTS.has(ext) || ext === '.html' || ext === '.htm')) {
+  if (d3Root !== undefined && ext !== '.zip' && (OFFICE_OR_PDF_EXTS.has(ext) || ext === '.html' || ext === '.htm')) {
     const rustRes = d3RuntimeManager.tryExtractWithRustDocparse({
       filePath: input.filePath, d3Root, maxChars: input.maxChars,
     });
@@ -528,24 +640,39 @@ export function extractDocTextFromFile(input: {
   return builtIn;
 }
 
-/** 在受控渠道目录集合内解析单个 Web 站内附件（`att_YYYYMMDD_...`）实体路径与展示名。 */
-function locateScopedWebAttachment(
-  realChannelsRoot: string, allowedChannelDirs: ReadonlySet<string>, attId: string, dayStamp: string,
-) {
-  const dayFolder = `${dayStamp.slice(0, 4)}-${dayStamp.slice(4, 6)}-${dayStamp.slice(6, 8)}`;
+/** 按安全扩展名存储，无法判定时使用二进制后缀。 */
+export function resolveStorageExt(cleanFileName: string): string {
+  const ext = path.posix.extname(cleanFileName).toLowerCase();
+  return SAFE_STORAGE_EXT_RE.test(ext) ? ext : '.bin';
+}
+
+/** 附件实体、元文件均须位于已授权的同一个渠道目录，同步模型上下文和异步下载共用。 */
+export function locateScopedWebAttachment(input: {
+  channelsRoot: string;                       /** 渠道根目录 */
+  allowedChannelDirs: ReadonlySet<string>;    /** 允许访问的渠道目录 */
+  attId: string;                              /** 附件编号 */
+}) {
+  const { channelsRoot, allowedChannelDirs, attId } = input;
+  const stamp = ATTACHMENT_ID_RE.exec(attId)?.[1];
+  if (!stamp) return undefined;
+  const day = stamp.slice(0, 4) + '-' + stamp.slice(4, 6) + '-' + stamp.slice(6, 8);
   for (const chDir of allowedChannelDirs) {
-    const attDir = path.resolve(realChannelsRoot, chDir, dayFolder, 'attachments');
-    const metaPath = resolveRealFileInsideRoot(realChannelsRoot, path.resolve(attDir, `${attId}.meta.json`));
-    if (metaPath === undefined) continue;
-    let fileName = '';
+    if (!SAFE_CHANNEL_ATT_DIR_RE.test(chDir)) continue;
+    const dir = path.resolve(channelsRoot, chDir, day, 'attachments');
+    const metaPath = resolveRealFileInsideRoot(channelsRoot, path.resolve(dir, attId + '.meta.json'));
+    if (!metaPath) continue;
     try {
-      const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as { readonly fileName?: unknown };
-      if (typeof parsed.fileName === 'string') fileName = parsed.fileName.trim();
+      if (fs.statSync(metaPath).size > 64 * 1024) continue;
+      const meta = recordUtils.toPlainObject(JSON.parse(fs.readFileSync(metaPath, 'utf8')) as unknown);
+      const original = recordUtils.readStringField({ record: meta, keys: ['fileName', 'name'] });
+      const ext = meta.ext ?? resolveStorageExt(original);
+      if (typeof ext !== 'string' || !SAFE_STORAGE_EXT_RE.test(ext)) continue;
+      const filePath = resolveRealFileInsideRoot(channelsRoot, path.resolve(dir, attId + ext));
+      if (!filePath) continue;
+      const mimeType = recordUtils.readStringField({ record: meta, keys: ['mimeType'] }) || 'application/octet-stream';
+      const displayName = original || attId + ext;
+      return { filePath, displayName, metaPath, mimeType, size: fs.statSync(filePath).size };
     } catch { continue; }
-    if (fileName.length === 0 || !isExtractableDocFileName(fileName)) continue;
-    const targetFile = path.resolve(attDir, `${attId}${path.extname(fileName).toLowerCase()}`);
-    const realFile = resolveRealFileInsideRoot(realChannelsRoot, targetFile);
-    if (realFile !== undefined) return { filePath: realFile, displayName: fileName };
   }
   return undefined;
 }
@@ -584,7 +711,7 @@ export function resolveScopedAttachmentExtracts(input: {
   const joined = input.messageTexts.join('\n');
   if (!joined.includes('channels/') && !joined.includes('/api/attachments/att_')) return '';
   if (!fs.existsSync(input.channelsRoot)) return '';
-  const realChannelsRoot = fs.realpathSync.native(input.channelsRoot);
+  const realChannelsRoot = path.resolve(input.channelsRoot);
   const perFileCap = input.maxPerFileChars ?? DEFAULT_EXTRACT_MAX_CHARS;
   const totalCap = input.maxTotalChars ?? DEFAULT_EXTRACT_MAX_CHARS * 2;
 
@@ -609,8 +736,10 @@ export function resolveScopedAttachmentExtracts(input: {
     const attId = m[1] ?? '';
     const key = `att:${attId}`;
     if (seen.has(key)) continue;
-    const found = locateScopedWebAttachment(realChannelsRoot, input.allowedChannelDirs, attId, m[2] ?? '');
-    if (found === undefined) continue;
+    const found = locateScopedWebAttachment({
+      channelsRoot: realChannelsRoot, allowedChannelDirs: input.allowedChannelDirs, attId,
+    });
+    if (!found || !isExtractableDocFileName(found.displayName)) continue;
     seen.add(key);
     targets.push(found);
   }

@@ -3,7 +3,6 @@ import { App } from 'antd';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import * as httpBase from '../core/HttpBase.ts';
-import * as logger from '../core/Logger.ts';
 
 interface VoiceOptions {
   botId: string; hotwords?: readonly string[];
@@ -12,6 +11,7 @@ interface VoiceOptions {
 interface Recording {
   socket: Socket; stream?: MediaStream; audio?: AudioContext;
   processor?: ScriptProcessorNode; closing?: boolean;
+  micReady?: boolean; serverReady?: boolean; warmingTimer?: number;
 }
 
 
@@ -20,7 +20,8 @@ interface Recording {
 /** 开麦、经 Socket.IO 接收识别结果、停麦。换机器人或退出画面时立即丢弃旧连接的迟到消息。 */
 export function useVoiceInput(options: VoiceOptions) {
   const { message } = App.useApp();
-  const [phase, setPhase] = useState<'idle' | 'connecting' | 'listening'>('idle');
+  const [phase, setPhase] = useState<'idle' | 'connecting' | 'warming' | 'listening'>('idle');
+  const [warmingSec, setWarmingSec] = useState(0);
   const [speaking, setSpeaking] = useState(false);
   const [missingRuntime, setMissingRuntime] = useState(false);
   const [asrReason, setAsrReason] = useState('');
@@ -36,12 +37,27 @@ export function useVoiceInput(options: VoiceOptions) {
     }
   }, [options.botId, options.hotwords]);
 
+  function clearWarmingTimer(recording: Recording): void {
+    if (recording.warmingTimer !== undefined) {
+      window.clearInterval(recording.warmingTimer);
+      recording.warmingTimer = undefined;
+    }
+  }
+
+  function tryEnterListening(recording: Recording): void {
+    if (current.current !== recording || recording.closing) return;
+    if (!recording.micReady || !recording.serverReady) return;
+    clearWarmingTimer(recording);
+    setWarmingSec(0);
+    setPhase('listening');
+  }
+
   async function start(): Promise<void> {
     if (current.current && !current.current.closing) return;
     if (!navigator.mediaDevices?.getUserMedia) {
       let msg = '当前环境不支持麦克风采集';
       if (typeof window !== 'undefined' && !window.isSecureContext) {
-        msg = '非 HTTPS 局域网地址被浏览器禁用麦克风，请用 https://192.168.3.106:30086/ 或 https://app.xuanguiyl.top/V100/ 访问';
+        msg = '非 HTTPS 局域网地址被浏览器禁用麦克风，请通过 HTTPS 地址或本机 localhost 访问';
       }
       void message.warning(msg);
       return;
@@ -49,6 +65,7 @@ export function useVoiceInput(options: VoiceOptions) {
     stop({ flush: false });
     setMissingRuntime(false);
     setAsrReason('');
+    setWarmingSec(0);
     setPhase('connecting');
 
     let socket: Socket;
@@ -67,6 +84,23 @@ export function useVoiceInput(options: VoiceOptions) {
       void message.warning(err.message === 'unauthorized' ? '语控鉴权失败，请重新登录' : '语控服务连接中断');
       stop({ flush: false });
     });
+    socket.on('warming', (data: Record<string, unknown>) => {
+      if (current.current !== recording || recording.closing || recording.serverReady) return;
+      let rawSec = 8;
+      if (typeof data?.estimatedSec === 'number' && Number.isFinite(data.estimatedSec)) {
+        rawSec = Math.max(1, Math.round(data.estimatedSec));
+      }
+      clearWarmingTimer(recording);
+      setWarmingSec(rawSec);
+      setPhase('warming');
+      recording.warmingTimer = window.setInterval(() => {
+        if (current.current !== recording || recording.closing || recording.serverReady) {
+          clearWarmingTimer(recording);
+          return;
+        }
+        setWarmingSec((prev) => (prev > 1 ? prev - 1 : 1));
+      }, 1_000);
+    });
     socket.on('ready', (data: Record<string, unknown>) => {
       if (current.current !== recording || recording.closing) return;
       if (data?.asrAvailable !== true) {
@@ -75,7 +109,11 @@ export function useVoiceInput(options: VoiceOptions) {
         setAsrReason(reasonText);
         void message.warning(reasonText);
         stop({ flush: false });
+        return;
       }
+      if (data?.modelReady === false) return;
+      recording.serverReady = true;
+      tryEnterListening(recording);
     });
     socket.on('vad', (data: Record<string, unknown>) => {
       if (current.current === recording && !recording.closing) setSpeaking(data?.speaking === true);
@@ -107,13 +145,14 @@ export function useVoiceInput(options: VoiceOptions) {
       const processor = audio.createScriptProcessor(2048, 1, 1);
       recording.processor = processor;
       processor.onaudioprocess = ({ inputBuffer }) => {
-        if (!socket.connected || recording.closing) return;
+        if (!socket.connected || recording.closing || recording.serverReady !== true) return;
         const pcm = resampleTo16k(inputBuffer.getChannelData(0), audio.sampleRate);
         socket.emit('audio', pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength));
       };
       audio.createMediaStreamSource(stream).connect(processor);
       processor.connect(audio.destination);
-      setPhase('listening');
+      recording.micReady = true;
+      tryEnterListening(recording);
     } catch {
       if (current.current !== recording || recording.closing) return;
       stop({ flush: false });
@@ -125,15 +164,18 @@ export function useVoiceInput(options: VoiceOptions) {
     const recording = current.current;
     if (!recording) return;
     const { socket, processor, stream, audio } = recording;
+    const shouldFlush = flush && recording.serverReady === true && socket.connected;
     if (!recording.closing) {
       recording.closing = true;
+      clearWarmingTimer(recording);
       if (processor) { processor.onaudioprocess = null; processor.disconnect(); }
       stream?.getTracks().forEach((track) => track.stop());
       void audio?.close();
+      setWarmingSec(0);
       setSpeaking(false);
       setPhase('idle');
     }
-    if (flush && socket.connected) {
+    if (shouldFlush) {
       socket.emit('flush', () => { if (current.current === recording) stop({ flush: false }); });
       window.setTimeout(() => { if (current.current === recording) stop({ flush: false }); }, 15_000);
     } else {
@@ -144,6 +186,7 @@ export function useVoiceInput(options: VoiceOptions) {
 
   return {
     listening: phase === 'listening', connecting: phase === 'connecting',
+    warming: phase === 'warming', warmingSec,
     speaking, missingRuntime, asrReason, start, stop: () => stop({ flush: true }),
   };
 }
@@ -154,20 +197,14 @@ export function useVoiceInput(options: VoiceOptions) {
 const TARGET_SAMPLE_RATE = 16_000;
 
 function createVoiceSocket(botId: string): Socket {
-  const customServer: unknown = Reflect.get(window, '__JIMUBOTS_SERVER__');
-  let url: URL;
-  if (typeof customServer === 'string' && customServer.trim().startsWith('http')) {
-    url = new URL('/api/socket.io', customServer.trim());
-  } else {
-    url = new URL(logger.resolveApiRequestPath('./api/socket.io'), window.location.href);
-  }
+  const { origin, path } = httpBase.resolveSocketIoEndpoint();
   const token = httpBase.getSavedAuthToken();
   const extraHeaders: Record<string, string> = { 'x-jimubots-ui': '1' };
   if (token) extraHeaders.authorization = `Bearer ${token}`;
   const query: Record<string, string> = { channel: 'voice', mode: 'dictate' };
   if (botId) query.botId = botId;
-  return io(url.origin, {
-    path: url.pathname, forceNew: true, transports: ['polling', 'websocket'], reconnection: false,
+  return io(origin, {
+    path, forceNew: true, transports: ['polling', 'websocket'], reconnection: false,
     extraHeaders, auth: token ? { token } : {}, query,
   });
 }

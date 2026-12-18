@@ -23,11 +23,24 @@ const ALL_SESSION_KINDS: readonly ('front' | 'work')[] = ['front', 'work'];
 /** `feishu_send_file` 允许的消息发送形态白名单。 */
 const ALLOWED_MSG_TYPES = new Set(['auto', 'image', 'file', 'audio', 'media', 'post', 'card']);
 /** `focus_set` 允许的聚焦画布操作动词白名单。 */
-const ALLOWED_FOCUS_ACTIONS = new Set(['set', 'add', 'update', 'hide', 'delete', 'viewport']);
+const ALLOWED_FOCUS_ACTIONS = new Set(['set', 'add', 'update', 'hide', 'delete', 'viewport', 'get', 'search']);
 /** `focus_set` 视口控制允许的相对缩放动作白名单。 */
 const ALLOWED_ZOOM_ACTIONS = new Set(['in', 'out', 'fit', 'reset']);
 /** 允许 `ui_control` 切换的一级主导航页签白名单。 */
-const ALLOWED_UI_NAVS = new Set(['bots', 'workspace', 'checklist', 'knowledge', 'settings']);
+const ALLOWED_UI_NAVS = new Set([
+  'bots', 'workspace', 'checklist', 'knowledge', 'model-tree', 'settings', 'downloads',
+]);
+/** 允许 `ui_control` 悬浮透明引导气泡的预设视口方位白名单。 */
+const ALLOWED_GUIDE_ANCHORS = new Set([
+  'top-left', 'top-right', 'bottom-left', 'bottom-right', 'center-top', 'center-bottom',
+]);
+/** 悬浮引导气泡标题最大字符数、正文上限与自动淡出时长区间。 */
+const MAX_GUIDE_TITLE_CHARS = 12;
+const MAX_GUIDE_TEXT_CHARS = 280;
+const MIN_GUIDE_DISMISS_MS = 1_000;
+const MAX_GUIDE_DISMISS_MS = 120_000;
+/** 允许 `ui_control` 切换的工作清单视图模式白名单。 */
+const ALLOWED_CHECKLIST_VIEWS = new Set(['quadrant', 'grid', 'tree']);
 /** 允许 `ui_control` 切换的设置子分类白名单。 */
 const ALLOWED_SETTINGS_CATS = new Set([
   'general', 'models', 'bots', 'channels', 'scheduler', 'plugins', 'storage', 'dev',
@@ -45,6 +58,7 @@ const UI_CONTROL_STR_FIELDS: readonly (readonly [string, readonly string[]])[] =
   ['knowledgeSearch', ['knowledgeSearch', 'knowledge_search']],
   ['knowledgeDocId', ['knowledgeDocId', 'knowledge_doc_id']],
   ['openSessionTraceId', ['openSessionTraceId', 'open_session_trace_id']],
+  ['topicSessionId', ['topicSessionId', 'topic_session_id']],
 ];
 
 /** 读取参数记录中的字符串别名字段。 */
@@ -770,38 +784,107 @@ function emitOptionalViewport(args: Record<string, unknown>, scopeId: string): v
   if (vp !== undefined) boardUtils.emitFocusViewportCommand(vp);
 }
 
-/** 构造 AI 原生聚焦画布编辑工具 `focus_set`（支持 `set`/`add`/`update`/`hide`/`delete`/`viewport`）。 */
+/** 构造 AI 原生聚焦画布编辑工具 `focus_set`（支持 `get`/`search`/`set`/`add`/`update`/`hide`/`delete`/`viewport`）。 */
 export function buildFocusSetToolSpec(deps: { readonly bus: Bus }): ToolSpec {
   const { bus } = deps;
   return makeTool({
     name: 'focus_set', requiredParams: [],
-    description: '实时编辑并操控当前机器人或会话的「聚焦画布」：支持 set（点亮本轮 1~5 张工作卡、旧卡自动隐藏不删除）、'
-      + 'add（新增单卡）、update（修改指定 cardId）、hide（隐藏至待聚焦池）、delete（移除）、'
-      + 'viewport（主动缩放画布倍率或将指定卡片居中对齐）。未用到的知识库绝对不要传入 knowledgeIds。',
+    description: '实时检索、编辑并操控渠道聚焦画布：支持 get（查看目标渠道当前聚焦板）、search（跨所有渠道全局检索聚焦卡）、'
+      + 'set（点亮本轮 1~5 张工作卡、旧卡自动隐藏不删除）、add（新增单卡）、update（修改指定 cardId）、'
+      + 'hide（隐藏至待聚焦池）、delete（移除）、viewport（主动缩放画布倍率或将指定卡片居中对齐）。'
+      + '主人会话可传 channelId 跨渠道读写；未传 channelId 时默认当前渠道（search 留空则跨全渠道检索）。'
+      + '【强制字数、因果极性与纯人话规范】所有卡片 title 与子节点 title 必须严格 <= 8 个核心字；8 字说不清的事项必须拆成多级 children 树'
+      + '（1 -> 1.1 -> 1.1.1，最多 4 层），详细说明、参数或结论写入节点 detail 字段（无 detail 的节点点击不弹窗）。'
+      + '进行商业推演、归因或拼图思考时，可为子因素节点标注 causalRole（root 核心果 / cause_pos +促进增强因 / '
+      + 'cause_neg -阻碍调节因 / axiom 公理 / gap ?待验拼图）。'
+      + '所有卡片 title、summary、tags 与因素名一律使用纯中文人话，严禁输出 **、#、` 等 Markdown 符号。'
+      + '未用到的知识库绝对不要传入 knowledgeIds。',
     parameters: objSchema({
-      action: pStr('操作类型，默认 set', ['set', 'add', 'update', 'hide', 'delete', 'viewport']),
+      action: pStr('操作类型，默认 set', ['set', 'add', 'update', 'hide', 'delete', 'viewport', 'get', 'search']),
       scope: pStr('作用画布范围：bot 或 session', ['bot', 'session']),
+      channelId: pStr('可选：目标渠道/机器人 ID（主人会话可跨渠道读写；action=search 留空代表跨全部渠道全局检索）'),
+      query: pStr('可选：action=search 时的检索关键词'),
+      includeHidden: pBool('可选：action=search 时是否包含待聚焦隐藏池卡片'),
       cardId: pStr('update / hide / delete 时的目标卡片 ID'),
       zoom: pNum('可选：画布绝对缩放倍率（0.45~1.6，如 1.15 放大、0.75 缩小）'),
       zoomAction: pStr('可选：相对缩放或自适应全景动作', ['in', 'out', 'fit', 'reset']),
       centerCardId: pStr('可选：平滑居中聚焦的目标卡片 ID'),
       centerTitle: pStr('可选：按标题模糊匹配并平滑居中聚焦的目标卡片'),
       cards: pArr('聚焦工作卡片列表（最多 5 张，超过自动收敛第 5 张为混杂）', objSchema({
-        id: pStr('可选卡片或清单项 ID'), title: pStr('主题卡简短标题'), summary: pStr('一句话摘要'),
-        checklistItemId: pStr('关联的工作清单主卡 ID'), subtasks: pArr('子任务列表'),
-        knowledgeIds: pArr('本轮引用的知识库节点 ID'), tags: pArr('聚合标签列表'),
+        id: pStr('可选卡片或清单项 ID'),
+        title: pStr('主题卡极简短标题（严格 <= 8 个核心字，纯中文人话禁止 Markdown 符号）'),
+        summary: pStr('一句话摘要（纯中文人话，禁止 ** / # / ` 等 Markdown 符号）'),
+        aiDetail: pStr('可选：AI 详细分析与执行结论正文（双栏笔记块之一，不覆盖人类 userNote）'),
+        checklistItemId: pStr('关联的工作清单主卡 ID'),
+        subtasks: pArr(
+          '递归子任务/因果因素树节点列表（每个节点：{ id?, title(严格<=8字，纯中文禁止Markdown), done?, '
+            + 'detail?(详细说明，无则点击不弹窗), causalRole?(root 核心果 / cause_pos +促进增强因 / '
+            + 'cause_neg -阻碍调节因 / axiom 公理 / gap ?待验拼图), kind?(task/tool/pivot), '
+            + 'status?(pending/running/done/error), children?(递归下级子节点，支持 1->1.1->1.1.1 最多 4 层) }）',
+          objSchema({
+            id: pStr('可选子节点 ID'),
+            title: pStr('因素或任务极简短标题（严格 <= 8 个核心字，纯中文人话禁止 Markdown）'),
+            done: pBool('是否已完成或已核验'),
+            detail: pStr('可选详细说明（点击展开，无 detail 不弹窗）'),
+            causalRole: pStr(
+              '因果极性：root(核心果) / cause_pos(+促进增强因) / cause_neg(-阻碍调节因) / axiom(公理) / gap(?待验拼图)',
+              ['root', 'cause_pos', 'cause_neg', 'axiom', 'gap'],
+            ),
+            kind: pStr('节点类型', ['task', 'tool', 'pivot']),
+            status: pStr('执行状态', ['pending', 'running', 'done', 'error']),
+            children: pArr('可选下级子节点列表（最多 4 层，结构同上）', { type: 'object' }),
+          }, ['title']),
+        ),
+        knowledgeIds: pArr('本轮引用的知识库节点 ID'),
+        tags: pArr('纯文本聚合标签列表（禁止 Markdown 符号）'),
       }, ['title'])),
     }),
     run(input) {
-      if (boardUtils.isExternalCustomerSession(input.session)) {
-        throw new Error('权限拦截：外部客户沙箱会话禁止调用内部工具 focus_set');
-      }
+      const domain = requireMemoryDomain(bus, input.session, 'focus_set');
+      const isMaster = !domain.isNonOwner && !domain.isExternalBound;
       const botId = resolveSessionBotId(input.session, 'default');
-      let scopeId = botId;
-      if (readArg(input.args, ['scope']) === 'session') scopeId = `session:${input.session.row.id}`;
+      const rawChannel = readArg(input.args, ['channelId', 'channel_id']);
+      let resolvedChannel = rawChannel;
+      if (rawChannel.length > 0) {
+        const hitBot = domain.config.bots.find((b) => b.id === rawChannel || b.name === rawChannel);
+        if (hitBot !== undefined) resolvedChannel = hitBot.id;
+      }
       const action = readArg(input.args, ['action']).toLowerCase() || 'set';
       if (!ALLOWED_FOCUS_ACTIONS.has(action)) {
         return JSON.stringify({ ok: false, error: `不支持的 focus_set 操作：${action}` });
+      }
+      if (action === 'search') {
+        if (!isMaster && resolvedChannel.length > 0 && resolvedChannel !== botId) {
+          throw new Error('权限拦截：非主人会话禁止跨渠道检索聚焦画布');
+        }
+        const query = readArg(input.args, ['query', 'q']);
+        const includeHidden = input.args.includeHidden === true;
+        const all = boardUtils.listAllChannelFocusBoards({ bus, from: 'builtin-tools', query, includeHidden });
+        const limitChannel = !isMaster ? botId : resolvedChannel;
+        let channels = all.channels;
+        let matchedCards = all.matchedCards;
+        if (limitChannel.length > 0) {
+          channels = all.channels.filter((c) => c.channelId === limitChannel);
+          matchedCards = all.matchedCards.filter((m) => m.channelId === limitChannel);
+        }
+        return JSON.stringify({
+          ok: true, action: 'search', query, matchedCount: matchedCards.length, matchedCards,
+          channels: channels.map((c) => ({
+            channelId: c.channelId, channelName: c.channelName,
+            activeCount: c.activeCount, hiddenCount: c.hiddenCount,
+          })),
+        });
+      }
+      let targetBotId = botId;
+      if (resolvedChannel.length > 0 && resolvedChannel !== botId) {
+        if (!isMaster) throw new Error('权限拦截：仅主人会话允许跨渠道读写聚焦画布');
+        targetBotId = resolvedChannel;
+      }
+      let scopeId = targetBotId;
+      if (readArg(input.args, ['scope']) === 'session') scopeId = `session:${input.session.row.id}`;
+      if (action === 'get') {
+        const board = boardUtils.readFocusBoardState({ bus, from: 'builtin-tools', botId: scopeId });
+        return JSON.stringify({ ok: true, action: 'get', scopeId, board });
       }
       const targetCardId = readArg(input.args, ['cardId']);
 
@@ -819,7 +902,8 @@ export function buildFocusSetToolSpec(deps: { readonly bus: Bus }): ToolSpec {
         const nextActive = cur.activeCards.filter((c) => c.id !== targetCardId);
         let nextHidden = cur.hiddenCards.filter((c) => c.id !== targetCardId);
         if (action === 'hide' && target !== undefined && !target.isOverflowBucket) nextHidden = [target, ...nextHidden];
-        const keepOverload = nextActive.length >= boardUtils.MAX_FOCUS_ACTIVE_CARDS && cur.overloadWarning;
+        const focusActiveCount = nextActive.filter((c) => !boardUtils.isTraceFocusCard(c)).length;
+        const keepOverload = focusActiveCount >= boardUtils.MAX_FOCUS_ACTIVE_CARDS && cur.overloadWarning;
         const overloadMessage = keepOverload ? cur.overloadMessage : '';
         boardUtils.writeFocusBoardState({
           bus, from: 'builtin-tools',
@@ -877,10 +961,14 @@ export function buildFocusSetToolSpec(deps: { readonly bus: Bus }): ToolSpec {
       if ((action === 'add' || action === 'update') && currentBoard !== undefined) {
         if (boundCards[0] === undefined) return JSON.stringify({ ok: false, error: 'cards 不能为空' });
         const replaceId = targetCardId || boundCards[0].id;
+        const existingPool = [...currentBoard.activeCards, ...currentBoard.hiddenCards];
         const baseActive = currentBoard.activeCards.filter((c) => !c.isOverflowBucket && c.id !== replaceId);
-        let appendCards: FocusCard[] = [{ ...boundCards[0], id: replaceId }];
-        if (action === 'add') appendCards = [{ ...boundCards[0], id: replaceId }, ...boundCards.slice(1)];
-        const capped = boardUtils.enforceMaxFiveFocusCards([...baseActive, ...appendCards]);
+        let rawAppend: FocusCard[] = [{ ...boundCards[0], id: replaceId }];
+        if (action === 'add') rawAppend = [{ ...boundCards[0], id: replaceId }, ...boundCards.slice(1)];
+        const appendCards = boardUtils.preserveFocusCardsNotes(
+          rawAppend, existingPool, { forcePreserveUserNote: true },
+        );
+        const capped = boardUtils.enforceFocusSlotsPreservingTrace([...baseActive, ...appendCards]);
         const activeIds = new Set(capped.activeCards.map((c) => c.id));
         const nextBoard = {
           ...currentBoard, activeCards: capped.activeCards,
@@ -912,6 +1000,51 @@ export function buildFocusSetToolSpec(deps: { readonly bus: Bus }): ToolSpec {
 
 // ======================================= 4. 前端全嘴控界面自控内建工具（ui_control，前后台会话通用） =======================================
 
+/** 提取并校验 `show_guide_bubble` / `clear_guide_bubbles` 悬浮透明引导气泡载荷。 */
+function applyGuideBubbleArgs(args: Record<string, unknown>, out: Record<string, unknown>): void {
+  const rawAction = readArg(args, ['action']).toLowerCase();
+  const hasShowObj = recordUtils.isPlainObject(args.show_guide_bubble) || recordUtils.isPlainObject(args.guideBubble);
+  if (rawAction === 'show_guide_bubble' || hasShowObj) {
+    let src = args;
+    if (recordUtils.isPlainObject(args.show_guide_bubble)) src = args.show_guide_bubble;
+    else if (recordUtils.isPlainObject(args.guideBubble)) src = args.guideBubble;
+    const title = Array.from(readArg(src, ['title'])).slice(0, MAX_GUIDE_TITLE_CHARS).join('');
+    const text = readArg(src, ['text', 'content', 'message']).slice(0, MAX_GUIDE_TEXT_CHARS);
+    if (title.length === 0 && text.length === 0) return;
+    const rawId = readArg(src, ['id', 'bubbleId', 'bubble_id']);
+    const id = rawId.slice(0, 64) || `guide_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const anchorSelector = readArg(src, ['anchorSelector', 'anchor_selector', 'selector']).slice(0, 180);
+    const rawAnchor = readArg(src, ['anchor']).toLowerCase();
+    let anchor: boardUtils.UiGuideBubbleAnchor | undefined;
+    if (ALLOWED_GUIDE_ANCHORS.has(rawAnchor)) anchor = rawAnchor as boardUtils.UiGuideBubbleAnchor;
+    const rawDismiss = Number(src.autoDismissMs ?? src.auto_dismiss_ms);
+    let autoDismissMs: number | undefined;
+    if (Number.isFinite(rawDismiss) && rawDismiss > 0) {
+      autoDismissMs = Math.min(MAX_GUIDE_DISMISS_MS, Math.max(MIN_GUIDE_DISMISS_MS, Math.round(rawDismiss)));
+    }
+    const bubble: boardUtils.UiGuideBubblePayload = {
+      id, title: title || '提示', text,
+      ...(anchorSelector.length > 0 ? { anchorSelector } : {}),
+      ...(anchor !== undefined ? { anchor } : {}),
+      ...(autoDismissMs !== undefined ? { autoDismissMs } : {}),
+    };
+    out.action = 'show_guide_bubble';
+    out.guideBubble = bubble;
+    return;
+  }
+  const hasClearFlag = args.clear_guide_bubbles !== undefined || args.clearGuideBubbles !== undefined;
+  if (rawAction === 'clear_guide_bubbles' || hasClearFlag) {
+    let clearId = readArg(args, ['id', 'clearGuideBubbleId', 'bubbleId', 'bubble_id']);
+    if (typeof args.clear_guide_bubbles === 'string' && args.clear_guide_bubbles.trim().length > 0) {
+      clearId = args.clear_guide_bubbles.trim();
+    } else if (typeof args.clearGuideBubbles === 'string' && args.clearGuideBubbles.trim().length > 0) {
+      clearId = args.clearGuideBubbles.trim();
+    }
+    out.action = 'clear_guide_bubbles';
+    out.clearGuideBubbleId = clearId.slice(0, 64);
+  }
+}
+
 /** 解析并校验 `ui_control` 参数为强类型指令载荷（同时供内建工具与 `POST /api/ui/control` 复用）。 */
 export function parseUiControlPayload(
   args: Record<string, unknown>, config: ConfigSnapshot,
@@ -931,6 +1064,10 @@ export function parseUiControlPayload(
   if (rawView === 'chat' || rawView === 'focus') out.workspaceView = rawView;
   if (typeof args.dockCollapsed === 'boolean') out.dockCollapsed = args.dockCollapsed;
   if (typeof args.sidebarCollapsed === 'boolean') out.sidebarCollapsed = args.sidebarCollapsed;
+  if (typeof args.topicColumnOpen === 'boolean') out.topicColumnOpen = args.topicColumnOpen;
+  else if (typeof args.topic_column_open === 'boolean') out.topicColumnOpen = args.topic_column_open;
+  const rawChkView = readArg(args, ['checklistView', 'checklist_view']).toLowerCase();
+  if (ALLOWED_CHECKLIST_VIEWS.has(rawChkView)) out.checklistView = rawChkView;
   const rawTheme = readArg(args, ['theme']).toLowerCase();
   if (rawTheme === 'dark-tech' || rawTheme === 'light') out.theme = rawTheme;
   const vp = parseViewportFromArgs(args, selectBotId || 'default');
@@ -942,6 +1079,7 @@ export function parseUiControlPayload(
     const val = readArg(args, keys);
     if (val.length > 0) out[prop] = val;
   }
+  applyGuideBubbleArgs(args, out);
   return out;
 }
 
@@ -950,16 +1088,21 @@ export function buildUiControlToolSpec(deps: { readonly bus: Bus }): ToolSpec {
   const { bus } = deps;
   return makeTool({
     name: 'ui_control', requiredParams: [],
-    description: '操控玄圭 AI 前端界面（前台与后台会话均可用，仅主人有效）：一键切换主导航页签（机器人/工作区/清单/知识库/设置）、'
-      + '切换机器人或飞书子群、切换对话/聚焦画布、收起或展开侧栏与对话栏、缩放居中画布卡片、展开详情抽屉、筛选清单或知识库及切换主题。',
+    description: '操控玄圭 AI 前端界面（前台与后台会话均可用，仅主人有效）：一键切换主导航页签（机器人/工作区/清单/知识库/模型树/设置/下载）、'
+      + '切换机器人或飞书子群、切换对话/聚焦画布、展开或收起侧栏与主题竖栏、切换话题会话、切换清单四象限/卡片/树形视图、'
+      + '缩放居中画布卡片、展开详情抽屉、筛选清单或知识库、切换主题，'
+      + '以及展示或清除无遮罩透明悬浮引导气泡（show_guide_bubble / clear_guide_bubbles）。',
     parameters: objSchema({
-      nav: pStr('一级导航页签', ['bots', 'workspace', 'checklist', 'knowledge', 'settings']),
+      nav: pStr('一级导航页签', ['bots', 'workspace', 'checklist', 'knowledge', 'model-tree', 'settings', 'downloads']),
       settingsCategory: pStr(
         '设置子分类', ['general', 'models', 'bots', 'channels', 'scheduler', 'plugins', 'storage', 'dev'],
       ),
       selectBotId: pStr('切换激活的机器人/好友/子群 ID 或显示名'),
       workspaceView: pStr('对话态 chat 或聚焦画布态 focus', ['chat', 'focus']),
       dockCollapsed: pBool('收起或展开左侧对话栏'), sidebarCollapsed: pBool('收起或展开机器人列表栏'),
+      topicColumnOpen: pBool('展开或收起渠道右侧主题竖栏'),
+      topicSessionId: pStr('切换到指定话题会话 ID'),
+      checklistView: pStr('工作清单视图模式（四象限/卡片/树形）', ['quadrant', 'grid', 'tree']),
       theme: pStr('深色或护眼浅绿主题', ['dark-tech', 'light']), zoom: pNum('画布缩放倍率（0.45~1.6）'),
       zoomAction: pStr('相对缩放或全景居中', ['in', 'out', 'fit', 'reset']),
       centerCardId: pStr('画布居中聚焦卡片 ID'), centerTitle: pStr('画布按标题居中聚焦卡片'),
@@ -967,6 +1110,15 @@ export function buildUiControlToolSpec(deps: { readonly bus: Bus }): ToolSpec {
       checklistSearch: pStr('工作清单关键词筛选'), checklistItemId: pStr('定位到指定工作清单条目 ID'),
       knowledgeSearch: pStr('知识库关键词筛选'), knowledgeDocId: pStr('在知识库打开指定文档 ID'),
       openSessionTraceId: pStr('在工作区打开指定 20 位会话执行轨迹'),
+      action: pStr('可选透明悬浮引导气泡动作', ['show_guide_bubble', 'clear_guide_bubbles']),
+      id: pStr('引导气泡唯一 ID（可选；clear_guide_bubbles 省略则清空全部）'),
+      title: pStr('引导气泡短标题（<= 12 字，show_guide_bubble 使用）'),
+      text: pStr('引导气泡正文说明（show_guide_bubble 使用）'),
+      anchorSelector: pStr('可选：锚定页面目标元素的 CSS 选择器（如 .jb-context-bar）'),
+      anchor: pStr('可选：预设视口锚点方位', [
+        'top-left', 'top-right', 'bottom-left', 'bottom-right', 'center-top', 'center-bottom',
+      ]),
+      autoDismissMs: pNum('可选：气泡自动淡出毫秒数（1000~120000）', true),
     }),
     run(input) {
       const domain = requireMemoryDomain(bus, input.session, 'ui_control');

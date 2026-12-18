@@ -18,17 +18,53 @@ import * as recordUtils from './RecordUtils.ts';
 /** 渠道、聚焦画布与群聊核心常量。 */
 export const SAFE_CHANNEL_SEGMENT_RE = /^[\p{L}\p{N}_-]{1,64}$/u;
 export const MAX_FOCUS_ACTIVE_CARDS = 5;
+export const MAX_FOCUS_SUBTASK_DEPTH = 4;
+export const MAX_FOCUS_TURN_SNAPSHOTS = 50;
 export const GROUP_ROOMS_PREF_KEY = 'group_rooms_config';
 export const DEFAULT_MAX_AI_HOPS = 2;
 const WEBHOOK_TIMEOUT_MS = 25_000;
 const TYPING_TTL_MS = 90_000;
+const FOCUS_TITLE_MAX_UNITS = 8;
+const TRACE_FOCUS_TITLE_MAX_UNITS = 16;
+const GRAPHEME_SEGMENTER = new Intl.Segmenter('zh', { granularity: 'grapheme' });
+const TOPIC_PUNCT_OR_SPACE_RE = /^[\p{P}\p{S}\s]+$/u;
+const LEADING_TITLE_INDEX_RE = /^(?:(?:步骤|step)\s*\d+[\s.:：、-]*|\(?\d+(?:\.\d+)*\)?[.)、:：\s-]+|[①-⑳⑴-⒇•·▪▫-]\s*)+/iu;
+const SYNTHETIC_FOCUS_HEADER_RE = /^\[当前画布聚焦工作卡：[^\n\]]*\]\s*/u;
+const SYNTHETIC_REPLY_HEADER_RE = /^【回复的消息：[^\n】]*】\s*/u;
+const SYNTHETIC_REPLY_MULTILINE_HEADER_RE = /^【回复的消息：[^】]{0,1200}】\s*/u;
+const SYNTHETIC_BARE_REPLY_HEADER_RE = /^(?:回复的消息|引用消息)[：:][^\n]*(?:\n|$)/u;
+const ALLOWED_CAUSAL_ROLES = new Set<NonNullable<FocusSubtask['causalRole']>>([
+  'root', 'cause_pos', 'cause_neg', 'axiom', 'gap',
+]);
+const ORAL_TITLE_PREFIX_RE = new RegExp(
+  '^(?:(?:首先是我该怎么去?|首先是我|首先是|首先|我看到那个|我看到|我想问一下|我想问|请问一下|请问|请帮我|帮我|麻烦'
+    + '|那个|就是说|就是|然后呢|然后|嗯+|呃+|额+|啊+)[，,、。\\s]*)+',
+  'u',
+);
 export const EXTERNAL_SAFE_TOOLS = new Set<string>(['submit_reply', 'read_file', 'list_dir', 'search_files']);
 
-/** 聚焦画布子任务条目结构。 */
+/** 聚焦画布子任务条目结构（支持递归 1 -> 1.1 -> 1.1.1 多级树）。 */
 export interface FocusSubtask {
-  readonly id: string;       /** 子任务唯一标识 */
-  readonly title: string;    /** 子任务标题 */
-  readonly done: boolean;    /** 是否已完成 */
+  readonly id: string;                                                           /** 子任务唯一标识 */
+  readonly title: string;                                                        /** 子任务短标题（严格 <= 8 核心字） */
+  readonly done: boolean;                                                        /** 是否已完成 */
+  readonly detail?: string;                                                      /** 可选详细说明（点击展开） */
+  readonly userNote?: string;                                                    /** 可选人类备注/批注 */
+  readonly kind?: 'task' | 'tool' | 'pivot';                                     /** 可选节点类型：任务/工具/拐点 */
+  readonly status?: 'pending' | 'running' | 'done' | 'error';                    /** 可选执行状态 */
+  readonly causalRole?: 'root' | 'cause_pos' | 'cause_neg' | 'axiom' | 'gap';    /** 可选因果因素角色 */
+  readonly dispatcherSessionId?: string;                                         /** 可选关联分配对话会话 ID */
+  readonly children?: readonly FocusSubtask[];                                   /** 可选下级子节点树（最多 4 层） */
+}
+
+/** 聚焦画布按轮次记录的历史快照结构。 */
+export interface FocusTurnSnapshot {
+  readonly turnKey: string;                       /** 轮次唯一键（同键覆盖更新） */
+  readonly sessionId: string;                     /** 关联会话 ID */
+  readonly messageId?: string;                    /** 可选关联消息 ID */
+  readonly at: number;                            /** 快照毫秒时间戳 */
+  readonly label: string;                         /** 轮次展示标签 */
+  readonly activeCards: readonly FocusCard[];     /** 该轮次对应的聚焦卡片列表 */
 }
 
 /** 单张聚焦工作卡片结构。 */
@@ -36,6 +72,9 @@ export interface FocusCard {
   readonly id: string;                           /** 卡片主键 */
   readonly title: string;                        /** 卡片主题标题 */
   readonly summary: string;                      /** 卡片摘要说明 */
+  readonly cardKind?: 'focus' | 'trace';         /** 卡片类型：重点聚焦卡或本轮执行轨迹卡 */
+  readonly aiDetail?: string;                    /** 可选 AI 详细分析/执行正文（双栏笔记块之一） */
+  readonly userNote?: string;                    /** 可选人类备注/批注（双栏笔记块之二，AI 更新时永久保留） */
   readonly isOverflowBucket: boolean;            /** 是否为超限收敛「混杂」桶 */
   readonly checklistItemId: string;              /** 关联工作清单条目 ID */
   readonly subtasks: readonly FocusSubtask[];    /** 子任务清单 */
@@ -56,6 +95,24 @@ export interface FocusBoardState {
   readonly turnSessionId: string;                /** 触发本轮聚焦的会话 ID */
 }
 
+/** 单渠道聚焦画布概览项。 */
+export interface ChannelFocusBoardEntry {
+  readonly channelId: string;          /** 渠道（机器人）ID */
+  readonly channelName: string;        /** 渠道显示名称 */
+  readonly activeCount: number;        /** 当前亮起聚焦卡数量 */
+  readonly hiddenCount: number;        /** 待聚焦隐藏池卡片数量 */
+  readonly updatedAt: number;          /** 最近更新时间戳 */
+  readonly board: FocusBoardState;     /** 渠道完整聚焦画布状态 */
+}
+
+/** 跨渠道聚焦检索命中的单张卡片记录。 */
+export interface MatchedChannelFocusCard {
+  readonly channelId: string;               /** 归属渠道（机器人）ID */
+  readonly channelName: string;             /** 归属渠道显示名称 */
+  readonly scope: 'active' | 'hidden';      /** 卡片当前所在区域 */
+  readonly card: FocusCard;                 /** 命中的聚焦工作卡片 */
+}
+
 /** AI 派发给聚焦画布的实时视口缩放与居中指令。 */
 export interface FocusViewportCommand {
   readonly scopeId: string;                                /** 目标机器人或会话画布作用域 ID */
@@ -66,27 +123,53 @@ export interface FocusViewportCommand {
   readonly at: number;                                     /** 派发毫秒时间戳 */
 }
 
+/** `ui_control` 支持的一级导航页签联合类型。 */
+export type UiControlNav = 'bots' | 'workspace' | 'checklist' | 'knowledge' | 'model-tree' | 'settings' | 'downloads';
+
+/** `ui_control` 悬浮透明引导气泡的预设视口锚点方位。 */
+export type UiGuideBubbleAnchor =
+  | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'center-top' | 'center-bottom';
+
+/** `ui_control` 悬浮透明引导气泡动作类型。 */
+export type UiControlGuideAction = 'show_guide_bubble' | 'clear_guide_bubbles';
+
+/** `ui_control` 展示悬浮透明引导气泡载荷（`show_guide_bubble`）。 */
+export interface UiGuideBubblePayload {
+  readonly id: string;                      /** 气泡唯一标识（同 ID 覆盖刷新） */
+  readonly title: string;                   /** 气泡短标题（<= 12 字） */
+  readonly text: string;                    /** 气泡正文说明 */
+  readonly anchorSelector?: string;         /** 可选目标元素 CSS 选择器 */
+  readonly anchor?: UiGuideBubbleAnchor;    /** 可选预设视口锚点方位 */
+  readonly autoDismissMs?: number;          /** 可选自动淡出毫秒数 */
+}
+
 /** AI 前后台会话统一操控前端界面的声明式指令。 */
 export interface UiControlCommand {
-  readonly nav?: 'bots' | 'workspace' | 'checklist' | 'knowledge' | 'settings';    /** 切换一级主导航页签 */
-  readonly settingsCategory?: string;                                              /** 可选跳转的设置子分类 */
-  readonly selectBotId?: string;                                                   /** 可选切换激活的机器人/群 ID */
-  readonly workspaceView?: 'chat' | 'focus';                                       /** 可选切换对话态或聚焦画布态 */
-  readonly dockCollapsed?: boolean;                                                /** 可选收起或展开画布左侧对话栏 */
-  readonly sidebarCollapsed?: boolean;                                             /** 可选收起或展开机器人列表侧栏 */
-  readonly theme?: 'dark-tech' | 'light';                                          /** 可选切换暗黑或护眼浅绿主题 */
-  readonly zoom?: number;                                                          /** 可选画布目标缩放倍率 */
-  readonly zoomAction?: 'in' | 'out' | 'fit' | 'reset';                            /** 可选画布相对缩放动作 */
-  readonly centerCardId?: string;                                                  /** 可选画布居中卡片 ID */
-  readonly centerTitle?: string;                                                   /** 可选画布按标题居中卡片 */
-  readonly openCardId?: string;                                                    /** 可选展开右侧详情抽屉的卡片 ID */
-  readonly openKnowledgeId?: string;                                               /** 可选展开右侧详情抽屉的知识节点 ID */
-  readonly checklistSearch?: string;                                               /** 可选工作清单关键词过滤 */
-  readonly checklistItemId?: string;                                               /** 可选选中高亮的工作清单条目 ID */
-  readonly knowledgeSearch?: string;                                               /** 可选知识库检索关键词 */
-  readonly knowledgeDocId?: string;                                                /** 可选打开的知识库文档 ID */
-  readonly openSessionTraceId?: string;                                            /** 可选在工作区打开的 20 位会话轨迹 ID */
-  readonly at: number;                                                             /** 派发毫秒时间戳 */
+  readonly nav?: UiControlNav;                              /** 切换一级主导航页签 */
+  readonly settingsCategory?: string;                       /** 可选跳转的设置子分类 */
+  readonly selectBotId?: string;                            /** 可选切换激活的机器人/群 ID */
+  readonly workspaceView?: 'chat' | 'focus';                /** 可选切换对话态或聚焦画布态 */
+  readonly dockCollapsed?: boolean;                         /** 可选收起或展开画布左侧对话栏 */
+  readonly sidebarCollapsed?: boolean;                      /** 可选收起或展开机器人列表侧栏 */
+  readonly topicColumnOpen?: boolean;                       /** 可选展开或收起渠道右侧主题竖栏 */
+  readonly topicSessionId?: string;                         /** 可选切换到指定话题会话 ID */
+  readonly checklistView?: 'quadrant' | 'grid' | 'tree';    /** 可选工作清单视图模式 */
+  readonly theme?: 'dark-tech' | 'light';                   /** 可选切换暗黑或护眼浅绿主题 */
+  readonly zoom?: number;                                   /** 可选画布目标缩放倍率 */
+  readonly zoomAction?: 'in' | 'out' | 'fit' | 'reset';     /** 可选画布相对缩放动作 */
+  readonly centerCardId?: string;                           /** 可选画布居中卡片 ID */
+  readonly centerTitle?: string;                            /** 可选画布按标题居中卡片 */
+  readonly openCardId?: string;                             /** 可选展开右侧详情抽屉的卡片 ID */
+  readonly openKnowledgeId?: string;                        /** 可选展开右侧详情抽屉的知识节点 ID */
+  readonly checklistSearch?: string;                        /** 可选工作清单关键词过滤 */
+  readonly checklistItemId?: string;                        /** 可选选中高亮的工作清单条目 ID */
+  readonly knowledgeSearch?: string;                        /** 可选知识库检索关键词 */
+  readonly knowledgeDocId?: string;                         /** 可选打开的知识库文档 ID */
+  readonly openSessionTraceId?: string;                     /** 可选在工作区打开的 20 位会话轨迹 ID */
+  readonly action?: UiControlGuideAction;                   /** 可选悬浮透明引导气泡动作 */
+  readonly guideBubble?: UiGuideBubblePayload;              /** 可选展示的悬浮引导气泡载荷 */
+  readonly clearGuideBubbleId?: string;                     /** 可选待清除的单条气泡 ID（空串清全部） */
+  readonly at: number;                                      /** 派发毫秒时间戳 */
 }
 
 /** 外部客户单轮同步推理的纯内存瞬态控制对象（绝不落盘至 SQLite sessions.meta_json）。 */
@@ -399,6 +482,208 @@ export function emitUiControlCommand(command: Omit<UiControlCommand, 'at'>): UiC
 /** 构造指定机器人在 web_preferences 表中的聚焦画布键名。 */
 export function buildFocusPrefKey(botId: string): string { return `focus_board:${cleanText(botId, 'default')}`; }
 
+/** 构造指定机器人在 web_preferences 表中的聚焦轮次快照键名。 */
+export function buildFocusSnapshotsPrefKey(botId: string): string {
+  return `focus_snapshots:${cleanText(botId, 'default')}`;
+}
+
+/** 规范化单行会话标题：去除换行与冗余空白，最多保留 30 字符（供手动标题与外部客户标识使用）。 */
+export function normalizeSessionTitle(rawTitle: string, maxChars = 30): string {
+  if (typeof rawTitle !== 'string') return '';
+  const singleLine = rawTitle.replace(/[\r\n\t]+/gu, ' ').replace(/\s{2,}/gu, ' ').trim();
+  if (singleLine.length <= maxChars) return singleLine;
+  return singleLine.slice(0, maxChars).trim();
+}
+
+/** 按字形簇统计非标点空白核心字符数，超限时平滑截断并去尾标点（默认对话/主题最多 10 核心字）。 */
+export function clampTopicTitleNoPunct(rawTitle: string, maxCoreChars = 10): string {
+  if (typeof rawTitle !== 'string') return '';
+  const limit = Number.isInteger(maxCoreChars) && maxCoreChars > 0 ? maxCoreChars : 10;
+  const flat = rawTitle.replace(/[\r\n\t]+/gu, ' ').replace(/\s{2,}/gu, ' ').trim();
+  if (flat.length === 0) return '';
+  let coreCount = 0;
+  let out = '';
+  for (const { segment } of GRAPHEME_SEGMENTER.segment(flat)) {
+    if (TOPIC_PUNCT_OR_SPACE_RE.test(segment)) {
+      if (coreCount === 0) continue;
+      if (coreCount >= limit) break;
+      out += segment;
+      continue;
+    }
+    if (coreCount >= limit) break;
+    out += segment;
+    coreCount += 1;
+  }
+  return out.replace(/[\p{P}\p{S}\s]+$/gu, '').trim();
+}
+
+/** 当正文非空时，循环剥离开头注入的聚焦工作卡上下文与引用回复系统前缀（含裸前缀）。 */
+export function stripLeadingSyntheticHeaders(rawText: string): string {
+  if (typeof rawText !== 'string') return '';
+  let rest = rawText.trimStart();
+  if (rest.length === 0) return '';
+  while (rest.length > 0) {
+    const next = rest
+      .replace(SYNTHETIC_FOCUS_HEADER_RE, '')
+      .replace(SYNTHETIC_REPLY_HEADER_RE, '')
+      .replace(SYNTHETIC_REPLY_MULTILINE_HEADER_RE, '')
+      .replace(SYNTHETIC_BARE_REPLY_HEADER_RE, '')
+      .trimStart();
+    if (next === rest) break;
+    rest = next;
+  }
+  return rest.trim();
+}
+
+/** 剥离常见 Markdown 语法符号（链接/加粗/斜体/代码/删除线/标题与引用前缀），保留纯人话文本。 */
+export function stripMarkdownPlain(rawText: string): string {
+  if (typeof rawText !== 'string') return '';
+  let text = rawText.replace(/\r\n?/gu, '\n').trim();
+  if (text.length === 0) return '';
+  text = text
+    .replace(/\[([^\]]+)\]\([^)\n]*\)/gu, '$1')
+    .replace(/\*\*|__|`|~~/gu, '')
+    .replace(/\*/gu, '');
+  let prev = '';
+  while (text !== prev) {
+    prev = text;
+    text = text.replace(/^[ \t]*(?:#+\s*|>\s*)/gmu, '');
+  }
+  return text.replace(/^[ \t]+/gmu, '').replace(/[ \t]{2,}/gu, ' ').trim();
+}
+
+/** 组合剥离系统合成引用头与 Markdown 语法标记。 */
+function cleanPlainCanvasText(rawText: string): string {
+  return stripLeadingSyntheticHeaders(stripMarkdownPlain(stripLeadingSyntheticHeaders(rawText)));
+}
+
+/** 剥离标题开头常见的口语起手词与语气填充词。 */
+export function stripLeadingOralFillers(rawText: string): string {
+  if (typeof rawText !== 'string') return '';
+  return rawText.replace(ORAL_TITLE_PREFIX_RE, '').trim();
+}
+
+/** 判断聚焦卡是否属于本轮 AI 执行步骤轨迹卡（不挤占 5 张重点聚焦卡槽位）。 */
+export function isTraceFocusCard(card: Pick<FocusCard, 'id' | 'cardKind'>): boolean {
+  return card.cardKind === 'trace' || card.id.startsWith('exec_');
+}
+
+/** 先剥离行内 Markdown 标记与前导序号，再按字形簇保留非标点核心字（默认 8 字，轨迹卡可传 16）。 */
+export function shortenFocusTitle(rawTitle: string, maxUnits = FOCUS_TITLE_MAX_UNITS): {
+  readonly shortTitle: string;     /** 规整后的短标题 */
+  readonly overflowed: boolean;    /** 原标题是否超限被截断 */
+} {
+  const limit = Number.isInteger(maxUnits) && maxUnits > 0 ? maxUnits : FOCUS_TITLE_MAX_UNITS;
+  const trimmed = typeof rawTitle === 'string' ? rawTitle.replace(/\s+/gu, ' ').trim() : '';
+  const noMarkdown = stripMarkdownPlain(trimmed);
+  const stripped = noMarkdown.replace(LEADING_TITLE_INDEX_RE, '').trim();
+  const clean = stripped.length > 0 ? stripped : noMarkdown;
+  const shortTitle = clampTopicTitleNoPunct(clean, limit);
+  const core = clean.replace(/[\p{P}\p{S}\s]/gu, '');
+  const overflowed = Array.from(GRAPHEME_SEGMENTER.segment(core)).length > limit;
+  return { shortTitle, overflowed };
+}
+
+/** 合并原长标题与既有 detail（去重不丢信息）。 */
+function mergeSubtaskDetail(rawTitle: string, rawDetail: string): string {
+  if (rawDetail.length === 0) return rawTitle;
+  if (rawDetail.includes(rawTitle)) return rawDetail;
+  return `${rawTitle}\n${rawDetail}`;
+}
+
+/** 尝试将超长单行子任务按 `；` / `、` / `|` 拆分为 2~5 项短子句。 */
+function splitOverflowTitleIntoParts(rawTitle: string): {
+  readonly parentSeed: string;          /** 拆分后的父节点标题种子 */
+  readonly parts: readonly string[];    /** 拆出的短子句列表 */
+} | undefined {
+  const clean = rawTitle.replace(/\s+/gu, ' ').trim().replace(LEADING_TITLE_INDEX_RE, '').trim();
+  const colonMatch = /^([^：:]{1,20})[：:](.+)$/u.exec(clean);
+  const body = colonMatch !== null ? (colonMatch[2] ?? '').trim() : clean;
+  const parts = body.split(/[；;、|｜]+/u).map((seg) => seg.trim()).filter((seg) => seg.length > 0);
+  if (parts.length < 2 || parts.length > 5) return undefined;
+  let parentSeed = parts[0] ?? clean;
+  if (colonMatch !== null) parentSeed = (colonMatch[1] ?? '').trim();
+  return { parentSeed, parts };
+}
+
+/** 递归规整单条聚焦子任务节点（最多 4 层深，标题严格 <= 8 字且绝不丢失详情）。 */
+function normalizeFocusSubtask(
+  raw: unknown, idPrefix: string, index: number, depth: number,
+): FocusSubtask | undefined {
+  const fallbackId = `${idPrefix}_${String(index + 1)}`;
+  let id = fallbackId;
+  let rawTitle = '';
+  let done = false;
+  let rawDetail = '';
+  let userNote = '';
+  let kind: FocusSubtask['kind'];
+  let status: FocusSubtask['status'];
+  let causalRole: FocusSubtask['causalRole'];
+  let dispatcherSessionId = '';
+  let rawChildren: unknown[] = [];
+
+  if (typeof raw === 'string') {
+    rawTitle = raw.trim();
+  } else if (recordUtils.isPlainObject(raw)) {
+    id = str(raw, ['id']) || fallbackId;
+    rawTitle = str(raw, ['title', 'text']);
+    rawDetail = str(raw, ['detail', 'details', 'description', 'note']);
+    userNote = str(raw, ['userNote', 'user_note']);
+    const rawKind = str(raw, ['kind']).toLowerCase();
+    if (rawKind === 'task' || rawKind === 'tool' || rawKind === 'pivot') kind = rawKind;
+    const rawStatus = str(raw, ['status']).toLowerCase();
+    if (rawStatus === 'pending' || rawStatus === 'running' || rawStatus === 'done' || rawStatus === 'error') {
+      status = rawStatus;
+    }
+    const rawCausalRole = str(raw, ['causalRole', 'causal_role']).toLowerCase();
+    if (ALLOWED_CAUSAL_ROLES.has(rawCausalRole as NonNullable<FocusSubtask['causalRole']>)) {
+      causalRole = rawCausalRole as NonNullable<FocusSubtask['causalRole']>;
+    }
+    done = raw.done === true || status === 'done';
+    dispatcherSessionId = str(raw, ['dispatcherSessionId']);
+    if (Array.isArray(raw.children)) rawChildren = raw.children;
+    else if (Array.isArray(raw.subtasks)) rawChildren = raw.subtasks;
+  }
+  const plainRawTitle = stripMarkdownPlain(rawTitle);
+  if (plainRawTitle.length === 0) return undefined;
+
+  let children: FocusSubtask[] = [];
+  if (depth < MAX_FOCUS_SUBTASK_DEPTH && rawChildren.length > 0) {
+    for (let i = 0; i < rawChildren.length; i += 1) {
+      const child = normalizeFocusSubtask(rawChildren[i], id, i, depth + 1);
+      if (child !== undefined) children.push(child);
+    }
+  }
+
+  const shortened = shortenFocusTitle(plainRawTitle);
+  let title = stripMarkdownPlain(shortened.shortTitle);
+  let detail = rawDetail;
+
+  if (shortened.overflowed) {
+    let split: ReturnType<typeof splitOverflowTitleIntoParts>;
+    if (children.length === 0 && depth < MAX_FOCUS_SUBTASK_DEPTH) split = splitOverflowTitleIntoParts(plainRawTitle);
+    if (split !== undefined) {
+      title = stripMarkdownPlain(shortenFocusTitle(split.parentSeed).shortTitle) || title;
+      children = split.parts
+        .map((part, idx) => normalizeFocusSubtask(part, id, idx, depth + 1))
+        .filter((item): item is FocusSubtask => item !== undefined);
+    } else {
+      detail = mergeSubtaskDetail(plainRawTitle, rawDetail);
+    }
+  }
+
+  return {
+    id, title, done,
+    ...(detail.length > 0 ? { detail } : {}),
+    ...(userNote.length > 0 ? { userNote } : {}),
+    ...(kind !== undefined ? { kind } : {}),
+    ...(status !== undefined ? { status } : {}),
+    ...(causalRole !== undefined ? { causalRole } : {}),
+    ...(dispatcherSessionId.length > 0 ? { dispatcherSessionId } : {}),
+    ...(children.length > 0 ? { children } : {}),
+  };
+}
+
 /** 将聚焦画布同步镜像写入对应物理目录（失败不阻断 SQLite 主落盘，严格限制在 `channels/` 内）。 */
 function mirrorFocusBoardToDisk(bus: Bus, from: string, state: FocusBoardState): void {
   const isSessionScope = state.botId.startsWith('session:');
@@ -418,35 +703,128 @@ function mirrorFocusBoardToDisk(bus: Bus, from: string, state: FocusBoardState):
   } catch { /* 物理镜像失败不阻断 SQLite 主落盘 */ }
 }
 
-/** 规整单张聚焦工作卡片对象（补齐默认 ID、归一化子任务列表、去重知识库 ID 与标签）。 */
+/** 规整单张聚焦工作卡片对象（补齐默认 ID、识别轨迹卡并规整标题与子任务树、去重知识库 ID 与标签）。 */
 export function normalizeSingleFocusCard(raw: unknown, defaultSource: 'ai' | 'user'): FocusCard | undefined {
   if (!recordUtils.isPlainObject(raw)) return undefined;
-  const title = str(raw, ['title']);
-  if (title.length === 0) return undefined;
+  const rawTitle = cleanPlainCanvasText(str(raw, ['title']));
+  if (rawTitle.length === 0) return undefined;
   const checklistItemId = str(raw, ['checklistItemId', 'checklist_item_id']);
   const id = str(raw, ['id']) || checklistItemId || `focus_${recordUtils.generateId20()}`;
+  const isTrace = raw.cardKind === 'trace' || raw.card_kind === 'trace' || id.startsWith('exec_');
+  const cardKind: 'focus' | 'trace' = isTrace ? 'trace' : 'focus';
+  const isOverflowBucket = raw.isOverflowBucket === true || rawTitle === '混杂';
+  let title = rawTitle;
+  let summary = cleanPlainCanvasText(str(raw, ['summary', 'description']));
+  if (!isOverflowBucket && rawTitle !== '混杂') {
+    const maxUnits = isTrace ? TRACE_FOCUS_TITLE_MAX_UNITS : FOCUS_TITLE_MAX_UNITS;
+    const shortened = shortenFocusTitle(rawTitle, maxUnits);
+    title = stripMarkdownPlain(shortened.shortTitle);
+    if (shortened.overflowed && !summary.includes(rawTitle)) {
+      summary = summary.length > 0 ? `${rawTitle}：${summary}` : rawTitle;
+    }
+  }
   const subtasks: FocusSubtask[] = [];
   const rawSubs = Array.isArray(raw.subtasks) ? raw.subtasks : [];
   for (let i = 0; i < rawSubs.length; i += 1) {
-    const sub: unknown = rawSubs[i];
-    if (typeof sub === 'string' && sub.trim().length > 0) {
-      subtasks.push({ id: `sub_${String(i + 1)}`, title: sub.trim(), done: false });
-      continue;
-    }
-    if (!recordUtils.isPlainObject(sub)) continue;
-    const subTitle = str(sub, ['title', 'text']);
-    if (subTitle.length === 0) continue;
-    subtasks.push({ id: str(sub, ['id']) || `sub_${String(i + 1)}`, title: subTitle, done: sub.done === true });
+    const normSub = normalizeFocusSubtask(rawSubs[i], 'sub', i, 1);
+    if (normSub !== undefined) subtasks.push(normSub);
   }
+  const aiDetail = str(raw, ['aiDetail', 'ai_detail']);
+  const userNote = str(raw, ['userNote', 'user_note']);
   const source = raw.source === 'user' || raw.source === 'ai' ? raw.source : defaultSource;
+  const cleanTags = [...new Set(
+    recordUtils.规整去重标识列表({ rawList: raw.tags })
+      .map((tag) => stripMarkdownPlain(stripLeadingSyntheticHeaders(tag)))
+      .filter((tag) => tag.length > 0 && !tag.includes('回复的消息') && !tag.includes('引用消息')),
+  )];
   return {
-    id, title, summary: str(raw, ['summary', 'description']),
-    isOverflowBucket: raw.isOverflowBucket === true || title === '混杂',
-    checklistItemId, subtasks,
+    id, title, summary, cardKind,
+    ...(aiDetail.length > 0 ? { aiDetail } : {}),
+    ...(userNote.length > 0 ? { userNote } : {}),
+    isOverflowBucket, checklistItemId, subtasks,
     knowledgeIds: recordUtils.规整去重标识列表({ rawList: raw.knowledgeIds }),
-    tags: recordUtils.规整去重标识列表({ rawList: raw.tags }),
+    tags: cleanTags,
     source, updatedAt: finiteNum(raw.updatedAt, Date.now()),
   };
+}
+
+/** 递归收集旧子任务树中全部节点（按 id 建表，同时保留按标题回退表）。 */
+function indexSubtasksById(
+  items: readonly FocusSubtask[],
+  byId: Map<string, FocusSubtask>,
+  byTitle: Map<string, FocusSubtask>,
+): void {
+  for (const item of items) {
+    if (item.id.length > 0 && !byId.has(item.id)) byId.set(item.id, item);
+    if (item.title.length > 0 && !byTitle.has(item.title)) byTitle.set(item.title, item);
+    if (item.children && item.children.length > 0) indexSubtasksById(item.children, byId, byTitle);
+  }
+}
+
+/** 递归保留既有子任务上的人类批注 `userNote`（AI 更新绝不抹除人工笔记）。 */
+export function preserveSubtaskNotes(
+  nextSubtasks: readonly FocusSubtask[],
+  prevSubtasks: readonly FocusSubtask[],
+  opts?: { readonly forcePreserveUserNote?: boolean },
+): readonly FocusSubtask[] {
+  if (nextSubtasks.length === 0 || prevSubtasks.length === 0) return nextSubtasks;
+  const byId = new Map<string, FocusSubtask>();
+  const byTitle = new Map<string, FocusSubtask>();
+  indexSubtasksById(prevSubtasks, byId, byTitle);
+  const forceUser = opts?.forcePreserveUserNote === true;
+
+  const walk = (nodes: readonly FocusSubtask[]): readonly FocusSubtask[] => nodes.map((node) => {
+    const prev = byId.get(node.id) ?? byTitle.get(node.title);
+    const nextChildren = node.children && node.children.length > 0 ? walk(node.children) : node.children;
+    const prevUserNote = prev?.userNote;
+    let nextUserNote = node.userNote;
+    if (prevUserNote && (forceUser || nextUserNote === undefined)) nextUserNote = prevUserNote;
+    if (nextUserNote === node.userNote && nextChildren === node.children) return node;
+    return {
+      ...node,
+      ...(nextUserNote !== undefined && nextUserNote.length > 0 ? { userNote: nextUserNote } : {}),
+      ...(nextChildren !== undefined ? { children: nextChildren } : {}),
+    };
+  });
+  return walk(nextSubtasks);
+}
+
+/** 保留单张聚焦卡及其子任务树既有的人类 `userNote` 与未显式覆盖的 `aiDetail`。 */
+export function preserveFocusCardNotes(
+  nextCard: FocusCard,
+  existingCards: readonly FocusCard[],
+  opts?: { readonly forcePreserveUserNote?: boolean },
+): FocusCard {
+  if (existingCards.length === 0) return nextCard;
+  let prevCard = existingCards.find((c) => c.id === nextCard.id);
+  if (prevCard === undefined && nextCard.checklistItemId.length > 0) {
+    prevCard = existingCards.find((c) => c.checklistItemId === nextCard.checklistItemId);
+  }
+  if (prevCard === undefined && !isTraceFocusCard(nextCard)) {
+    prevCard = existingCards.find((c) => !c.isOverflowBucket && !isTraceFocusCard(c) && c.title === nextCard.title);
+  }
+  if (prevCard === undefined) return nextCard;
+  const forceUser = opts?.forcePreserveUserNote === true || nextCard.source === 'ai';
+  let nextUserNote = nextCard.userNote;
+  if (prevCard.userNote && (forceUser || nextUserNote === undefined)) nextUserNote = prevCard.userNote;
+  const nextAiDetail = nextCard.aiDetail ?? prevCard.aiDetail;
+  const nextSubtasks = preserveSubtaskNotes(nextCard.subtasks, prevCard.subtasks, { forcePreserveUserNote: forceUser });
+  return {
+    ...nextCard,
+    ...(nextAiDetail !== undefined && nextAiDetail.length > 0 ? { aiDetail: nextAiDetail } : {}),
+    ...(nextUserNote !== undefined && nextUserNote.length > 0 ? { userNote: nextUserNote } : {}),
+    subtasks: nextSubtasks,
+  };
+}
+
+/** 批量为聚焦卡片列表保留既有 `userNote` 与未覆盖的 `aiDetail`。 */
+export function preserveFocusCardsNotes(
+  nextCards: readonly FocusCard[],
+  existingCards: readonly FocusCard[],
+  opts?: { readonly forcePreserveUserNote?: boolean },
+): readonly FocusCard[] {
+  if (nextCards.length === 0 || existingCards.length === 0) return nextCards;
+  return nextCards.map((card) => preserveFocusCardNotes(card, existingCards, opts));
 }
 
 /** 强约束最多 5 张聚焦卡：超过 5 张时保留前 4 张，其余收敛为第 5 张「混杂」卡并生成过载提醒。 */
@@ -475,7 +853,7 @@ export function enforceMaxFiveFocusCards(rawList: readonly (FocusCard | undefine
     return { id: item.id || `misc_${String(i + 1)}`, title: item.title, done: false };
   });
   const miscCard: FocusCard = {
-    id: 'focus_overflow_misc', title: '混杂',
+    id: 'focus_overflow_misc', title: '混杂', cardKind: 'focus',
     summary: `本轮涉及 ${String(clean.length)} 个事项，已将以下 ${String(rest.length)} 项零散事项归入混杂卡，建议先收口核心主题。`,
     isOverflowBucket: true, checklistItemId: '', subtasks: mergedSubtasks,
     knowledgeIds: [...mergedKnowledge], tags: [...mergedTags], source: 'ai', updatedAt: Date.now(),
@@ -483,6 +861,29 @@ export function enforceMaxFiveFocusCards(rawList: readonly (FocusCard | undefine
   return {
     activeCards: [...primary, miscCard], overloadWarning: true,
     overloadMessage: `提醒：您当前关注的事情过多（本轮共 ${String(clean.length)} 项），已保留前 4 个核心主题，其余归入「混杂」卡。`,
+  };
+}
+
+/** 保留轨迹卡并仅对非轨迹重点聚焦卡执行 5 卡上限合并（轨迹卡永不挤占 5 张重点卡槽位）。 */
+export function enforceFocusSlotsPreservingTrace(rawList: readonly (FocusCard | undefined)[]): {
+  readonly activeCards: readonly FocusCard[];    /** 轨迹卡前置且重点卡最多 5 张的亮起列表 */
+  readonly overloadWarning: boolean;             /** 重点聚焦卡是否触发过载提醒 */
+  readonly overloadMessage: string;              /** 过载提醒文案 */
+} {
+  const traceCards: FocusCard[] = [];
+  const focusCards: FocusCard[] = [];
+  const seenIds = new Set<string>();
+  for (const card of rawList) {
+    if (card === undefined || seenIds.has(card.id)) continue;
+    seenIds.add(card.id);
+    if (isTraceFocusCard(card)) traceCards.push(card);
+    else focusCards.push(card);
+  }
+  const capped = enforceMaxFiveFocusCards(focusCards);
+  return {
+    activeCards: [...traceCards, ...capped.activeCards],
+    overloadWarning: capped.overloadWarning,
+    overloadMessage: capped.overloadMessage,
   };
 }
 
@@ -511,15 +912,101 @@ export function readFocusBoardState(input: {
   } catch { return empty; }
 }
 
-/** 持久化写入聚焦画布状态，同步镜像物理 focus.json 并向 SSE 订阅方广播变更。 */
+/** 读取指定机器人的聚焦画布按轮次历史快照（最近 50 条，离线或损坏时返回空数组）。 */
+export function readFocusTurnSnapshots(input: {
+  readonly bus: Bus;         /** 总线门面 */
+  readonly from: string;     /** 调用源插件 */
+  readonly botId: string;    /** 目标机器人 ID */
+}): readonly FocusTurnSnapshot[] {
+  const cleanBotId = recordUtils.readNonEmptyText({ value: input.botId, fallback: 'default' });
+  const rawJson = readWebPrefJson(
+    input.bus, input.from, buildFocusSnapshotsPrefKey(cleanBotId), '读取机器人聚焦画布轮次历史快照',
+  );
+  if (rawJson === undefined) return [];
+  try {
+    const parsed: unknown = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) return [];
+    const out: FocusTurnSnapshot[] = [];
+    for (const item of parsed) {
+      if (!recordUtils.isPlainObject(item)) continue;
+      const turnKey = str(item, ['turnKey']);
+      const sessionId = str(item, ['sessionId']) || turnKey;
+      if (turnKey.length === 0 || sessionId.length === 0) continue;
+      const rawCards = Array.isArray(item.activeCards) ? item.activeCards : [];
+      const activeCards = rawCards
+        .map((c) => normalizeSingleFocusCard(c, 'ai'))
+        .filter((c): c is FocusCard => c !== undefined);
+      const messageId = str(item, ['messageId']);
+      out.push({
+        turnKey, sessionId,
+        ...(messageId.length > 0 ? { messageId } : {}),
+        at: finiteNum(item.at, 0),
+        label: str(item, ['label']) || activeCards[0]?.title || '历史快照',
+        activeCards,
+      });
+    }
+    return out.slice(-MAX_FOCUS_TURN_SNAPSHOTS);
+  } catch { return []; }
+}
+
+/** 记录或按 turnKey 覆盖更新指定机器人的单轮次聚焦画布快照（自动截断保留最近 50 条）。 */
+export function recordFocusTurnSnapshot(input: {
+  readonly bus: Bus;                             /** 总线门面 */
+  readonly from: string;                         /** 调用源插件 */
+  readonly botId: string;                        /** 目标机器人 ID */
+  readonly sessionId: string;                    /** 关联会话 ID */
+  readonly messageId?: string;                   /** 可选关联消息 ID */
+  readonly label: string;                        /** 轮次展示标签 */
+  readonly activeCards: readonly FocusCard[];    /** 本轮亮起卡片列表 */
+  readonly turnKey?: string;                     /** 可选轮次唯一键（默认回退 sessionId） */
+  readonly at?: number;                          /** 可选快照时间戳 */
+}): void {
+  const cleanBotId = recordUtils.readNonEmptyText({ value: input.botId, fallback: 'default' });
+  const cleanSessionId = cleanText(input.sessionId);
+  const turnKey = cleanText(input.turnKey, cleanSessionId);
+  if (turnKey.length === 0) return;
+  const cleanMessageId = cleanText(input.messageId);
+  const label = cleanText(input.label, input.activeCards[0]?.title || '聚焦快照').slice(0, 32);
+  const nextSnap: FocusTurnSnapshot = {
+    turnKey, sessionId: cleanSessionId || turnKey,
+    ...(cleanMessageId.length > 0 ? { messageId: cleanMessageId } : {}),
+    at: finiteNum(input.at, Date.now()),
+    label, activeCards: input.activeCards,
+  };
+  const existing = [...readFocusTurnSnapshots({ bus: input.bus, from: input.from, botId: cleanBotId })];
+  const hitIdx = existing.findIndex((item) => item.turnKey === turnKey);
+  if (hitIdx >= 0) existing[hitIdx] = nextSnap;
+  else existing.push(nextSnap);
+  upsertWebPrefJson(
+    input.bus, input.from, buildFocusSnapshotsPrefKey(cleanBotId),
+    existing.slice(-MAX_FOCUS_TURN_SNAPSHOTS), '持久化机器人聚焦画布轮次演变快照',
+  );
+}
+
+/** 持久化写入聚焦画布状态，同步记录轮次快照、镜像物理 focus.json 并向 SSE 订阅方广播变更。 */
 export function writeFocusBoardState(input: {
-  readonly bus: Bus;                  /** 总线门面 */
-  readonly from: string;              /** 调用源插件 */
-  readonly state: FocusBoardState;    /** 待写入的聚焦画布状态 */
+  readonly bus: Bus;                                /** 总线门面 */
+  readonly from: string;                            /** 调用源插件 */
+  readonly state: FocusBoardState;                  /** 待写入的聚焦画布状态 */
+  readonly skipSnapshot?: boolean;                  /** 可选跳过写入轮次快照 */
+  readonly snapshotCards?: readonly FocusCard[];    /** 可选自定义快照卡片列表 */
+  readonly snapshotTurnKey?: string;                /** 可选自定义轮次快照唯一键 */
+  readonly snapshotMessageId?: string;              /** 可选轮次关联消息 ID */
+  readonly snapshotLabel?: string;                  /** 可选轮次快照展示标签 */
 }): void {
   const cleanBotId = recordUtils.readNonEmptyText({ value: input.state.botId, fallback: 'default' });
   const state = cleanBotId === input.state.botId ? input.state : { ...input.state, botId: cleanBotId };
   if (!upsertWebPrefJson(input.bus, input.from, buildFocusPrefKey(cleanBotId), state, '持久化机器人聚焦画布亮起与隐藏卡片状态')) return;
+  if (state.turnSessionId.length > 0 && input.skipSnapshot !== true) {
+    const snapCards = input.snapshotCards ?? state.activeCards;
+    recordFocusTurnSnapshot({
+      bus: input.bus, from: input.from, botId: cleanBotId,
+      sessionId: state.turnSessionId, messageId: input.snapshotMessageId,
+      label: cleanText(input.snapshotLabel, snapCards[0]?.title || '聚焦快照'),
+      activeCards: snapCards, turnKey: input.snapshotTurnKey ?? state.turnSessionId,
+      at: state.updatedAt || Date.now(),
+    });
+  }
   mirrorFocusBoardToDisk(input.bus, input.from, state);
   focusChangeTopic.emit({ scopeId: cleanBotId, updatedAt: state.updatedAt || Date.now() });
 }
@@ -531,9 +1018,14 @@ export function applyNextTurnFocus(input: {
   readonly botId: string;                      /** 目标机器人 ID */
   readonly nextCards: readonly FocusCard[];    /** 新一轮待亮起卡片 */
   readonly turnSessionId?: string;             /** 可选本轮会话 ID */
+  readonly messageId?: string;                 /** 可选本轮关联消息 ID */
+  readonly turnLabel?: string;                 /** 可选本轮快照展示标签 */
+  readonly snapshotTurnKey?: string;           /** 可选自定义轮次快照唯一键 */
 }): FocusBoardState {
   const prev = readFocusBoardState({ bus: input.bus, from: input.from, botId: input.botId });
-  const capped = enforceMaxFiveFocusCards(input.nextCards);
+  const existingPool = [...prev.activeCards, ...prev.hiddenCards];
+  const preservedNextCards = preserveFocusCardsNotes(input.nextCards, existingPool);
+  const capped = enforceMaxFiveFocusCards(preservedNextCards);
   const nextActiveIds = new Set(capped.activeCards.map((c) => c.id));
   const nextActiveTitles = new Set(capped.activeCards.map((c) => c.title));
   const nextHidden: FocusCard[] = [];
@@ -550,8 +1042,87 @@ export function applyNextTurnFocus(input: {
     overloadWarning: capped.overloadWarning, overloadMessage: capped.overloadMessage,
     updatedAt: Date.now(), turnSessionId: input.turnSessionId || '',
   };
-  writeFocusBoardState({ bus: input.bus, from: input.from, state: nextState });
+  writeFocusBoardState({
+    bus: input.bus, from: input.from, state: nextState,
+    snapshotTurnKey: input.snapshotTurnKey, snapshotMessageId: input.messageId, snapshotLabel: input.turnLabel,
+  });
   return nextState;
+}
+
+/** 递归检测子任务树中是否包含目标关键词（忽略大小写）。 */
+function matchesSubtaskTreeKeyword(items: readonly FocusSubtask[], kw: string): boolean {
+  for (const item of items) {
+    if (item.title.toLowerCase().includes(kw)) return true;
+    if (typeof item.detail === 'string' && item.detail.toLowerCase().includes(kw)) return true;
+    if (typeof item.userNote === 'string' && item.userNote.toLowerCase().includes(kw)) return true;
+    if (item.children && item.children.length > 0 && matchesSubtaskTreeKeyword(item.children, kw)) return true;
+  }
+  return false;
+}
+
+/** 检测单张聚焦工作卡是否命中检索关键词（匹配标题、摘要、双栏笔记、标签及递归子任务树）。 */
+function matchesFocusCardKeyword(card: FocusCard, kw: string): boolean {
+  if (kw.length === 0) return true;
+  if (card.title.toLowerCase().includes(kw) || card.summary.toLowerCase().includes(kw)) return true;
+  if (typeof card.aiDetail === 'string' && card.aiDetail.toLowerCase().includes(kw)) return true;
+  if (typeof card.userNote === 'string' && card.userNote.toLowerCase().includes(kw)) return true;
+  if (card.tags.some((tag) => tag.toLowerCase().includes(kw))) return true;
+  return matchesSubtaskTreeKeyword(card.subtasks, kw);
+}
+
+/** 扫描全部已配置渠道（含 default）读取聚焦画布状态，支持按关键词跨渠道检索聚焦卡。 */
+export function listAllChannelFocusBoards(input: {
+  readonly bus: Bus;                   /** 总线门面 */
+  readonly from: string;               /** 调用源插件 */
+  readonly query?: string;             /** 可选检索关键词（忽略大小写） */
+  readonly includeHidden?: boolean;    /** 是否包含待聚焦隐藏池卡片 */
+}): {
+  readonly channels: readonly ChannelFocusBoardEntry[];         /** 全渠道聚焦画布概览列表 */
+  readonly matchedCards: readonly MatchedChannelFocusCard[];    /** 命中的聚焦工作卡片集合 */
+} {
+  let bots: readonly BotConfig[] = [];
+  try {
+    const cfg = input.bus.ReadVal({
+      from: input.from, plugin: 'resources', key: 'config', reason: '扫描全部已配置渠道的聚焦画布状态',
+    });
+    if (Array.isArray(cfg?.bots)) bots = cfg.bots;
+  } catch { /* 配置未就绪时仅扫描 default 渠道 */ }
+
+  const targets: Array<{ readonly id: string; readonly name: string }> = [];
+  const seen = new Set<string>();
+  for (const bot of bots) {
+    const id = cleanText(bot.id);
+    if (id.length === 0 || seen.has(id)) continue;
+    seen.add(id);
+    targets.push({ id, name: cleanText(bot.name, id) });
+  }
+  if (!seen.has('default')) targets.push({ id: 'default', name: '默认渠道' });
+
+  const kw = cleanText(input.query).toLowerCase();
+  const includeHidden = input.includeHidden === true;
+  const channels: ChannelFocusBoardEntry[] = [];
+  const matchedCards: MatchedChannelFocusCard[] = [];
+
+  for (const target of targets) {
+    const board = readFocusBoardState({ bus: input.bus, from: input.from, botId: target.id });
+    channels.push({
+      channelId: target.id, channelName: target.name,
+      activeCount: board.activeCards.length, hiddenCount: board.hiddenCards.length,
+      updatedAt: board.updatedAt, board,
+    });
+    for (const card of board.activeCards) {
+      if (matchesFocusCardKeyword(card, kw)) {
+        matchedCards.push({ channelId: target.id, channelName: target.name, scope: 'active', card });
+      }
+    }
+    if (!includeHidden) continue;
+    for (const card of board.hiddenCards) {
+      if (matchesFocusCardKeyword(card, kw)) {
+        matchedCards.push({ channelId: target.id, channelName: target.name, scope: 'hidden', card });
+      }
+    }
+  }
+  return { channels, matchedCards };
 }
 
 
@@ -882,7 +1453,7 @@ export function buildFeishuSendFileArgs(
     replyToMessageId: base.replyToMessageId ?? opt(['replyToMessageId', 'reply_to_message_id']),
     fileName: opt(['fileName', 'file_name', 'filename']),
     filePath: opt(['filePath', 'file_path', 'path']),
-    workspace: opt(['workspace']) ?? base.workspace,
+    workspace: base.workspace ?? opt(['workspace']),
     base64: opt(['base64', 'dataBase64', 'data_base64', 'contentBase64', 'content_base64', 'dataUrl', 'data_url']),
     attachmentId: opt(['attachmentId', 'attachment_id']),
     url: opt(['url', 'fileUrl', 'file_url', 'imageUrl', 'image_url']),

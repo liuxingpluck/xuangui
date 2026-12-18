@@ -2,86 +2,104 @@
 import type { Bus } from '../Bus.ts';
 import * as groupRoomUtils from '../utils/BoardAndRoomUtils.ts';
 import * as recordUtils from '../utils/RecordUtils.ts';
+import type { HttpAuthContext } from '../plugins/ch_web_api/HttpCore.ts';
 import {
-  type GroupReplyHandler, execRelaySql, appendWebSessionMessage, normalizeChannels, parseRelayRow, sendFeishuReply,
+  type GroupReplyHandler, appendWebSessionMessage, claimRelay, normalizeChannels, saveDelivery, sendFeishuReply,
 } from '../plugins/ch_web_api/RelayDelivery.ts';
+
+
+interface Delivery {
+  bus: Bus;                                 /** 跨插件调用 */
+  auth: HttpAuthContext;                    /** 已核验的调用主体 */
+  body: Record<string, unknown>;            /** 请求体 */
+  id: number;                               /** 原消息编号 */
+  text: string;                             /** 回复正文 */
+  rawFiles: Record<string, unknown>[];      /** 回复附件 */
+  groupReplyHandler?: GroupReplyHandler;    /** 群聊回复入口 */
+}
 
 
 // ======================================= 群聊回执交给 C3，其余按指定渠道逐一送达 =======================================
 
-/** 按消息原始渠道投递，群聊回复进入下一轮派发。 */
-export async function deliverReply({ bus, row, body, id, text, rawFiles, groupReplyHandler }: {
-  bus: Bus;                                 /** 跨插件调用 */
-  row: Record<string, unknown>;             /** 原始中继记录 */
-  body: Record<string, unknown>;            /** 已校验的请求体 */
-  id: number;                               /** 消息编号 */
-  text: string;                             /** 消息正文 */
-  rawFiles: Record<string, unknown>[];      /** 回复附件 */
-  groupReplyHandler?: GroupReplyHandler;    /** 群聊回复入口 */
-}) {
-  const record = parseRelayRow(row);
+/** 两个回写入口从同一处抢占投递权，重试保留成功渠道。 */
+export async function deliverReply(input: Delivery) {
+  const { bus, auth, body, id, text, groupReplyHandler } = input;
+  const claim = claimRelay(bus, auth, id);
+  const { record, groupMeta, results } = claim;
   const botId = String(record.botId);
   const workerId = String(record.workerId);
-  groupRoomUtils.markChatTypingCleared({ botId, memberId: workerId, memberName: workerId });
-
-  if (
-    String(record.sourceChannel) === 'group' && groupReplyHandler !== undefined
-    && typeof row.feishu_meta_json === 'string' && row.feishu_meta_json.trim().length > 0
-  ) {
-    let groupMeta: Record<string, unknown> = {};
-    try { groupMeta = recordUtils.toPlainObject(JSON.parse(row.feishu_meta_json) as unknown); } catch { /* 忽略 */ }
-    if (recordUtils.readStringField({ record: groupMeta, keys: ['groupId'] }).length > 0) {
-      const groupRes = await groupReplyHandler({ groupMeta, text });
-      const repliedAt = Date.now();
-      execRelaySql(
-        bus, 'UPDATE relay_messages SET state = ?, reply_text = ?, replied_at = ? WHERE id = ?',
-        ['replied', text, repliedAt, id], '多 AI 群聊中继成员回复后标记为 replied',
-      );
+  const isAdmin = auth.role === 'boss_admin';
+  let sessionId = String(record.sessionId);
+  if (isAdmin && record.sourceChannel !== 'group') {
+    sessionId = recordUtils.readTextWithFallback({
+      record: body, keys: ['sessionId', 'session_id'], fallback: sessionId,
+    });
+  }
+  const progress = { bus, id, claim, sessionId, text };
+  try {
+    groupRoomUtils.markChatTypingCleared({ botId, memberId: workerId, memberName: workerId });
+    if (record.sourceChannel === 'group' && groupMeta.groupId) {
+      if (!groupReplyHandler) throw new Error('群聊回复入口未就绪');
+      const groupRes = await groupReplyHandler({ groupMeta, sessionId, text });
+      results.set('group', { channel: 'group', ok: true, ...groupRes });
+      const repliedAt = saveDelivery({ ...progress, state: 'replied' });
       return {
         ok: true, group: true, ...groupRes, message: { ...record, state: 'replied', replyText: text, repliedAt },
       };
     }
+    let channels = normalizeChannels(body.channels);
+    if (!channels.length) channels = normalizeChannels(record.defaultChannels);
+    if (!channels.length) channels = ['web'];
+    channels = [...new Set([...results.keys(), ...channels])];
+    for (const channel of channels) {
+      if (results.get(channel)?.ok) continue;
+      const result = await deliverChannel(input, record, channel, progress.sessionId);
+      results.set(channel, result);
+      if (typeof result.sessionId === 'string') progress.sessionId = result.sessionId;
+      saveDelivery({ ...progress, state: 'delivering' });
+    }
+    const channelResults = [...results.values()];
+    if (channelResults.some((result) => result.ok !== true)) {
+      saveDelivery({ ...progress, state: 'failed' });
+      return { ok: false, error: '中继未全部送达', channels, channelResults };
+    }
+    const repliedAt = saveDelivery({ ...progress, state: 'replied' });
+    return {
+      ok: true, channels, channelResults,
+      message: { ...record, sessionId: progress.sessionId, state: 'replied', replyText: text, repliedAt },
+    };
+  } catch {
+    if (record.sourceChannel === 'group' && !results.has('group')) {
+      results.set('group', { channel: 'group', ok: false });
+    }
+    saveDelivery({ ...progress, state: 'failed' });
+    return { ok: false, error: '中继投递失败', channelResults: [...results.values()] };
   }
+}
 
-  let targetChannels = normalizeChannels(body.channels);
-  if (targetChannels.length === 0) targetChannels = normalizeChannels(record.defaultChannels);
-  if (targetChannels.length === 0) targetChannels = ['web'];
-  const feishuTarget = recordUtils.toPlainObject(body.feishuTarget);
-  let sessionId = recordUtils.readTextWithFallback({
-    record: body, keys: ['sessionId', 'session_id'], fallback: String(record.sessionId),
-  });
-
-  const channelResults: Record<string, unknown>[] = [];
-  for (const ch of targetChannels) {
-    if (ch === 'feishu') {
-      const feishuRes = await sendFeishuReply({
-        bus, text, botId, files: rawFiles, storedMeta: record.feishuMeta, feishuTarget,
+async function deliverChannel(
+  input: Delivery, record: Record<string, unknown>, channel: string, sessionId: string,
+): Promise<Record<string, unknown>> {
+  const { auth, bus, text, rawFiles, body } = input;
+  const botId = String(record.botId);
+  try {
+    if (channel === 'feishu') {
+      const isAdmin = auth.role === 'boss_admin';
+      const feishuTarget = isAdmin ? recordUtils.toPlainObject(body.feishuTarget) : {};
+      return await sendFeishuReply({
+        bus, text, botId, files: rawFiles, storedMeta: record.feishuMeta, feishuTarget, allowTrustedLocalPath: isAdmin,
       });
-      channelResults.push(feishuRes);
-      continue;
     }
-    if (ch !== 'web') { channelResults.push({ channel: ch, ok: false, error: '暂不支持该回复渠道' }); continue; }
-    const fileSummary = rawFiles.map(
-      (f) => recordUtils.readStringField({ record: f, keys: ['fileName', 'file_name', 'filePath', 'path'] }) || '附件',
-    ).join('、');
-    let webText = text;
-    if (rawFiles.length > 0) {
-      webText = text.length > 0 ? `${text}\n[附带发送飞书文件: ${fileSummary}]` : `[已向飞书发送文件: ${fileSummary}]`;
-    }
-    const webRes = await appendWebSessionMessage({
+    if (channel !== 'web') return { channel, ok: false, error: '暂不支持该回复渠道' };
+    const summary = rawFiles.map((file) => recordUtils.readStringField({
+      record: file, keys: ['fileName', 'file_name', 'filePath', 'path'],
+    }) || '附件').join('、');
+    const webText = summary ? (text + '\n[附件: ' + summary + ']').trim() : text;
+    const result = await appendWebSessionMessage({
       bus, sessionId, botId, sourceChannel: String(record.sourceChannel), role: 'assistant', text: webText,
     });
-    sessionId = webRes.sessionId;
-    channelResults.push({ channel: 'web', ok: true, ...webRes });
+    return { channel, ok: true, ...result };
+  } catch {
+    return { channel, ok: false, error: '渠道投递失败' };
   }
-
-  const repliedAt = Date.now();
-  execRelaySql(
-    bus, 'UPDATE relay_messages SET state = ?, reply_text = ?, replied_at = ?, session_id = ? WHERE id = ?',
-    ['replied', text, repliedAt, sessionId, id], '多渠道回复完成后更新中继消息为 replied 状态',
-  );
-  return {
-    ok: true, message: { ...record, sessionId, state: 'replied', replyText: text, repliedAt },
-    channels: targetChannels, channelResults,
-  };
 }

@@ -88,7 +88,8 @@ export class Tools extends cordis.Service {
   async execute(input: types.ToolExecuteInput): Promise<types.ToolOutcome> {
     // 1. 入口状态守卫并派发关口三（session/before-tool）串行审查
     const { call: toolCall, session, signal: abortSignal } = input;
-    if (session.row.state !== 'running' || abortSignal.aborted) {
+    const independent = input.independent === true && !session.row.archived && session.row.state !== 'archived';
+    if ((!independent && session.row.state !== 'running') || abortSignal.aborted) {
       return { text: '未执行：会话已停止', isError: true };
     }
     const toolGate: types.ToolGate = { session, call: toolCall };

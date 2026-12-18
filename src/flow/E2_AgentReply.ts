@@ -24,70 +24,83 @@ export async function handleWorkspaceAgentReply(input: {
   readonly reply: FastifyReply;             /** Fastify 响应对象 */
   readonly explicitWorkspaceId?: string;    /** 路径参数固化的工作区 ID */
 }): Promise<void> {
-  const prepared = await prepareAgentRequest(input);
-  if (!prepared) return;
-  const { bus, reply } = input;
-  const {
-    body, target, workspaceId, callerAuth, scope, requestedBotId, requestedModel,
-    rawQuestion, transientContext, idemKey,
-  } = prepared;
-  const cachedHit = readIdempotencyHit(idemKey);
-  if (cachedHit !== undefined) {
-    await reply.code(cachedHit.statusCode).send({ ...cachedHit.payload, idempotentReplay: true });
-    return;
-  }
-
-  let clientClosed = false;
-  let activeSessionRef: SessionInstance | undefined;
-  const onReplyClose = (): void => {
-    if (reply.raw.writableFinished || reply.sent) return;
-    clientClosed = true;
-    if (activeSessionRef?.row.state === 'running') activeSessionRef.stop('HTTP 客户端连接已断开');
+  const { bus, reply, req } = input;
+  let closed = req.raw.aborted || reply.raw.destroyed || (req.raw.destroyed && !req.raw.complete);
+  const isClosed = () => closed || reply.raw.destroyed;
+  let activeSession: SessionInstance | undefined;
+  const onClose = (): void => {
+    if (reply.raw.writableFinished) return;
+    closed = true;
+    activeSession?.stop('HTTP 客户端连接已断开');
   };
-  reply.raw.once('close', onReplyClose);
+  reply.raw.once('close', onClose);
+  req.raw.once('aborted', onClose);
+  try {
+    if (isClosed()) return;
+    const prepared = await prepareAgentRequest(input);
+    if (!prepared || isClosed()) return;
+    const { idemKey, fingerprint } = prepared;
+    const lockKey = idemKey ? 'idem::' + idemKey : '';
+    const result = await withBoundedLock(lockKey, isClosed, async () => {
+      const cached = readIdempotencyHit(bus, idemKey);
+      if (cached && cached.fingerprint !== fingerprint) {
+        return { statusCode: 409, payload: { ok: false, error: '同一消息编号对应不同请求内容' } };
+      }
+      if (cached) return { statusCode: cached.statusCode, payload: { ...cached.payload, idempotentReplay: true } };
+      const output = await runCustomerRequest({
+        bus, prepared, isClosed, setActive: (session) => { activeSession = session; },
+      });
+      if (output.statusCode === 200 || output.statusCode === 422) {
+        writeIdempotencyHit(bus, idemKey, fingerprint, output.statusCode, output.payload);
+      }
+      return output;
+    });
+    if (isClosed() || reply.sent) return;
+    const output = result.acquired ? result.value : busy;
+    await reply.code(output.statusCode).send(output.payload);
+  } finally {
+    req.raw.off('aborted', onClose);
+    reply.raw.off('close', onClose);
+  }
+}
 
+const disconnected = { statusCode: 499, payload: { ok: false, delivered: false, error: '客户端已断开' } };
+const busy = { statusCode: 429, payload: { ok: false, delivered: false, error: '并发请求过多，请稍后重试' } };
+
+async function runCustomerRequest(input: {
+  bus: Bus;                                                                  /** 总线门面 */
+  prepared: NonNullable<Awaited<ReturnType<typeof prepareAgentRequest>>>;    /** 已验证请求 */
+  isClosed: () => boolean;                                                   /** 连接状态 */
+  setActive: (session: SessionInstance) => void;                             /** 绑定断连取消 */
+}) {
+  const { bus, isClosed, prepared } = input;
+  const {
+    body, target, workspaceId, callerAuth, scope, requestedBotId, requestedModel, rawQuestion, transientContext,
+  } = prepared;
   const requestedEffort = recordUtils.normalizeThinkingEffort({ value: body.thinkingEffort });
   const rawMaxSteps = Number(body.maxSteps);
   let maxTurnSteps = target.maxSteps;
   if (Number.isInteger(rawMaxSteps) && rawMaxSteps >= 2) maxTurnSteps = Math.min(rawMaxSteps, MAX_EXTERNAL_STEPS_CAP);
-  const customerLockKey = scope.customerKey ? `cust::${workspaceId}::${scope.customerKey}` : '';
-
-  try {
-    const lockOut = await withBoundedLock(customerLockKey, () => clientClosed, async () => {
-      const resolved = await resolveWorkspaceCustomerSession({
-        bus, target, body, scope, callerUserId: callerAuth.userId,
-        requestedBotId, requestedModel, requestedEffort, maxTurnSteps,
-      });
-      if (!resolved.ok) return { statusCode: resolved.statusCode, payload: { ok: false, error: resolved.error } };
-      const { session, reusedSession } = resolved;
-      const innerOut = await withBoundedLock(`sess::${session.row.id}`, () => clientClosed, async () => {
-        activeSessionRef = session;
-        return executeLockedExternalTurn({
-          bus, session, target, scope, reusedSession, maxTurnSteps, rawQuestion, transientContext,
-          isClientClosed: () => clientClosed,
-        });
-      });
-      if (innerOut.acquired) return innerOut.value;
-      return {
-        statusCode: innerOut.reason === 'queue_full' ? 429 : 499,
-        payload: { ok: false, delivered: false, reply: '', text: '', error: '同一会话并发排队过多或客户端已断开' },
-      };
+  const customerKey = JSON.stringify([callerAuth.userId, workspaceId, scope.customerKey || body.sessionId]);
+  const outer = await withBoundedLock('cust::' + customerKey, isClosed, async () => {
+    const resolved = await resolveWorkspaceCustomerSession({
+      bus, target, body, scope, callerUserId: callerAuth.userId, allowedBots: prepared.allowedBots,
+      requestedBotId, requestedModel, requestedEffort, maxTurnSteps,
     });
-
-    if (!lockOut.acquired) {
-      if (!clientClosed && !reply.sent) {
-        await reply.code(429).send({
-          ok: false, delivered: false, reply: '', text: '', error: '同一客户并发请求过多，请稍后重试',
-        });
-      }
-      return;
-    }
-    const { statusCode, payload } = lockOut.value;
-    if (statusCode === 200 || statusCode === 422) writeIdempotencyHit(idemKey, statusCode, payload);
-    if (!clientClosed && !reply.sent) await reply.code(statusCode).send(payload);
-  } finally {
-    reply.raw.off('close', onReplyClose);
-  }
+    if (isClosed()) return disconnected;
+    if (!resolved.ok) return { statusCode: resolved.statusCode, payload: { ok: false, error: resolved.error } };
+    const { session, reusedSession } = resolved;
+    const inner = await withBoundedLock('sess::' + session.row.id, isClosed, async () => {
+      if (session.hasActiveOrPendingRun) return busy;
+      input.setActive(session);
+      return executeLockedExternalTurn({
+        bus, session, target, scope, reusedSession, maxTurnSteps, rawQuestion, transientContext,
+        isClientClosed: isClosed,
+      });
+    });
+    return inner.acquired ? inner.value : busy;
+  });
+  return outer.acquired ? outer.value : busy;
 }
 
 
@@ -99,6 +112,7 @@ async function resolveWorkspaceCustomerSession(input: {
   readonly target: WorkspaceDirectTarget;      /** 已校验的工作区直连模型目标 */
   readonly body: Record<string, unknown>;      /** 已规整请求体 */
   readonly scope: ExternalCustomerScope;       /** 客户唯一键与标题信息 */
+  readonly allowedBots: string[];              /** 可复用会话的机器人范围 */
   readonly callerUserId: string;               /** 可选授权调用方标识 */
   readonly requestedBotId?: string;            /** 可选显式直连 Bot ID */
   readonly requestedModel?: string;            /** 可选显式覆盖模型 */
@@ -119,7 +133,8 @@ async function resolveWorkspaceCustomerSession(input: {
   if (explicit) {
     if (!recordUtils.SAFE_SESSION_ID_RE.test(rawSid)) return { ok: false, statusCode: 400, error: '无效的 sessionId' };
     const owned = await verifyExplicitSessionOwnership({
-      bus, sessionId: rawSid, workspaceId, customerKey: scope.customerKey,
+      bus, sessionId: rawSid, workspaceId, customerKey: scope.customerKey, subjectId: input.callerUserId,
+      allowedBots: input.allowedBots,
     });
     if (!owned.ok) return owned;
     sessionId = rawSid;
@@ -130,6 +145,13 @@ async function resolveWorkspaceCustomerSession(input: {
     });
   }
 
+  if (sessionId && !explicit) {
+    const owned = await verifyExplicitSessionOwnership({
+      bus, sessionId, workspaceId, customerKey: scope.customerKey, subjectId: input.callerUserId,
+      allowedBots: input.allowedBots,
+    });
+    if (!owned.ok) sessionId = undefined;
+  }
   if (sessionId && resetSession && body.archivePrevious !== false) {
     await bus.CallFn({
       from: 'ch_web_api', plugin: 'sessions', fn: 'setArchived',
@@ -137,12 +159,11 @@ async function resolveWorkspaceCustomerSession(input: {
     }).catch(() => undefined);
   } else if (sessionId && !resetSession) {
     const found = await resolveSessionForAppend({
-      bus, sessionId, requestedModel, requestedBotId, requestedThinkingEffort: effortArg,
+      bus, sessionId, requestedModel, requestedBotId, requestedThinkingEffort: effortArg, executionMode: 'approve',
     });
     if (found.ok) {
       found.session.写入扩展数据({ key: 'sessionAudience', value: 'external' });
       found.session.写入扩展数据({ key: 'isOwner', value: false });
-      found.session.写入扩展数据({ key: 'executionMode', value: 'approve' });
       return { ok: true, session: found.session, reusedSession: true };
     }
     if (explicit) return found;
@@ -154,7 +175,7 @@ async function resolveWorkspaceCustomerSession(input: {
   });
   const extraMeta: Record<string, unknown> = {
     sessionAudience: 'external', isOwner: false, executionMode: 'approve',
-    customerKey: scope.customerKey, scopeKey: scope.customerKey,
+    customerKey: scope.customerKey, scopeKey: scope.customerKey, subjectId: input.callerUserId,
   };
   if (input.callerUserId.length > 0) extraMeta.callerUserId = input.callerUserId;
   if (scope.compactContext !== undefined) extraMeta.externalContext = scope.compactContext;
@@ -208,7 +229,7 @@ async function executeLockedExternalTurn(input: {
     qaReviewed: false, qaReason: '', customerLanguage: '', replyLanguage: '',
   };
 
-  const prevMaxSteps = session.读取扩展数据('maxSteps');
+  if (input.isClientClosed()) return disconnected;
   let timedOut = false;
   const timeoutHandle = setTimeout(() => {
     timedOut = true;
@@ -217,7 +238,6 @@ async function executeLockedExternalTurn(input: {
 
   boardRoomUtils.registerExternalTurn(session.row.id, transient);
   activeExternalDetails.set(session.row.id, detail);
-  session.写入扩展数据({ key: 'maxSteps', value: maxTurnSteps + 4 });
   try {
     session.appendMessage({ content: rawQuestion });
     await session.run();
@@ -229,6 +249,8 @@ async function executeLockedExternalTurn(input: {
     }
     if (lastMsg !== undefined) {
       const review = await runServerEnforcedQa({ bus, session, detail, candidateReply: lastMsg.text.trim() });
+      if (input.isClientClosed()) return disconnected;
+      if (timedOut) return { statusCode: 504, payload: { ok: false, error: '外部客户会话超时' } };
       detail.qaReviewed = true; detail.qaReason = review.reason;
       detail.customerLanguage = review.customerLanguage; detail.replyLanguage = review.replyLanguage;
       if (review.status === 'infra_error') detail.qaInfraError = true;
@@ -239,8 +261,6 @@ async function executeLockedExternalTurn(input: {
     }
   } finally {
     clearTimeout(timeoutHandle);
-    if (prevMaxSteps === undefined) delete session.row.meta.maxSteps;
-    else session.写入扩展数据({ key: 'maxSteps', value: prevMaxSteps });
     boardRoomUtils.clearExternalTurn(session.row.id, turnId);
     if (activeExternalDetails.get(session.row.id) === detail) activeExternalDetails.delete(session.row.id);
   }
@@ -248,15 +268,15 @@ async function executeLockedExternalTurn(input: {
   if (httpCore.isPluginOnline({ bus, pluginName: 'session-store', reason: '返回 200 前等待持久化事务落盘' })) {
     try {
       await bus.CallFn({
-        from: 'ch_web_api', plugin: 'sessionStore', fn: 'flushSnapshot', args: [],
+        from: 'ch_web_api', plugin: 'sessionStore', fn: 'flushSnapshot', args: [session.row.id],
         reason: '确保本轮客户消息与回复落盘成功后再返回 HTTP 响应',
       });
-    } catch (flushErr) {
+    } catch {
       return {
         statusCode: 500,
         payload: {
           ok: false, status: 'persistence_error', delivered: false, needHuman: true,
-          reply: '', text: '', error: `会话持久化落盘失败：${recordUtils.getErrorMessage(flushErr)}`,
+          reply: '', text: '', error: '会话持久化落盘失败',
         },
       };
     }

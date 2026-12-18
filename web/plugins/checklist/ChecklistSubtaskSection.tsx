@@ -109,14 +109,14 @@ export function ChecklistSubtaskSection(props: ChecklistSubtaskSectionProps): JS
   const doneCount = directSubs.filter((sub) => sub.done).length;
   const totalCount = directSubs.length;
 
-  /** 回车极速创建直属子任务（保留当前父任务选中态并自动续焦）。 */
+  /** 回车极速创建直属子任务（输入框只读等待回执，保留用户选择的焦点）。 */
   const handleAdd = async (): Promise<void> => {
     const clean = draft.trim();
     if (clean.length === 0 || creating) return;
     setCreating(true);
     try {
       await s.createItem({ title: clean, parentId: props.item.id, done: false, preserveSelection: true });
-      setDraft(''); addInputRef.current?.focus();
+      setDraft('');
     } catch (err: unknown) { void antdMsg.error(extractErrorMessage({ err })); }
     finally { setCreating(false); }
   };
@@ -146,9 +146,12 @@ export function ChecklistSubtaskSection(props: ChecklistSubtaskSectionProps): JS
       </div>
 
       <div className="jb-chk-subtasks__add-row">
-        <Input ref={addInputRef} size="small" disabled={creating} value={draft} aria-label="添加直属子任务输入框"
-          prefix={<PlusOutlined className="jb-chk-quickbar__plus" />} placeholder="+ 添加子任务（回车立刻创建）…"
-          onChange={(ev) => setDraft(ev.target.value)} onPressEnter={() => void handleAdd()} />
+        <Input ref={addInputRef} size="small" readOnly={creating} value={draft} maxLength={20}
+          aria-label="添加直属子任务输入框"
+          prefix={<PlusOutlined className="jb-chk-quickbar__plus" />} placeholder="+ 添加子任务（≤20字，回车创建）…"
+          onChange={(ev) => setDraft(ev.target.value)} onPressEnter={(ev) => {
+                if (!ev.nativeEvent.isComposing) void handleAdd();
+              }} />
         <Button size="small" type="primary" loading={creating} disabled={draft.trim().length === 0}
           onClick={() => void handleAdd()}>添加</Button>
       </div>

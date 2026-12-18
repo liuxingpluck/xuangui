@@ -13,6 +13,7 @@ import type {
   FeishuStatusSnapshot, ModuleManifest,
 } from '../../types/Types.ts';
 import * as channelPathUtils from '../../utils/BoardAndRoomUtils.ts';
+import * as docs from '../../utils/DocTextUtils.ts';
 import * as pathGuard from '../../utils/PathGuard.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as rt from './ClientRuntime.ts';
@@ -24,7 +25,6 @@ import * as dedupeStore from './DedupeStore.ts';
 export const MAX_OUTBOUND_FILE_BYTES = 30 * 1024 * 1024;
 const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
 const REMOTE_FETCH_TIMEOUT_MS = 20_000;
-const ATTACHMENT_ID_RE = /^att_(\d{8})\d{6,}_[a-z0-9]{4,16}$/iu;
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp']);
 const ALLOWED_CARD_TEMPLATES = new Set([
   'blue', 'wathet', 'turquoise', 'green', 'yellow', 'orange',
@@ -99,7 +99,8 @@ function parseSafeRemoteUrl(rawUrl: string): URL {
     throw createHttpError(400, '远端文件 URL 仅支持 http:// 或 https:// 协议');
   }
   const host = parsed.hostname.toLowerCase();
-  const isPrivate = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0.0.0.0'
+  const isPrivate = host === 'localhost' || host.startsWith('127.') || host === '0.0.0.0'
+    || /^\[(?:::1?$|::ffff:|f[cd]|fe[89ab])/iu.test(host) || host === '[::]' || host === '[::1]'
     || host.startsWith('169.254.') || host.startsWith('10.') || host.startsWith('192.168.')
     || /^172\.(?:1[6-9]|2\d|3[0-1])\./u.test(host);
   if (isPrivate) throw createHttpError(403, `禁止通过飞书抓取内网或本机地址：${host}`);
@@ -131,6 +132,31 @@ function resolveLocalFileCandidate(bus: Bus, input: FeishuSendFileInput, rawPath
   return '';
 }
 
+async function readRemoteFile(resp: Response): Promise<Buffer> {
+  const tooLarge = createHttpError(413, '远端文件超过 30 MiB 飞书上限');
+  if (!resp.ok || Number(resp.headers.get('content-length')) > MAX_OUTBOUND_FILE_BYTES) {
+    await resp.body?.cancel();
+    if (!resp.ok) throw createHttpError(502, '抓取远端文件失败');
+    throw tooLarge;
+  }
+  if (!resp.body) throw createHttpError(400, '远端文件为空');
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  const reader = resp.body.getReader();
+  try {
+    while (true) {
+      const part = await reader.read();
+      if (part.done) return Buffer.concat(chunks, total);
+      total += part.value.byteLength;
+      if (total > MAX_OUTBOUND_FILE_BYTES) throw tooLarge;
+      chunks.push(part.value);
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
 /** 按 5 种来源优先级解析待上传二进制内容与文件名（`base64` > `content` > `attachmentId` > `filePath` > `url`）。 */
 async function resolveOutboundPayload(
   bus: Bus, input: FeishuSendFileInput,
@@ -158,31 +184,23 @@ async function resolveOutboundPayload(
 
   if (typeof input.attachmentId === 'string' && input.attachmentId.trim().length > 0) {
     const attId = input.attachmentId.trim();
-    const match = ATTACHMENT_ID_RE.exec(attId);
-    if (!match?.[1]) throw createHttpError(400, `非法附件编号：${attId}`);
-    const dp = match[1];
-    const dayFolder = `${dp.slice(0, 4)}-${dp.slice(4, 6)}-${dp.slice(6, 8)}`;
+    if (!docs.ATTACHMENT_ID_RE.test(attId)) throw createHttpError(400, '非法附件编号');
     const channelsRoot = bus.CallFn({
       from: 'ch_feishu', plugin: 'resources', fn: 'getRuntimeDir', args: ['channels'], reason: '查找站内附件实体',
     });
-    const dirEntries = await fsp.readdir(channelsRoot, { withFileTypes: true });
-    for (const ent of dirEntries) {
-      if (!ent.isDirectory() || (!ent.name.startsWith('ch_bot_') && !ent.name.startsWith('ws_'))) continue;
-      const attDir = path.resolve(channelsRoot, ent.name, dayFolder, 'attachments');
-      const metaFile = path.resolve(attDir, `${attId}.meta.json`);
-      if (!fs.existsSync(metaFile)) continue;
-      const metaRawText = await fsp.readFile(metaFile, 'utf8');
-      const meta = recordUtils.toPlainObject(JSON.parse(metaRawText) as unknown);
-      const storedExt = recordUtils.readStringField({ record: meta, keys: ['ext'] }) || '.bin';
-      const entityPath = path.resolve(attDir, `${attId}${storedExt}`);
-      if (!pathGuard.严格位于目录内({ rootPath: attDir, targetPath: entityPath, allowRoot: false })) continue;
-      const buffer = await fsp.readFile(entityPath);
-      assertValidFileBuffer(buffer, '目标附件为空文件', '附件体积超过 30 MiB 飞书上限');
-      const metaName = recordUtils.readStringField({ record: meta, keys: ['fileName', 'name'] });
-      const origName = metaName || `${attId}${storedExt}`;
-      return { buffer, fileName: sanitizeDisplayFileName(explicitName || origName, origName) };
-    }
-    throw createHttpError(404, `找不到站内附件：${attId}`);
+    const cfg = bus.ReadVal({
+      from: 'ch_feishu', plugin: 'resources', key: 'config', reason: '确认飞书出站附件归属工作区',
+    });
+    const bot = cfg.bots.find((item) => item.id === input.botId);
+    const workspace = bot?.workspace || 'default';
+    if (input.workspace && input.workspace !== workspace) throw createHttpError(403, '禁止跨工作区访问附件');
+    const allowedChannelDirs = docs.buildAllowedChannelDirs({ botId: input.botId, workspace });
+    const file = docs.locateScopedWebAttachment({ channelsRoot, allowedChannelDirs, attId });
+    if (!file) throw createHttpError(404, '找不到站内附件');
+    if (file.size > MAX_OUTBOUND_FILE_BYTES) throw createHttpError(413, '附件体积超过 30 MiB 飞书上限');
+    const buffer = await pathGuard.读取文件前缀(file.filePath, file.size);
+    assertValidFileBuffer(buffer, '目标附件为空文件', '附件体积超过 30 MiB 飞书上限');
+    return { buffer, fileName: sanitizeDisplayFileName(explicitName || file.displayName, file.displayName) };
   }
 
   if (typeof input.filePath === 'string' && input.filePath.trim().length > 0) {
@@ -194,6 +212,12 @@ async function resolveOutboundPayload(
     if (candidatePath.length === 0 || !fs.existsSync(candidatePath)) {
       throw createHttpError(404, `待发送文件不存在：${path.basename(rawPath)}`);
     }
+    if (input.allowTrustedLocalPath !== true) {
+      const checked = await pathGuard.解析受控已存在实路径({
+        rootPath: path.parse(candidatePath).root, targetPath: candidatePath,
+      });
+      if (!checked.stat.isFile()) throw createHttpError(400, '目标路径不是普通文件');
+    }
     const realPath = fs.realpathSync.native(candidatePath);
     assertSafeLocalReadPath(realPath);
     const stat = fs.statSync(realPath);
@@ -202,17 +226,17 @@ async function resolveOutboundPayload(
     if (stat.size > MAX_OUTBOUND_FILE_BYTES) {
       throw createHttpError(413, `文件体积 ${String(stat.size)} bytes 超出 30 MiB 飞书上限`);
     }
-    const buffer = await fsp.readFile(realPath);
+    const buffer = await pathGuard.读取文件前缀(realPath, stat.size);
     const baseName = path.basename(realPath);
     return { buffer, fileName: sanitizeDisplayFileName(explicitName || baseName, baseName) };
   }
 
   if (typeof input.url === 'string' && input.url.trim().length > 0) {
     const parsedUrl = parseSafeRemoteUrl(input.url.trim());
-    const resp = await fetch(parsedUrl.toString(), { signal: AbortSignal.timeout(REMOTE_FETCH_TIMEOUT_MS) });
-    if (!resp.ok) throw createHttpError(502, `抓取远端文件失败：HTTP ${String(resp.status)}`);
-    const rawArrBuf = await resp.arrayBuffer();
-    const buffer = Buffer.from(rawArrBuf);
+    const resp = await fetch(parsedUrl.toString(), {
+      signal: AbortSignal.timeout(REMOTE_FETCH_TIMEOUT_MS), redirect: 'error',
+    });
+    const buffer = await readRemoteFile(resp);
     assertValidFileBuffer(buffer, '远端文件为空', '远端文件超过 30 MiB 飞书上限');
     const urlBase = decodeURIComponent(path.basename(parsedUrl.pathname || '') || '');
     const ct = ((resp.headers.get('content-type') ?? '').split(';')[0] ?? '').trim().toLowerCase();
@@ -245,7 +269,7 @@ function toSanitizedHttpError(err: unknown, secrets: readonly string[]): HttpErr
   if (typeof err === 'object' && err !== null && 'statusCode' in err && typeof err.statusCode === 'number') {
     statusCode = err.statusCode;
   }
-  return createHttpError(statusCode, safeMsg);
+  return createHttpError(statusCode, statusCode === 500 ? '飞书发送失败' : safeMsg);
 }
 
 
@@ -361,7 +385,7 @@ export async function sendOutboundFile(params: {
   if (chatId.length === 0) throw createHttpError(400, 'sendFile 要求非空 chatId');
 
   try {
-    const { buffer, fileName } = await resolveOutboundPayload(bus, input);
+    const { buffer, fileName } = await resolveOutboundPayload(bus, { ...input, botId: resolvedBotId });
     const caption = typeof input.caption === 'string' ? input.caption.trim() : '';
     const title = typeof input.title === 'string' ? input.title.trim() : '';
     let effectiveType = pickEffectiveMsgType(input, path.extname(fileName).toLowerCase(), buffer.byteLength);
@@ -508,6 +532,7 @@ export class ChFeishu extends cordis.Service {
     readonly entry: rt.FeishuAppRuntimeEntry;    /** 所属应用 */
     readonly chatId: string;                     /** 聊天编号 */
     readonly reactionId: string;                 /** 待撤回的表情编号 */
+    readonly expiresAt: number;                  /** 中继回复的最晚等待时间 */
   }>();
 
   /** 构造飞书渠道插件：校验 A3 传入的配置、初始化去重表与运行时并在卸载时释放全部长连接。 */
@@ -535,7 +560,15 @@ export class ChFeishu extends cordis.Service {
         });
       },
     });
+    const cleanup = setInterval(() => {
+      for (const [id, item] of this.pendingReactions) {
+        if (item.expiresAt <= Date.now()) void this.clearPendingReactions(item.chatId, id);
+      }
+    }, 60_000);
+    cleanup.unref();
     this.ctx.effect(() => async () => {
+      clearInterval(cleanup);
+      this.pendingReactions.clear();
       this.disposed = true;
       this.dedupe.stop();
       await this.runtime.stopAll();
@@ -577,7 +610,7 @@ export class ChFeishu extends cordis.Service {
     const cleanReplyId = (replyToMessageId ?? '').trim();
     const targets: { msgId: string; entry: rt.FeishuAppRuntimeEntry; reactionId: string }[] = [];
     for (const [mId, item] of this.pendingReactions.entries()) {
-      if (item.chatId !== chatId && (cleanReplyId.length === 0 || mId !== cleanReplyId)) continue;
+      if (item.chatId !== chatId || (cleanReplyId && mId !== cleanReplyId)) continue;
       this.pendingReactions.delete(mId);
       targets.push({ msgId: mId, entry: item.entry, reactionId: item.reactionId });
     }
@@ -622,7 +655,7 @@ export class ChFeishu extends cordis.Service {
   async sendFile(input: FeishuSendFileInput): Promise<FeishuSendFileResult> {
     const target = this.resolveOutboundTarget(input.chatId, input.appId, input.botId, '飞书应用客户端未就绪，无法发送文件');
     const res = await sendOutboundFile({ bus: this.bus, ...target, input });
-    void this.clearPendingReactions(input.chatId.trim());
+    void this.clearPendingReactions(input.chatId.trim(), input.replyToMessageId);
     return res;
   }
 
@@ -630,7 +663,7 @@ export class ChFeishu extends cordis.Service {
   async sendCard(input: FeishuSendCardInput): Promise<FeishuSendCardResult> {
     const target = this.resolveOutboundTarget(input.chatId, input.appId, input.botId, '飞书应用客户端未就绪，无法发送卡片');
     const res = await sendOutboundCard({ bus: this.bus, ...target, input });
-    void this.clearPendingReactions(input.chatId.trim());
+    void this.clearPendingReactions(input.chatId.trim(), input.replyToMessageId);
     return res;
   }
 }

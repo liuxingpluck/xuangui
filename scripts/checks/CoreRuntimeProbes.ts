@@ -9,6 +9,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as url from 'node:url';
+import { io as ioClient } from 'socket.io-client';
 import * as drizzle from 'drizzle-orm';
 import * as harnessPrompt from '../../src/plugins/bots/HarnessPrompt.ts';
 import * as httpAuth from '../../src/plugins/ch_web_api/HttpCore.ts';
@@ -67,8 +68,10 @@ export async function 检查两级会话日志(errors: string[]): Promise<void> 
     ok(fs.existsSync(slicePath), `[切片日志缺失] ${slicePath}`);
     if (fs.existsSync(slicePath)) {
       const sliceText = fs.readFileSync(slicePath, 'utf8');
-      ok(sliceText.includes(asyncReason) && sliceText.includes('session/new-message'), '[切片内容缺失] 会话切片日志未完整记录 ALS 调用与 [EMIT] 事件');
-      ok(sliceText.includes('├─ 详情：') && sliceText.includes('JSON: ../payloads/'), '[格式化日志缺失] 会话切片日志未生成折行详情或 JSON 快照路径');
+      ok(sliceText.includes(asyncReason) && sliceText.includes('session/new-message'),
+        '[切片内容缺失] 会话切片日志未完整记录 ALS 调用与 [EMIT] 事件');
+      ok(sliceText.includes('├─ 详情：') && sliceText.includes('JSON: ../payloads/'),
+        '[格式化日志缺失] 会话切片日志未生成折行详情或 JSON 快照路径');
     }
   });
 }
@@ -79,7 +82,8 @@ export async function 检查存储与HTTP渠道({ errors, getFastify }: h.ProbeI
   const secretApiKey = 'demo-secret-key-should-mask';
   const secretToken = 'demo-server-token-should-mask';
   const yaml = [
-    `providers:\n  demo: { api: openai-completions, base_url: http://127.0.0.1:9/v1, api_key: ${secretApiKey}, models: [m1] }`,
+    `providers:\n  demo: { api: openai-completions, base_url: http://127.0.0.1:9/v1, api_key: `
+      + `${secretApiKey}, models: [m1] }`,
     'bots:\n  - { id: demo-bot, name: 自检助手, model: demo/m1, system_prompt: 你是积木自检助手, workspace: default }',
     `server:\n  token: ${secretToken}`,
   ].join('\n');
@@ -88,25 +92,39 @@ export async function 检查存储与HTTP渠道({ errors, getFastify }: h.ProbeI
     // 1. 预置旧版 SQLite 表数据，并启动应用校验 Store 账本、读写与历史消息回填
     const legacyTs = Date.now() - 60_000;
     h.withSqlite(path.join(tempDir, 'jimu.db'), (seedDb) => {
-      seedDb.exec(sessionSchema.SESSIONS_CREATE_SQL + '\n' + sessionSchema.MESSAGES_CREATE_SQL + '\n' + sessionSchema.BOT_MESSAGES_CREATE_SQL);
-      seedDb.run('INSERT INTO sessions (id,bot_id,bot_name,workspace,workspace_id,kind,channel,model,state,steps,reply,meta_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-        ['20250101000000000001', 'demo-bot', '自检助手', 'default', 'default', 'front', 'http', 'demo/m1', 'done', 1, '旧回复', '{}', legacyTs, legacyTs + 1]);
-      seedDb.run('INSERT INTO messages (id,session_id,seq,role,text,tool_calls_json,tool_call_id,is_error,timestamp) VALUES (?,?,?,?,?,?,?,?,?)',
+      seedDb.exec(sessionSchema.SESSIONS_CREATE_SQL + '\n' + sessionSchema.MESSAGES_CREATE_SQL +
+        '\n' + sessionSchema.BOT_MESSAGES_CREATE_SQL);
+      seedDb.run(
+        'INSERT INTO sessions (id,bot_id,bot_name,workspace,workspace_id,kind,channel,model,'
+          + 'state,steps,reply,meta_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        ['20250101000000000001', 'demo-bot', '自检助手', 'default', 'default', 'front', 'http',
+          'demo/m1', 'done', 1, '旧回复', '{}', legacyTs, legacyTs + 1]);
+      seedDb.run(
+        'INSERT INTO messages (id,session_id,seq,role,text,tool_calls_json,tool_call_id,'
+          + 'is_error,timestamp) VALUES (?,?,?,?,?,?,?,?,?)',
         ['20250101000000000002', '20250101000000000001', 1, 'user', '旧表历史消息-兼容回填', '', '', 0, legacyTs]);
     });
 
-    await h.withApp(tempDir, { configYaml: yaml, withWeb: true, getFastify, logDir: undefined, extra: { logDir: undefined } }, async ({ app, fastify: f }) => {
+    await h.withApp(tempDir, { configYaml: yaml, withWeb: true, getFastify, logDir: undefined,
+      extra: { logDir: undefined } }, async ({ app, fastify: f }) => {
       const dbPath = h.busRead(app, 'store', 'dbPath');
       ok(dbPath.endsWith('jimu.db'), `[Store 路径违例] ${dbPath}`);
-      const tNames = h.busCall(app, 'store', 'queryAll', [{ sql: 'SELECT table_name FROM _store_tables ORDER BY table_name' }]).map((r) => h.str(r.table_name));
-      for (const t of ['sessions', 'messages', 'bot_messages', 'web_preferences']) ok(tNames.includes(t), `[Store 账本缺失] ${t}`);
+      const tNames = h.busCall(app, 'store', 'queryAll',
+        [{ sql: 'SELECT table_name FROM _store_tables ORDER BY table_name' }]).map((r) => h.str(r.table_name));
+      for (const t of ['sessions', 'messages', 'bot_messages', 'web_preferences']) ok(tNames.includes(t),
+        `[Store 账本缺失] ${t}`);
       h.busCall(app, 'store', 'registerTable', [{ plugin: 'check', name: 'check_probe_items',
-        createSql: "CREATE TABLE IF NOT EXISTS check_probe_items (id TEXT PRIMARY KEY, label TEXT NOT NULL, ext_json TEXT NOT NULL DEFAULT '{}')" }]);
-      h.busCall(app, 'store', 'runSql', [{ sql: 'INSERT INTO check_probe_items (id, label) VALUES (?, ?)', params: ['k1', 'ok'] }]);
-      const ins = h.busCall(app, 'store', 'queryOne', [{ sql: 'SELECT id, label FROM check_probe_items WHERE id = ?', params: ['k1'] }]);
+        createSql:
+          "CREATE TABLE IF NOT EXISTS check_probe_items (id TEXT PRIMARY KEY, label TEXT NOT "
+            + "NULL, ext_json TEXT NOT NULL DEFAULT '{}')" }]);
+      h.busCall(app, 'store', 'runSql', [{ sql: 'INSERT INTO check_probe_items (id, label) VALUES (?, ?)',
+        params: ['k1', 'ok'] }]);
+      const ins = h.busCall(app, 'store', 'queryOne', [{ sql: 'SELECT id, label FROM check_probe_items WHERE id = ?',
+        params: ['k1'] }]);
       ok(ins?.label === 'ok', '[Store 读写失败] check_probe_items 查询不一致');
 
-      const sess = h.busCall(app, 'sessions', 'create', [{ model: 'demo/m1', meta: { botId: 'demo-bot', botName: '自检助手', workspace: 'default' } }]);
+      const sess = h.busCall(app, 'sessions', 'create', [{ model: 'demo/m1', meta: { botId: 'demo-bot',
+        botName: '自检助手', workspace: 'default' } }]);
       sess.send('持久化自检第一条消息');
       sess.stop('自检状态切换停止');
 
@@ -128,15 +146,19 @@ export async function 检查存储与HTTP渠道({ errors, getFastify }: h.ProbeI
       const health = await api.get('/api/health');
       const navs = health.body.enabledNavs;
       const caps = h.obj(health.body.capabilities);
-      ok(health.status === 200 && Array.isArray(navs) && navs.includes('bots') && navs.includes('workspace'), '[能力门控失败] enabledNavs');
+      ok(health.status === 200 && Array.isArray(navs) && navs.includes('bots') &&
+        navs.includes('workspace'), '[能力门控失败] enabledNavs');
       ok(caps.tasks === false && caps.workspace === true && caps.arch === false, '[能力门控失败] tasks/arch');
       ok(caps.settings === true && caps.guide === true && caps.theme === true, '[能力门控失败] settings/guide');
 
-      ok((await api.get('/api/auth/me')).status === 200 && (await api.remote('GET', '/api/auth/me')).status === 401 &&
-        (await api.remote('GET', '/api/auth/me', true)).status === 200, '[HTTP 鉴权失败]');
+      const authMeResult = await api.get('/api/auth/me');
+      const denied = await api.remote('GET', '/api/auth/me');
+      const authorized = await api.remote('GET', '/api/auth/me', true);
+      ok(authMeResult.status === 200 && denied.status === 401 && authorized.status === 200, '[HTTP 鉴权失败]');
       const botsRes = await api.get('/api/bots');
       ok(botsRes.status === 200 && botsRes.raw.includes('demo-bot'), '[HTTP Bots 失败]');
-      ok((await api.remote('GET', '/api/bots/demo-bot/messages')).status === 401, '[Bot 消息流鉴权漏洞]');
+      const demoBotMessagesResult = await api.remote('GET', '/api/bots/demo-bot/messages');
+      ok(demoBotMessagesResult.status === 401, '[Bot 消息流鉴权漏洞]');
       const bmOk = await api.get('/api/bots/demo-bot/messages?limit=50');
       ok(bmOk.status === 200 && bmOk.body.ok === true && bmOk.body.botId === 'demo-bot' &&
         Array.isArray(bmOk.body.messages) && bmOk.body.messages.length >= 2, `[Bot 消息流接口失败] ${bmOk.raw}`);
@@ -145,7 +167,8 @@ export async function 检查存储与HTTP渠道({ errors, getFastify }: h.ProbeI
       ok(setRes.status === 200 && setRes.raw.includes('***'), '[HTTP 脱敏失败]');
       ok(!setRes.raw.includes(secretApiKey) && !setRes.raw.includes(secretToken), '[HTTP 密钥泄漏]');
 
-      const pPatch = await api.patch('/api/auth/preferences', { preferences: { theme: 'dark-tech', guideCompleted: ['bots-first-chat'] } });
+      const pPatch = await api.patch('/api/auth/preferences', { preferences: { theme: 'dark-tech',
+        guideCompleted: ['bots-first-chat'] } });
       const pGet = await api.get('/api/auth/preferences');
       ok(pPatch.status === 200 && pGet.status === 200 && pGet.raw.includes('dark-tech'), '[HTTP 偏好失败]');
 
@@ -153,16 +176,18 @@ export async function 检查存储与HTTP渠道({ errors, getFastify }: h.ProbeI
       ok(sessRes.status === 200 && sessRes.raw.includes('demo-bot'), '[HTTP 会话失败]');
       const targetSid = h.field(h.obj(h.toObjList(sessRes.body.sessions)[0]), 'id');
       if (targetSid.length > 0) {
-        ok((await api.remote('GET', `/api/sessions/${targetSid}/log`)).status === 401, '[会话日志鉴权漏洞]');
+        const sessionsResult = await api.remote('GET', `/api/sessions/${targetSid}/log`);
+        ok(sessionsResult.status === 401, '[会话日志鉴权漏洞]');
         const logOk = await api.get(`/api/sessions/${targetSid}/log`);
         const lines = Array.isArray(logOk.body.lines) ? logOk.body.lines : [];
         ok(logOk.status === 200 && logOk.body.ok === true && logOk.body.sessionId === targetSid &&
           lines.some((l) => typeof l === 'string' && l.includes('session/new-message')), `[会话日志接口失败] ${logOk.raw}`);
       }
 
-      ok((await api.remote('POST', '/api/client-logs', false, {
+      const clientLogsResult = await api.remote('POST', '/api/client-logs', false, {
         entries: [{ tag: 'INFO', from: 'ui', target: 'probe', reason: '未鉴权远端拦截' }],
-      })).status === 401, '[前端日志鉴权漏洞]');
+      });
+      ok(clientLogsResult.status === 401, '[前端日志鉴权漏洞]');
       const clOk = await api.post('/api/client-logs', {
         entries: [{ ts: '12:34:56.789', tag: 'ACTION', from: 'bots-chat', target: 'ChatStore.sendMessage',
           reason: '自检验证前端竖线日志落盘', detail: 'x'.repeat(700) }],
@@ -173,7 +198,8 @@ export async function 检查存储与HTTP渠道({ errors, getFastify }: h.ProbeI
         /^logs\/web-\d{8}\.log$/u.test(webLogFile) && fs.existsSync(absWebLog), `[前端日志落盘失败] ${clOk.raw}`);
       if (fs.existsSync(absWebLog)) {
         const firstLine = fs.readFileSync(absWebLog, 'utf8').trim().split(/\r?\n/u)[0] ?? '';
-        ok(firstLine.includes('[ACTION]') && firstLine.includes('自检验证前端竖线日志落盘') && firstLine.length <= 500, '[前端日志格式违例]');
+        ok(firstLine.includes('[ACTION]') && firstLine.includes('自检验证前端竖线日志落盘') &&
+          firstLine.length <= 500, '[前端日志格式违例]');
       }
 
       const mapRes = await api.get('/api/sessions/map?botId=demo-bot');
@@ -198,17 +224,21 @@ export async function 检查存储与HTTP渠道({ errors, getFastify }: h.ProbeI
       delSess.send('待删第二条消息');
       await h.busCall(app, 'sessionStore', 'flushSnapshot', []);
       const delSliceLog = h.busCall(app, 'sessions', 'getLogPath', [delSid]);
-      const delMsgRows = h.toObjList((await api.get('/api/bots/demo-bot/messages?limit=50')).body.messages).filter((m) => m.sessionId === delSid);
+      const delMsgRowsResult = await api.get('/api/bots/demo-bot/messages?limit=50');
+      const delMsgRows = h.toObjList(delMsgRowsResult.body.messages).filter((m) => m.sessionId === delSid);
       const firstMsgId = h.field(delMsgRows[0] ?? {}, 'id');
       ok(delMsgRows.length === 2 && firstMsgId.length > 0 && fs.existsSync(delSliceLog), '[删除探针前置数据准备失败]');
 
-      const [del401, delMsgOk] = await Promise.all([api.remote('DELETE', `/api/sessions/${delSid}`), api.del(`/api/bots/demo-bot/messages/${firstMsgId}`)]);
+      const [del401, delMsgOk] = await Promise.all([api.remote('DELETE', `/api/sessions/${delSid}`),
+        api.del(`/api/bots/demo-bot/messages/${firstMsgId}`)]);
       const delMsg404 = await api.del(`/api/bots/demo-bot/messages/${firstMsgId}`);
-      ok(del401.status === 401 && delMsgOk.status === 200 && delMsgOk.body.deleted === true && delMsg404.status === 404, '[单条聊天消息物理删除或鉴权失败]');
+      ok(del401.status === 401 && delMsgOk.status === 200 && delMsgOk.body.deleted === true &&
+        delMsg404.status === 404, '[单条聊天消息物理删除或鉴权失败]');
 
       const delSessOk = await api.del(`/api/sessions/${delSid}`);
       const [delSessAfter, delSess404, delMsgsAfter] = await Promise.all([
-        api.get(`/api/sessions/${delSid}`), api.del(`/api/sessions/${delSid}`), api.get('/api/bots/demo-bot/messages?limit=50'),
+        api.get(`/api/sessions/${delSid}`), api.del(`/api/sessions/${delSid}`),
+          api.get('/api/bots/demo-bot/messages?limit=50'),
       ]);
       const remainForDel = h.toObjList(delMsgsAfter.body.messages).filter((m) => m.sessionId === delSid);
       ok(delSessOk.status === 200 && delSessOk.body.deleted === true && delSessAfter.status === 404 &&
@@ -226,14 +256,16 @@ export async function 检查三段式提示词注入({ errors }: h.ErrInput): Pr
   const ok = h.mkOk(errors);
   await h.withProbeApp({ prefix: 'jimu-bots-prompt-', withWeb: true }, async ({ app }) => {
     const captured = new Map<string, string[]>();
-    h.onModel(app, 'captureSystem', (req) => { captured.set(req.session.row.id, [...req.system]); req.answer = h.ans('ok'); });
+    h.onModel(app, 'captureSystem', (req) => { captured.set(req.session.row.id,
+      [...req.system]); req.answer = h.ans('ok'); });
     for (const c of [{ botId: 'demo-bot', len: 3, custom: '你是积木自检助手' }, { botId: 'bare-bot', len: 2, custom: '' }]) {
       const sess = h.createProbeSession(app, c.botId, 'cli');
       sess.send('提示词探针');
       await sess.run();
       const sys = captured.get(sess.row.id);
       if (!sys) { errors.push(`[提示词缺失] ${c.botId}`); continue; }
-      ok(sys[0] === harnessPrompt.HARNESS_BASE_PROMPT && sys[1] === harnessPrompt.JIMU_OVERRIDE_PROMPT, `[提示词段序错误] ${c.botId}`);
+      ok(sys[0] === harnessPrompt.HARNESS_BASE_PROMPT && sys[1] === harnessPrompt.JIMU_OVERRIDE_PROMPT,
+        `[提示词段序错误] ${c.botId}`);
       ok(sys.length === c.len, `[提示词段数错误] ${c.botId}`);
       if (c.custom.length > 0) ok(sys[2] === c.custom, `[自定义段缺失] ${c.botId}`);
     }
@@ -276,16 +308,19 @@ export async function 检查连发合并与并发会话操控({ errors, getFasti
       const merged = resList.filter((r) => r.body.merged === true).length;
       for (const r of resList) ok(r.status === 202, `[连发合并失败] status=${String(r.status)}`);
       state.firstId = ids[0] ?? '';
-      ok(/^\d{20}$/u.test(state.firstId) && ids[1] === state.firstId && ids[2] === state.firstId && merged === 2, `[连发合并失败] ${ids.join(',')}`);
+      ok(/^\d{20}$/u.test(state.firstId) && ids[1] === state.firstId && ids[2] === state.firstId &&
+        merged === 2, `[连发合并失败] ${ids.join(',')}`);
       const firstSess = h.getProbeSession(app, state.firstId);
       if (!firstSess) { errors.push('[连发合并失败] 首会话缺失'); return; }
 
-      const guestVis = h.busCall(app, 'sessions', 'listRunning', [{ botId: 'demo-bot', excludeId: '00000000000000000000', scopeKey: 'feishu:guest_1' }]);
+      const guestVis = h.busCall(app, 'sessions', 'listRunning', [{ botId: 'demo-bot',
+        excludeId: '00000000000000000000', scopeKey: 'feishu:guest_1' }]);
       ok(guestVis.length === 0, `[隔离域漏洞] len=${String(guestVis.length)}`);
       ok(firstSess.messages.find((m) => m.role === 'user')?.text === frags.join('\n'), '[连发合并失败] 正文不匹配');
 
       await h.sleep(1100);
-      const secondId = h.field((await api.post('/api/message/async', { text: '新任务：取消刚才的慢任务', bot: 'demo-bot' })).body, 'sessionId');
+      const secondIdResult = await api.post('/api/message/async', { text: '新任务：取消刚才的慢任务', bot: 'demo-bot' });
+      const secondId = h.field(secondIdResult.body, 'sessionId');
       ok(/^\d{20}$/u.test(secondId) && secondId !== state.firstId, `[跨秒并发失败] ${secondId}`);
       const done = await h.waitDone(app, secondId, 3000);
       await h.sleep(100);
@@ -295,7 +330,8 @@ export async function 检查连发合并与并发会话操控({ errors, getFasti
       ok(firstSess.row.reply === '已被同机器人的新会话停止', `[停止原因被覆盖] ${firstSess.row.reply}`);
       const second = h.getProbeSession(app, secondId);
       if (!second) { errors.push('[跨秒并发失败] 找不到第二个会话'); return; }
-      ok(second.messages.find((m) => m.toolCallId === 'probe_list')?.text.includes(state.firstId) === true, '[listRunningSessions 失败]');
+      ok(second.messages.find((m) => m.toolCallId === 'probe_list')?.text.includes(state.firstId) === true,
+        '[listRunningSessions 失败]');
       ok(second.messages.find((m) => m.toolCallId === 'probe_self')?.isError === true, '[stopSession 越权]');
       ok(second.messages.find((m) => m.toolCallId === 'probe_stop')?.text.includes('已停止') === true, '[stopSession 失败]');
     } finally {
@@ -317,11 +353,16 @@ export async function 检查聊天归档({ errors }: h.ErrInput): Promise<void> 
 
     const nowMs = Date.now();
     const archFile = botChatArchive.resolveArchivePath({ rootDir: channelsRoot, botId: 'demo-bot', timestamp: nowMs });
-    const cliFile = botChatArchive.resolveArchivePath({ rootDir: channelsRoot, botId: 'cli-only-bot', timestamp: nowMs });
+    const cliFile = botChatArchive.resolveArchivePath({ rootDir: channelsRoot, botId: 'cli-only-bot',
+      timestamp: nowMs });
     ok(/[\\/]channels[\\/]ch_bot_demo-bot[\\/]\d{4}-\d{2}-\d{2}[\\/]chat\.md$/u.test(archFile), `[归档路径违例] ${archFile}`);
 
-    const countBlocks = (fp: string) => (fs.existsSync(fp) ? countSubstr(fs.readFileSync(fp, 'utf8'), '· 用户 ·') : 0);
-    ok(await h.waitUntil(() => countBlocks(archFile) === 30 && countBlocks(cliFile) === 1, 3000),
+    const countBlocks = (fp: string) => {
+      if (!fs.existsSync(fp)) return 0;
+      return countSubstr(fs.readFileSync(fp, 'utf8'), '· 用户 ·');
+    };
+    const waitUntilResult = await h.waitUntil(() => countBlocks(archFile) === 30 && countBlocks(cliFile) === 1, 3000);
+    ok(waitUntilResult,
       '[归档丢行] 3 秒内未写满 30 条 Web 消息及 1 条 CLI 消息');
     if (fs.existsSync(archFile)) {
       const txt = fs.readFileSync(archFile, 'utf8');
@@ -336,13 +377,17 @@ export async function 检查聊天归档({ errors }: h.ErrInput): Promise<void> 
     ok(!fs.existsSync(path.join(channelsRoot, 'web')), '[冗余目录残留] channels/web');
     ok(!fs.existsSync(path.join(tempDir, 'evil')) && !fs.existsSync(path.join(channelsRoot, 'evil')), '[路径穿越] ../evil');
     for (const bad of ['..', '../evil', 'a/b', 'a\\b', 'C:', 'x\u0000y', '']) {
-      ok(botChatArchive.resolveArchivePath({ rootDir: channelsRoot, botId: bad, timestamp: nowMs }).length === 0, `[路径穿越] ${bad}`);
+      ok(botChatArchive.resolveArchivePath({ rootDir: channelsRoot, botId: bad,
+        timestamp: nowMs }).length === 0, `[路径穿越] ${bad}`);
     }
 
-    const updBot = h.busCall(app, 'resources', 'updateBotConfig', [{ botId: 'demo-bot', patch: { feishuOpenIds: ['ou_probe_user_1', 'oc_probe_grp_1'] } }]);
+    const updBot = h.busCall(app, 'resources', 'updateBotConfig', [{ botId: 'demo-bot',
+      patch: { feishuOpenIds: ['ou_probe_user_1', 'oc_probe_grp_1'] } }]);
     const liveCfg = h.busRead(app, 'resources', 'config');
-    const byChat = channelPathUtils.resolveBoundFeishuBot({ bots: liveCfg.bots, chatId: 'oc_probe_grp_1', senderOpenId: 'ou_other' });
-    const byUser = channelPathUtils.resolveBoundFeishuBot({ bots: liveCfg.bots, chatId: 'oc_other', senderOpenId: 'ou_probe_user_1' });
+    const byChat = channelPathUtils.resolveBoundFeishuBot({ bots: liveCfg.bots,
+      chatId: 'oc_probe_grp_1', senderOpenId: 'ou_other' });
+    const byUser = channelPathUtils.resolveBoundFeishuBot({ bots: liveCfg.bots, chatId: 'oc_other',
+      senderOpenId: 'ou_probe_user_1' });
     const scope = channelPathUtils.resolveMemoryScope({ config: liveCfg, botId: 'demo-bot' });
     ok(Array.isArray(updBot.feishuOpenIds) && updBot.feishuOpenIds.length === 2 &&
       byChat?.id === 'demo-bot' && byUser?.id === 'demo-bot' && scope === 'bot_demo-bot', '[飞书 OpenID 纳管自检失败]');
@@ -374,7 +419,8 @@ export async function 检查工具链补全与串行不短路({ errors }: h.ErrI
     sess.send('触发三个工具调用');
     await sess.run();
 
-    const rIds = sess.messages.filter((m) => m.role === 'toolResult' && m.toolCallId !== undefined).map((m) => m.toolCallId);
+    const rIds = sess.messages.filter((m) => m.role === 'toolResult' &&
+      m.toolCallId !== undefined).map((m) => m.toolCallId);
     ok(rIds.join(',') === 'o1,o2,o3', `[孤儿 tool_calls] 实际：${rIds.join(',')}`);
     ok(sess.row.state === 'stopped', `[孤儿 tool_calls] state=${sess.row.state}`);
     const ser = modelRunnerPlugin.buildOpenAiMessages({ systemPrompts: [], messages: sess.messages });
@@ -384,8 +430,127 @@ export async function 检查工具链补全与串行不短路({ errors }: h.ErrI
   });
 }
 
+async function checkRoleBoundaries({ errors, getFastify }: h.ProbeInput) {
+  const ok = h.mkOk(errors);
+  const bindings = { worker_bindings: { 'private-worker-key': { workerId: 'A' } } };
+  const masked = httpAuth.脱敏配置对象({ value: bindings });
+  ok(!JSON.stringify(masked).includes('private-worker-key'), '[节点绑定泄漏凭据键名]');
+  for (const statusCode of [400, 401, 403, 404, 409, 413, 416, 429, 502, 503, 504]) {
+    const err = httpAuth.createRouteError({ statusCode, message: '异常路径：' + process.cwd() });
+    const result = httpAuth.mapPluginRouteError({ err, fallbackMessage: '处理失败' });
+    ok(result.statusCode === statusCode && !result.errorText.includes(process.cwd()), '[明示错误码或路径脱敏异常]');
+  }
+  const unknown = httpAuth.mapPluginRouteError({ err: new Error('internal'), fallbackMessage: '处理失败' });
+  ok(unknown.statusCode === 500 && unknown.errorText === '处理失败', '[未识别异常泄漏]');
+  const configYaml = [
+    h.DEFAULT_PROBE_YAML, 'server:', '  enabled: true', '  host: 127.0.0.1', '  port: 0',
+    '  token: owner-test', '  worker_token: worker-test', '  trusted_proxy_cidrs: [127.0.0.0/8]',
+    '  proxy_secret: edge-key', '  invited_users:',
+    '    - { id: guest, token: guest-test, allowedWorkspaces: [default], allowedBots: [demo-bot] }',
+    '    - { id: other, token: other-test, allowedWorkspaces: [default], allowedBots: [demo-bot] }',
+  ].join('\n');
+  await h.withProbeApp({ prefix: 'xgai-roles-', configYaml, getFastify }, async ({ app, fastify }) => {
+    const api = h.mkApi(fastify!);
+    const proxied = api.proxied;
+    const me = '/api/auth/me';
+    const worker = { token: 'worker-test' };
+    const guest = { token: 'guest-test' };
+    for (const name of ['x-real-ip', 'x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host',
+      'forwarded', 'cf-connecting-ip']) {
+      const denied = await api.get(me, { headers: { [name]: '127.0.0.1' } });
+      ok(denied.status === 401, '[转发头穿透] ' + name);
+    }
+    const local = await api.get(me);
+    const anonymous = await proxied('GET', me);
+    const edge = await proxied('GET', me, { extra: { headers: { 'x-xgai-proxy-secret': 'edge-key' } } });
+    const owner = await proxied('GET', me, { token: 'owner-test' });
+    const remoteWorker = await proxied('GET', me, worker);
+    const overview = await proxied('GET', '/api/ext/overview', worker);
+    ok(local.body.isLocal === true && local.body.role === 'boss_admin' && anonymous.status === 401
+      && edge.status === 401 && owner.body.isLocal === false && owner.body.viaProxy === true
+      && remoteWorker.body.role === 'worker' && overview.status === 200, '[来源与主体鉴权失败]');
+    const cfg = h.busRead(app, 'resources', 'config');
+    const origin = httpAuth.resolveClientOrigin({ ip: '127.0.0.1', headers: {
+      'x-forwarded-for': '203.0.113.9', 'x-xgai-proxy-secret': 'edge-key',
+    } }, cfg);
+    ok(origin.clientIp === '203.0.113.9' && !origin.isLocal, '[可信代理未隔离来源和权限]');
+    const blocked = httpAuth.resolveClientOrigin({ ip: '::1', headers: {} }, {
+      ...cfg, raw: { ...cfg.raw, server: { loopback_no_token: false } },
+    });
+    ok(blocked.viaProxy && !blocked.isLocal, '[禁用免密未生效]');
+    for (const pathName of [me, '/api/shares', '/vgr/api/health']) {
+      const wrong = await Promise.all([
+        api.get(pathName, { headers: { authorization: 'Bearer wrong' } }),
+        api.get(pathName, { headers: { 'x-api-key': 'wrong' } }),
+        api.get(pathName + '?token='), api.get(pathName + '?token=bad'),
+        proxied('GET', pathName + '?token=bad', { token: 'owner-test' }),
+      ]);
+      ok(wrong.every((res) => res.status === 401), '[错误凭据回退放行] ' + pathName);
+    }
+    for (const urlPath of ['/api/fs/open-local', '/api/dev/open-in-vscode', '/api/dev/open-prompts-dir']) {
+      const denied = await proxied('POST', urlPath);
+      const remoteAdmin = await proxied('POST', urlPath, { token: 'owner-test' });
+      ok([401, 403].includes(denied.status) && remoteAdmin.status === 403, '[代理调用本机动作] ' + urlPath);
+    }
+    const matrix: [h.HttpMethod, string][] = [
+      ['PATCH', '/api/settings'], ['GET', '/api/settings'], ['POST', '/api/bots'], ['PATCH', '/api/bots/demo-bot'],
+      ['POST', '/api/tools/execute'], ['GET', '/api/fs/inspect'], ['POST', '/api/ui/action'],
+      ['POST', '/api/ui/control'], ['POST', '/api/approvals/1/decide'], ['POST', '/api/d3runtime/install'],
+      ['GET', '/api/ear/pairings'], ['POST', '/api/ear/scan-now'], ['GET', '/api/prompts/file'],
+    ];
+    for (const [method, route] of matrix) {
+      const checks = await Promise.all([proxied(method, route, worker), proxied(method, route, guest)]);
+      ok(checks.every((res) => res.status === 403), '[管理接口角色越权] ' + route);
+    }
+    const skill = await proxied('GET', '/SKILL.md');
+    const health = await proxied('GET', '/api/health');
+    const minimal = { ok: true, status: 'ok', publicDownloadEnabled: true };
+    ok(skill.status === 401 && health.raw === JSON.stringify(minimal), '[公网暴露了技能或主机诊断信息]');
+    const bots = await proxied('GET', '/api/bots', guest);
+    const deniedBot = await proxied('GET', '/api/bots/bare-bot/messages', guest);
+    const deniedWs = await proxied('GET', '/api/workspaces/other/files', guest);
+    ok(h.toObjList(bots.body.bots).length === 1 && deniedBot.status === 403 && deniedWs.status === 403,
+      '[受邀用户机器人或工作区越权]');
+    h.onReply(app, '受邀用户探针', () => '隔离测试');
+    const posted = await proxied('POST', '/api/message/async', { ...guest, extra: {
+      payload: { text: '测试个人会话', botId: 'demo-bot', noMerge: true, executionMode: 'auto' },
+    } });
+    const sid = h.field(posted.body, 'sessionId');
+    const pathSid = '/api/sessions/' + sid;
+    const own = await proxied('GET', pathSid, guest);
+    const other = await proxied('GET', pathSid, { token: 'other-test' });
+    const sess = h.getProbeSession(app, sid);
+    ok(posted.status === 202 && own.status === 200 && other.status === 403 && sess?.row.meta.isOwner === false
+      && sess.row.meta.executionMode === 'approve', '[受邀用户会话隔离失效]');
+    await checkRestrictedSocket(h.busRead(app, 'webApi', 'baseUrl'), errors);
+  });
+}
+
+async function checkRestrictedSocket(base: string, errors: string[]) {
+  const options = { path: '/api/socket.io', reconnection: false, extraHeaders: { 'x-forwarded-for': '203.0.113.9' } };
+  const anonymous = ioClient(base, options);
+  const worker = ioClient(base, { ...options, auth: { token: 'worker-test' } });
+  try {
+    const rejected = new Promise<boolean>((resolve) => {
+      anonymous.once('connect_error', () => resolve(true));
+      anonymous.once('connect', () => resolve(false));
+    });
+    const denied = new Promise<boolean>((resolve) => {
+      worker.once('connect', () => worker.emit('sub', 'settings'));
+      worker.once('sub:error', (data: unknown) => resolve(h.obj(data).status === 403));
+      worker.once('connect_error', () => resolve(false));
+    });
+    const result = await Promise.race([Promise.all([rejected, denied]), h.sleep(3000)]);
+    if (!result || !result.every(Boolean)) errors.push('[Socket.IO 反代或受限主题隔离失败]');
+  } finally {
+    anonymous.disconnect();
+    worker.disconnect();
+  }
+}
+
 /** 检查本机回环鉴权边界与 1 秒连发合并回执契约。 */
 export async function 检查本机来源校验({ errors, getFastify }: h.ProbeInput): Promise<void> {
+  await checkRoleBoundaries({ errors, getFastify });
   const ok = h.mkOk(errors);
   await h.withProbeApp({ prefix: 'jimu-p0-origin-', withWeb: true, getFastify }, async ({ app, fastify: f }) => {
     const api = h.mkApi(f!);
@@ -427,7 +592,8 @@ export async function 检查会话地图与分叉血缘({ errors, getFastify }: 
       }
       req.answer = h.ans(txt.startsWith('分叉') ? '分叉会话回复' : '母会话回复');
     });
-    ok((await api.remote('GET', '/api/sessions/map')).status === 401, '[地图鉴权漏洞]');
+    const sessionsMapResult = await api.remote('GET', '/api/sessions/map');
+    ok(sessionsMapResult.status === 401, '[地图鉴权漏洞]');
 
     const resA = await api.post('/api/message/async', { text: '母会话：请对比方案A与方案B', bot: 'demo-bot' });
     const rootId = h.field(resA.body, 'sessionId');
@@ -454,8 +620,11 @@ export async function 检查会话地图与分叉血缘({ errors, getFastify }: 
     const rootSess = h.getProbeSession(app, rootId);
     const rootMsgsBefore = rootSess?.messages.length ?? 0;
 
-    ok((await api.post('/api/message/async', { text: '无效分叉', bot: 'demo-bot', forkFromSessionId: 'bad-id' })).status === 400, '[分叉校验失效]');
-    const forkRes = await api.post('/api/message/async', { text: '分叉追问：方案B', bot: 'demo-bot', forkFromSessionId: rootId });
+    const messageAsyncResult = await api.post('/api/message/async', { text: '无效分叉',
+      bot: 'demo-bot', forkFromSessionId: 'bad-id' });
+    ok(messageAsyncResult.status === 400, '[分叉校验失效]');
+    const forkRes = await api.post('/api/message/async', { text: '分叉追问：方案B', bot: 'demo-bot',
+      forkFromSessionId: rootId });
     const forkId = h.field(forkRes.body, 'sessionId');
     if (forkRes.status !== 202 || !/^\d{20}$/u.test(forkId) || forkId === rootId) { errors.push('[分叉提交失败]'); return; }
     if (!(await h.waitDone(app, forkId, 3000))) { errors.push('[分叉探针] 分叉会话未完成'); return; }
@@ -490,7 +659,8 @@ export function 检查单调编号与配置脱敏({ errors }: h.ErrInput): void 
       api_keys: ['sk-arr-secret-1', 'sk-arr-secret-2'], tokens: ['tok-arr-secret'],
       channels: { feishu: { encrypt_key: 'feishu-enc-key', private_key: 'rsa-private-key' } },
       auth: { cookie: 'sid=abc', credential: 'cred-xyz' },
-      providers: { demo: { proxy: 'http://alice:superpass@127.0.0.1:7890', base_url: 'https://example.com/@user?email=a@b.com' } },
+      providers: { demo: { proxy: 'http://alice:superpass@127.0.0.1:7890',
+        base_url: 'https://example.com/@user?email=a@b.com' } },
     },
   }));
   for (const s of ['sk-arr-secret-1', 'sk-arr-secret-2', 'tok-arr-secret', 'feishu-enc-key', 'superpass']) {
@@ -514,7 +684,8 @@ export async function 检查超长会话恢复与停机刷盘({ errors }: h.ErrI
       sid = s.row.id;
     });
     await h.withApp(tempDir, { configYaml: '', extra: { enableLog: false } }, async ({ app }) => {
-      const seed: readonly SessionMessage[] = (await h.busCall(app, 'sessionStore', 'getSessionDetail', [{ sessionId: sid }]))?.transcript ?? [];
+      const seed: readonly SessionMessage[] = (await h.busCall(app, 'sessionStore',
+        'getSessionDetail', [{ sessionId: sid }]))?.transcript ?? [];
       ok(seed.length === 500, `[恢复条数异常] ${String(seed.length)}`);
       if (seed.length === 500) ok(seed[0]?.text === '长会话消息-11' && seed[499]?.text === '长会话消息-510', '[截取顺序异常]');
       const resumed = h.busCall(app, 'sessions', 'create', [{ id: sid, model: 'demo/m1', seed: { messages: seed } }]);
@@ -522,7 +693,8 @@ export async function 检查超长会话恢复与停机刷盘({ errors }: h.ErrI
       resumed.send('重启后追加-512');
       const after = await h.busCall(app, 'sessionStore', 'getSessionMessages', [{ sessionId: sid }]);
       ok(after.length === 500 && after[499]?.text === '重启后追加-512', '[重启续写异常]');
-      const seqRows = h.busCall(app, 'store', 'queryAll', [{ sql: 'SELECT seq FROM messages WHERE session_id = ? ORDER BY seq ASC', params: [sid] }]);
+      const seqRows = h.busCall(app, 'store', 'queryAll',
+        [{ sql: 'SELECT seq FROM messages WHERE session_id = ? ORDER BY seq ASC', params: [sid] }]);
       ok(seqRows.length === 512 && seqRows.every((r, idx) => r.seq === idx + 1), '[seq 冲突或落盘丢失]');
     });
   });
@@ -538,7 +710,8 @@ export async function 检查模型重试与步数停机({ errors }: h.ErrInput):
   await h.withLocalServer((req, res) => {
     reqCount += 1;
     const urlPath = req.url ?? '';
-    const jsonEnd = (obj: unknown) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(obj));
+    const jsonEnd = (obj: unknown) => res.writeHead(200,
+      { 'content-type': 'application/json' }).end(JSON.stringify(obj));
     if (urlPath.startsWith('/fb-primary/')) { fbPrimaryHits += 1; res.writeHead(401).end('token revoked'); return; }
     if (urlPath.startsWith('/fb-backup/')) {
       fbBackupHits += 1;
@@ -552,14 +725,19 @@ export async function 检查模型重试与步数停机({ errors }: h.ErrInput):
       return;
     }
     if (mode === 'fail-400') { res.writeHead(400).end('bad request'); return; }
-    if (mode === 'empty-choices' || mode === 'missing-message') { jsonEnd({ choices: mode === 'empty-choices' ? [] : [{}] }); return; }
+      if (mode === 'empty-choices' || mode === 'missing-message') {
+        jsonEnd({ choices: mode === 'empty-choices' ? [] : [{}] });
+        return;
+      }
     if (mode === 'hang') { req.on('close', () => { if (!res.writableEnded) res.end(); }); return; }
     jsonEnd(h.openAiReply('', [{ id: 'tc_loop', type: 'function', function: { name: 'noTool', arguments: '{}' } }]));
   }, async (baseUrl) => {
     const yaml = [
-      `providers:\n  fast: { api: openai-completions, base_url: ${baseUrl}/v1, api_key: k, timeout_ms: 150, models: [m1] }`,
+      `providers:\n  fast: { api: openai-completions, base_url: ${baseUrl}/v1, api_key: k, `
+        + `timeout_ms: 150, models: [m1] }`,
       `  slow: { api: openai-completions, base_url: ${baseUrl}/v1, api_key: k, timeout_ms: 10000, models: [m1] }`,
-      `  fb_primary: { api: openai-completions, base_url: ${baseUrl}/fb-primary, api_key: k, models: [m1], fallback_providers: [fb_backup] }`,
+      `  fb_primary: { api: openai-completions, base_url: ${baseUrl}/fb-primary, api_key: k, `
+        + `models: [m1], fallback_providers: [fb_backup] }`,
       `  fb_backup: { api: openai-completions, base_url: ${baseUrl}/fb-backup, api_key: k, models: [m1] }`,
       'bots:\n  - { id: demo-bot, name: 自检助手, model: fast/m1, workspace: default }',
     ].join('\n');
@@ -575,7 +753,8 @@ export async function 检查模型重试与步数停机({ errors }: h.ErrInput):
         ok(rRetry.state === 'done' && rRetry.reply === '重试成功' && reqCount === 2, '[503 重试失败]');
         mode = 'fail-400';
         reqCount = 0;
-        ok((await runTurn('测试 400 快败')).state === 'failed' && reqCount === 1, '[400 快败失效]');
+        const runTurnResult = await runTurn('测试 400 快败');
+        ok(runTurnResult.state === 'failed' && reqCount === 1, '[400 快败失效]');
         mode = 'empty-choices';
         const rEmp = await runTurn('测试空 choices');
         ok(rEmp.state === 'failed' && rEmp.reply.includes('choices'), '[200 空 choices 未失败]');
@@ -591,10 +770,12 @@ export async function 检查模型重试与步数停机({ errors }: h.ErrInput):
 
         const rFb1 = await runTurn('测试 401 切流', 'fb_primary/m1');
         const rFb2 = await runTurn('测试冷却期直通备用', 'fb_primary/m1');
-        ok(rFb1.state === 'done' && rFb1.reply === '备用切流成功' && rFb2.state === 'done' && fbPrimaryHits === 1 && fbBackupHits === 2,
+        ok(rFb1.state === 'done' && rFb1.reply === '备用切流成功' && rFb2.state === 'done' &&
+          fbPrimaryHits === 1 && fbBackupHits === 2,
           `[上游故障转移或冷却池失效] p=${String(fbPrimaryHits)} b=${String(fbBackupHits)}`);
         mode = 'fb-400';
-        ok((await runTurn('测试备用 400 快败', 'fb_primary/m1')).state === 'failed' && fbPrimaryHits === 1, '[备用链 400 快败失效]');
+        const runTurnResult2 = await runTurn('测试备用 400 快败', 'fb_primary/m1');
+        ok(runTurnResult2.state === 'failed' && fbPrimaryHits === 1, '[备用链 400 快败失效]');
       });
 
       // 2. 验证挂起请求下应用优雅停机可在 2 秒内中止收敛零挂死
@@ -638,8 +819,10 @@ export async function checkSecondHighestAndModelCatalogProbes(errors: string[]):
         object: 'list',
         data: [
           { id: 'workbuddy/deepseek-v4.1-flash', reasoning: true, reasoning_levels: ['none', 'low', 'high', 'max'] },
-          { id: 'minimax-code/MiniMax-M3.1-Flash', reasoning: true, reasoning_levels: ['low', 'medium', 'high', 'xhigh', 'max'] },
-          { id: 'codex/gpt-6.2-sol', reasoning: true, supported_reasoning_levels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map((effort) => ({ effort })) },
+          { id: 'minimax-code/MiniMax-M3.1-Flash', reasoning: true, reasoning_levels: ['low',
+            'medium', 'high', 'xhigh', 'max'] },
+          { id: 'codex/gpt-6.2-sol', reasoning: true, supported_reasoning_levels: ['low',
+            'medium', 'high', 'xhigh', 'max', 'ultra'].map((effort) => ({ effort })) },
           { id: 'openrouter/flint', reasoning: false, reasoning_levels: [] },
         ],
       };
@@ -648,7 +831,8 @@ export async function checkSecondHighestAndModelCatalogProbes(errors: string[]):
   }, async (baseUrl) => {
     const yaml = [
       `providers:\n  magpie:\n    api: openai-completions\n    base_url: ${baseUrl}/v1\n    api_key: k-cap`,
-      '    models: [workbuddy/deepseek-v4.1-flash, minimax-code/MiniMax-M3.1-Flash, codex/gpt-6.2-sol, openrouter/flint, static/fallback-m]',
+      '    models: [workbuddy/deepseek-v4.1-flash, minimax-code/MiniMax-M3.1-Flash, '
+        + 'codex/gpt-6.2-sol, openrouter/flint, static/fallback-m]',
       '    model_meta:\n      static/fallback-m:\n        thinking: [off, high]',
       '  external:\n    api: external-relay\n    models: [XiaoHe]',
       'workspaces:\n  ws-cap: { name: 能力探测工作区, default_bot_id: bot-sol }',
@@ -666,15 +850,18 @@ export async function checkSecondHighestAndModelCatalogProbes(errors: string[]):
         'magpie/static/fallback-m': 'high', 'external/XiaoHe': '',
       };
       ok(m1.status === 200 && m2.status === 200 && probeHits === 1, `[GET /api/models 缓存异常] hits=${String(probeHits)}`);
-      for (const [id, exp] of Object.entries(expectedDef)) ok(byId.get(id)?.defaultReasoningLevel === exp, `[GET /api/models 能力异常] ${id}`);
+      for (const [id, exp] of Object.entries(expectedDef)) ok(byId.get(id)?.defaultReasoningLevel === exp,
+        `[GET /api/models 能力异常] ${id}`);
 
       const aSol = await api.post('/api/message/async', { text: '默认次高档测试', botId: 'bot-sol' });
       const aXh = await api.post('/api/message/async', { text: '中继不传思考档位', botId: 'bot-xiaohe' });
       const wsSol = await api.post('/api/workspaces/ws-cap/sessions', { text: '工作区次高档', botId: 'bot-sol' });
-      ok(aSol.body.thinkingEffort === 'max' && aXh.body.thinkingEffort === 'default' && wsSol.body.thinkingEffort === 'max', '[默认次高档应用失败]');
+      ok(aSol.body.thinkingEffort === 'max' && aXh.body.thinkingEffort === 'default' &&
+        wsSol.body.thinkingEffort === 'max', '[默认次高档应用失败]');
 
       await h.waitDone(app, [h.field(aSol.body, 'sessionId'), h.field(wsSol.body, 'sessionId')], 3000);
-      const sent = seenPosts.find((p) => Array.isArray(p.messages) && p.messages.some((m) => h.obj(m).content === '默认次高档测试'));
+      const sent = seenPosts.find((p) => Array.isArray(p.messages) &&
+        p.messages.some((m) => h.obj(m).content === '默认次高档测试'));
       ok(sent?.reasoning_effort === 'max', '[model-runner 次高档透传失败]');
 
       const childEfforts: unknown[] = [];
@@ -684,13 +871,16 @@ export async function checkSecondHighestAndModelCatalogProbes(errors: string[]):
           req.answer = h.ans('work-cap-ok');
         }
       });
-      const mmF = h.busCall(app, 'sessions', 'create', [{ kind: 'front', model: 'magpie/minimax-code/MiniMax-M3.1-Flash', meta: { botId: 'bot-sol' } }]);
-      const xhF = h.busCall(app, 'sessions', 'create', [{ kind: 'front', model: 'external/XiaoHe', meta: { botId: 'bot-xiaohe' } }]);
+      const mmF = h.busCall(app, 'sessions', 'create', [{ kind: 'front',
+        model: 'magpie/minimax-code/MiniMax-M3.1-Flash', meta: { botId: 'bot-sol' } }]);
+      const xhF = h.busCall(app, 'sessions', 'create', [{ kind: 'front', model: 'external/XiaoHe',
+        meta: { botId: 'bot-xiaohe' } }]);
       await h.withRunning([mmF, xhF], async () => {
         await h.execTool(app, mmF, 'create_work_session', { task: 'mm任务' });
         await h.execTool(app, xhF, 'create_work_session', { task: 'xh任务' });
       });
-      ok(childEfforts[0] === 'xhigh' && childEfforts[1] === 'default', `[create_work_session 次高档异常] ${JSON.stringify(childEfforts)}`);
+      ok(childEfforts[0] === 'xhigh' && childEfforts[1] === 'default',
+        `[create_work_session 次高档异常] ${JSON.stringify(childEfforts)}`);
     });
   });
 }

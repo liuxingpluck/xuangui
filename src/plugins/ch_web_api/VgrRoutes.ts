@@ -11,6 +11,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Bus } from '../../Bus.ts';
 import * as recordUtils from '../../utils/RecordUtils.ts';
 import * as vgrMemorySync from '../../utils/VgrMemorySync.ts';
+import { readUpstreamText } from './UpstreamBody.ts';
 import * as httpCore from './HttpCore.ts';
 import vgrPageHtml from './vgr-page.html' with { type: 'text' };
 
@@ -79,27 +80,44 @@ export function assertVgrAuthorized(input: {
   readonly bus: Bus;               /** 总线门面 */
   readonly req: FastifyRequest;    /** 请求对象 */
 }): void {
-  let authHeader = '';
-  if (typeof input.req.headers.authorization === 'string') authHeader = input.req.headers.authorization.trim();
-  let xApiKey = '';
-  if (typeof input.req.headers['x-api-key'] === 'string') xApiKey = input.req.headers['x-api-key'].trim();
-  if (httpCore.是否本机回环地址(input.req.ip) && authHeader.length === 0 && xApiKey.length === 0) return;
-  let suppliedKey = '';
-  if (authHeader.toLowerCase().startsWith('bearer ')) suppliedKey = authHeader.slice(7).trim();
-  else if (authHeader.length === 0 && xApiKey.length > 0) suppliedKey = xApiKey;
-  const config = httpCore.readConfig(input.bus, '校验 VGR 开放网关访问密钥或管理员令牌');
+  const { req, bus } = input;
+  const config = httpCore.readConfig(bus, '校验 VGR 开放网关访问密钥或管理员令牌');
+  const origin = httpCore.resolveClientOrigin(req, config);
+  const credentials = httpCore.headerCredentials(req.headers);
+  const query = recordUtils.toPlainObject(req.query);
+  if (Object.hasOwn(query, 'token')) {
+    const token = typeof query.token === 'string' ? query.token.trim() : '';
+    credentials.push(token);
+  }
+  if (!credentials.length && origin.isLocal) return;
   const vgrObj = recordUtils.toPlainObject(config.raw.vgr);
   const srvObj = recordUtils.toPlainObject(config.raw.server);
   const vgrKey = recordUtils.readStringField({ record: vgrObj, keys: ['api_key', 'apiKey'] });
   const srvToken = recordUtils.readStringField({ record: srvObj, keys: ['token'] });
-  const matched = suppliedKey.length > 0
-    && ((vgrKey.length > 0 && suppliedKey === vgrKey) || (srvToken.length > 0 && suppliedKey === srvToken));
-  if (!matched) vgrErr(401, '未授权的 VGR 访问请求');
+  const key = credentials[0] ?? '';
+  const valid = httpCore.safeTokenMatch(key, vgrKey) || httpCore.safeTokenMatch(key, srvToken);
+  if (!valid || !credentials.every((entry) => httpCore.safeTokenMatch(entry, key))) {
+    vgrErr(401, '未授权的 VGR 访问请求');
+  }
 }
 
-/** 为 Fastify 响应统一附加 `/vgr/api/*` 跨域 CORS 头。 */
-function applyVgrCorsHeaders(reply: FastifyReply): void {
-  void reply.header('access-control-allow-origin', '*');
+
+/** 仅精确回显允许的来源，避免携带认证信息的跨站读取。 */
+function applyVgrCorsHeaders(bus: Bus, req: FastifyRequest, reply: FastifyReply): void {
+  const origin = req.headers.origin;
+  if (!origin || origin === 'null' || origin === '*') return;
+  try {
+    const parsed = new URL(origin);
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.origin !== origin) return;
+  } catch { return; }
+  const config = httpCore.readConfig(bus, '校验 VGR 允许的跨域来源');
+  const server = recordUtils.toPlainObject(config.raw.server);
+  const allowed = recordUtils.readStringList(server.vgr_cors_origins);
+  const local = httpCore.resolveClientOrigin(req, config).isLocal;
+  const sameOrigin = local && origin === req.protocol + '://' + req.headers.host;
+  if (!sameOrigin && !allowed.includes(origin)) return;
+  void reply.header('vary', 'Origin');
+  void reply.header('access-control-allow-origin', origin);
   void reply.header('access-control-allow-headers', 'authorization, content-type, x-api-key');
   void reply.header('access-control-allow-methods', 'GET, POST, OPTIONS');
 }
@@ -114,15 +132,19 @@ async function callVgrUpstream(
   const headers: Record<string, string> = {};
   if (method === 'POST') headers['content-type'] = 'application/json';
   let res: Response;
+  let rawText: string;
   try {
     res = await fetch(`${gateway.upstreamUrl}${routePath}`, {
       method, headers, signal: controller.signal, redirect: 'manual',
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
-  } catch { vgrErr(502, '无法连接上游 VGR 记忆服务，请稍后重试'); }
-  finally { clearTimeout(timer); }
+    rawText = await readUpstreamText(res, 16 * 1024 * 1024);
+  } catch (error) {
+    if (controller.signal.aborted) vgrErr(504, '上游 VGR 记忆服务响应超时');
+    if (httpCore.readErrorStatusCode(error) === 502) throw error;
+    vgrErr(502, '无法连接上游 VGR 记忆服务，请稍后重试');
+  } finally { clearTimeout(timer); }
 
-  const rawText = await res.text();
   let parsed: Record<string, unknown> = {};
   if (rawText.trim().length > 0) {
     try { parsed = recordUtils.toPlainObject(JSON.parse(rawText) as unknown); }
@@ -440,7 +462,7 @@ export function registerVgrRoutes(deps: {
     } catch (err) {
       const status = httpCore.readErrorStatusCode(err);
       if (status === 401) { await httpCore.fail(reply, 401, '未授权的 VGR 访问请求'); return; }
-      const isKnown = status === 400 || status === 404 || status === 502 || status === 503;
+      const isKnown = status === 400 || status === 404 || status === 502 || status === 503 || status === 504;
       const errCode = isKnown ? status : 500;
       let msg = 'VGR 网关内部处理失败，请稍后重试';
       if (isKnown) msg = sanitizeVgrText(recordUtils.getErrorMessage(err), secrets);
@@ -450,10 +472,10 @@ export function registerVgrRoutes(deps: {
 
   app.addHook('onSend', async (req, reply, payload) => {
     const pathname = req.url.split('?')[0] ?? '';
-    if (pathname === '/vgr/api' || pathname.startsWith('/vgr/api/')) applyVgrCorsHeaders(reply);
+    if (pathname === '/vgr/api' || pathname.startsWith('/vgr/api/')) applyVgrCorsHeaders(bus, req, reply);
     return payload;
   });
-  app.options('/vgr/api/*', async (_req, reply) => { applyVgrCorsHeaders(reply); await reply.code(204).send(); });
+  app.options('/vgr/api/*', async (_req, reply) => { await reply.code(204).send(); });
   app.get('/vgr', async (_req, reply) => { await reply.redirect('/vgr/', 302); });
   const serveHtml = async (_req: FastifyRequest, reply: FastifyReply): Promise<void> => {
     void reply.header('content-type', 'text/html; charset=utf-8');

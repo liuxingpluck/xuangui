@@ -89,9 +89,10 @@ async function guardFeishuOnline(bus: Bus, req: FastifyRequest, reply: FastifyRe
 
 /** 将飞书发送错误映射为 4xx/5xx JSON 响应。 */
 async function replyFeishuErr(reply: FastifyReply, err: unknown): Promise<undefined> {
-  const code = httpCore.readErrorStatusCode(err);
-  const status = code >= 400 && code < 600 ? code : 400;
-  await httpCore.fail(reply, status, recordUtils.getErrorMessage(err));
+  const mapped = httpCore.mapPluginRouteError({
+    err, fallbackMessage: '飞书发送失败，请稍后重试', extraBadRequestHints: ['无效', '不支持', '超出', '缺少'],
+  });
+  await httpCore.fail(reply, mapped.statusCode, mapped.errorText);
   return undefined;
 }
 
@@ -587,6 +588,8 @@ export function registerFeatureRoutes(deps: {
   });
 
   io.on('connection', (socket) => {
+    const principal = (socket.data as { auth?: httpCore.HttpAuthContext }).auth;
+    if (principal?.role !== 'boss_admin') return;
     const reqQuery = recordUtils.toPlainObject(socket.handshake.query);
     const ch = recordUtils.readStringField({ record: reqQuery, keys: ['channel'] }).toLowerCase();
     const mode = recordUtils.readStringField({ record: reqQuery, keys: ['mode'] }).toLowerCase();
@@ -600,10 +603,17 @@ export function registerFeatureRoutes(deps: {
     let utteranceEpoch = 0;
     let lastSpeaking = false;
     let hotwords: string[] = [];
-    let evaluating = false;
+    let processing = false;
     let previewBusy = false;
     let lastPreviewAt = 0;
-    let decodeChain: Promise<void> = Promise.resolve();
+    let modelReady = false;
+    let socketClosed = false;
+    const segments: Array<{
+      readonly data: string | Float32Array;    /** 待转写音频或已识别文本 */
+      readonly force: boolean;                 /** 是否强制提交 */
+      readonly ack?: () => void;               /** 队尾确认回调 */
+    }> = [];
+    let queuedSamples = 0;
 
     let asr: VoiceAsrStreamHandle = {
       available: false, engine: 'none', reason: 'voice-asr 插件已在配置中关闭',
@@ -628,17 +638,55 @@ export function registerFeatureRoutes(deps: {
         from: 'ch_web_api', plugin: 'voiceAsr', fn: 'cleanText', args: [raw, hotwords], reason: '口语清洗与热词对齐',
       });
     };
-    socket.emit('ready', { asrAvailable: asr.available, engine: asr.engine, asrReason: cap.reason });
+    if (!voiceOnline || !cap.available || !asr.available) {
+      socket.emit('ready', { asrAvailable: false, engine: asr.engine, asrReason: cap.reason, modelReady: false });
+    } else {
+      void (async () => {
+        try {
+          const probe = await bus.CallFn({
+            from: 'ch_web_api', plugin: 'voiceAsr', fn: 'checkModelLoaded', args: [],
+            reason: '探测语音识别模型是否已加载到显存',
+          });
+          if (socketClosed || !socket.connected) return;
+          if (probe.loaded) {
+            modelReady = true;
+            socket.emit('ready', { asrAvailable: true, engine: asr.engine, asrReason: '', modelReady: true });
+            return;
+          }
+          const estimatedSec = probe.estimatedSec > 0 ? probe.estimatedSec : 8;
+          socket.emit('warming', {
+            modelReady: false,
+            estimatedSec,
+            model: probe.model,
+            message: `语音模型加载中，约 ${String(estimatedSec)} 秒后自动亮起…`,
+          });
+          const readyRes = await bus.CallFn({
+            from: 'ch_web_api', plugin: 'voiceAsr', fn: 'ensureModelReady', args: [],
+            reason: '按需预热语音识别模型并等待显存就绪',
+          });
+          if (socketClosed || !socket.connected) return;
+          if (readyRes.ready) {
+            modelReady = true;
+            socket.emit('ready', { asrAvailable: true, engine: asr.engine, asrReason: '', modelReady: true });
+            return;
+          }
+          socket.emit('voice_error', { message: '语音模型加载失败，请稍后重试' });
+          socket.disconnect(true);
+        } catch {
+          if (socketClosed || !socket.connected) return;
+          socket.emit('voice_error', { message: '语音处理失败，请稍后重试' });
+          socket.disconnect(true);
+        }
+      })();
+    }
 
     const mergePending = (seg: string): string => {
       if (pendingTranscript.length > 0 && seg.length > 0) return `${pendingTranscript} ${seg}`;
       return pendingTranscript.length > 0 ? pendingTranscript : seg;
     };
     const runDecision = async (finalSegment: string, forceFlush: boolean): Promise<void> => {
-      const combined = mergePending(cleanSpeechText(finalSegment)).slice(-MAX_PENDING_TRANSCRIPT_CHARS).trim();
+      const combined = mergePending(finalSegment).slice(-MAX_PENDING_TRANSCRIPT_CHARS).trim();
       if (combined.length === 0) return;
-      if (evaluating) { pendingTranscript = combined; return; }
-      evaluating = true;
       socket.emit('status', { phase: 'deciding', text: combined });
       try {
         const result = await bus.CallFn({
@@ -647,29 +695,62 @@ export function registerFeatureRoutes(deps: {
         });
         pendingTranscript = result.action === 'hold' && !forceFlush ? combined : '';
         socket.emit('decision', { transcript: combined, pending: pendingTranscript, result });
-      } catch (err) {
-        socket.emit('voice_error', { message: recordUtils.getErrorMessage(err) });
-      } finally { evaluating = false; }
-    };
-    const dispatchCleanedUtterance = (rawSegment: string, forceFlush: boolean): void => {
-      const cleaned = cleanSpeechText(rawSegment);
-      if (cleaned.length === 0) return;
-      if (isDictateOnly) socket.emit('final', { text: cleaned });
-      else void runDecision(cleaned, forceFlush);
-    };
-    const enqueueVadSegments = (segments: readonly Float32Array[], forceFlush: boolean): void => {
-      for (const seg of segments) {
-        decodeChain = decodeChain.then(async () => {
-          try {
-            const decoded = await asr.decodeSegmentAsync(seg);
-            dispatchCleanedUtterance(decoded, forceFlush);
-          } catch (err) { socket.emit('voice_error', { message: recordUtils.getErrorMessage(err) }); }
-        });
+      } catch {
+        socket.emit('voice_error', { message: '语音处理失败，请稍后重试' });
       }
     };
 
+
+    // ======================================= 逐片解码和决策，保留片段顺序 =======================================
+    const processSegment = async (data: string | Float32Array, force: boolean): Promise<void> => {
+      let text: string;
+      if (typeof data === 'string') text = data;
+      else text = await asr.decodeSegmentAsync(data);
+      if (socketClosed) return;
+      const cleaned = cleanSpeechText(text);
+      if (isDictateOnly && cleaned) socket.emit('final', { text: cleaned });
+      if (!isDictateOnly && (cleaned || force)) await runDecision(cleaned, force);
+    };
+
+    const consumeSegments = async (): Promise<void> => {
+      if (processing) return;
+      processing = true;
+      try {
+        while (!socketClosed && segments.length) {
+          const segment = segments.shift();
+          if (!segment) break;
+          const { data, force, ack } = segment;
+          if (typeof data !== 'string') queuedSamples -= data.length;
+          try {
+            await processSegment(data, force);
+          } catch {
+            socket.emit('voice_error', { message: '语音处理失败，请稍后重试' });
+          } finally { ack?.(); }
+        }
+      } finally { processing = false; }
+    };
+
+    const enqueue = (chunks: readonly (string | Float32Array)[], force: boolean, ack?: () => void): void => {
+      let samples = 0;
+      for (const part of chunks) {
+        if (typeof part !== 'string') samples += part.length;
+      }
+      if (segments.length + chunks.length > 24 || queuedSamples + samples > 16000 * 180) {
+        socket.emit('voice_error', { message: '待识别语音过多，请稍后重试' });
+        ack?.();
+        return;
+      }
+      queuedSamples += samples;
+      for (const [index, chunk] of chunks.entries()) {
+        const last = index === chunks.length - 1;
+        const data = typeof chunk === 'string' ? chunk.slice(0, MAX_PENDING_TRANSCRIPT_CHARS) : chunk;
+        segments.push({ data, force: force && last, ack: last ? ack : undefined });
+      }
+      void consumeSegments();
+    };
+
     socket.on('audio', (rawData: unknown) => {
-      if (!asr.available) return;
+      if (!asr.available || !modelReady) return;
       let buf: Buffer;
       if (Buffer.isBuffer(rawData)) buf = rawData;
       else if (rawData instanceof ArrayBuffer) buf = Buffer.from(rawData);
@@ -686,7 +767,7 @@ export function registerFeatureRoutes(deps: {
       }
       const vadSegs = asr.popSpeechSegments(false);
       if (vadSegs.length > 0) {
-        utteranceEpoch += 1; lastPartialText = ''; enqueueVadSegments(vadSegs, false); return;
+        utteranceEpoch += 1; lastPartialText = ''; enqueue(vadSegs, false); return;
       }
       if (speaking && typeof asr.previewSegmentAsync === 'function'
         && !previewBusy && Date.now() - lastPreviewAt >= 110) {
@@ -707,7 +788,7 @@ export function registerFeatureRoutes(deps: {
       asr.reset();
       utteranceEpoch += 1;
       lastPartialText = '';
-      dispatchCleanedUtterance(finalText, false);
+      enqueue([finalText], false);
     });
     socket.on('context', (rawCtrl: unknown) => {
       const ctrl = recordUtils.toPlainObject(rawCtrl);
@@ -723,25 +804,27 @@ export function registerFeatureRoutes(deps: {
     socket.on('text', (rawCtrl: unknown) => {
       const ctrl = recordUtils.toPlainObject(rawCtrl);
       const spoken = recordUtils.readStringField({ record: ctrl, keys: ['text'] });
-      if (spoken.length > 0) void runDecision(spoken, ctrl.force === true);
+      if (spoken.length > 0) enqueue([spoken], ctrl.force === true);
     });
     socket.on('flush', (ack?: unknown) => {
       const finish = (): void => { if (typeof ack === 'function') (ack as () => void)(); };
-      if (!asr.available) { finish(); return; }
+      if (!asr.available || !modelReady) { finish(); return; }
       utteranceEpoch += 1;
       lastPartialText = '';
       const flushedSegs = asr.popSpeechSegments(true);
       if (flushedSegs.length > 0) {
-        enqueueVadSegments(flushedSegs, true);
-        decodeChain = decodeChain.then(finish);
+        enqueue(flushedSegs, true, finish);
         return;
       }
       const currentPartial = asr.getText();
       asr.reset();
-      dispatchCleanedUtterance(currentPartial, true);
-      decodeChain = decodeChain.then(finish);
+      enqueue([currentPartial], true, finish);
     });
-    socket.on('disconnect', () => { asr.free(); });
+    socket.on('disconnect', () => {
+      socketClosed = true;
+      segments.length = 0;
+      asr.free();
+    });
   });
 
 

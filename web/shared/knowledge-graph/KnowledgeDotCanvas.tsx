@@ -206,8 +206,8 @@ export function KnowledgeDotCanvas(props: KnowledgeDotCanvasProps): react.JSX.El
   }), [positionsByBot, props.botId]);
   const starLayout = react.useMemo(() => kbLayout.computeKnowledgeDotLayout({
     thinkingNodes: props.thinkingNodes, tools: props.tools, checks: props.checks,
-    activeSessionId: props.activeSessionId, savedPositions: effectivePositions,
-  }), [props.thinkingNodes, props.tools, props.checks, props.activeSessionId, effectivePositions]);
+    activeSessionId: props.activeSessionId, mode: layoutMode,
+  }), [props.thinkingNodes, props.tools, props.checks, props.activeSessionId, layoutMode]);
 
   const baseFilteredDots = react.useMemo(() => {
     const cleanKw = keyword.trim().toLowerCase();
@@ -241,12 +241,17 @@ export function KnowledgeDotCanvas(props: KnowledgeDotCanvasProps): react.JSX.El
         data: { card, mode: layoutMode, selected: card.id === props.selectedDotId, onSelect: handleSelectNode },
       }));
     }
-    return visibleDots.map((dot) => ({
-      id: dot.id, type: 'starDot' as const, draggable: true,
-      position: { x: Math.round(dot.x - 40), y: Math.round(dot.y - 20) },
-      data: { dot, selected: dot.id === props.selectedDotId, onSelect: handleSelectNode },
-    }));
-  }, [layoutMode, hierarchyResult, visibleDots, props.selectedDotId, handleSelectNode]);
+    return visibleDots.map((dot) => {
+      const saved = effectivePositions[dot.id];
+      let point: { x: number; y: number } = dot;
+      if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) point = saved;
+      return {
+        id: dot.id, type: 'starDot' as const, draggable: true,
+        position: { x: Math.round(point.x - 40), y: Math.round(point.y - 20) },
+        data: { dot, selected: dot.id === props.selectedDotId, onSelect: handleSelectNode },
+      };
+    });
+  }, [layoutMode, hierarchyResult, visibleDots, props.selectedDotId, handleSelectNode, effectivePositions]);
 
   const [rfNodes, setRfNodes, onNodesChange] = xyflow.useNodesState<KbFlowNode>(computedNodes);
   react.useEffect(() => setRfNodes(computedNodes), [computedNodes, setRfNodes]);

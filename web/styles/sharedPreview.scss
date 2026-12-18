@@ -1,0 +1,90 @@
+/**
+ * 积木 AI 应用内内容弹窗样式（纯语义 Sass，禁止紫色系）：
+ * 完整适配 dark-tech 与 light 双主题变量，支撑提示词/工具正文滚动查看与外链信息卡片。
+ */
+.jb-inapp-modal, .jb-readable-md { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.jb-inapp-modal__head-title { display: flex; align-items: center; gap: 8px; min-width: 0; padding-right: 24px; }
+.jb-inapp-modal__title-text, .jb-readable-md__path-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jb-inapp-modal__toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-elevated); }
+.jb-inapp-modal__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; flex: 1 1 200px; }
+.jb-inapp-modal__path { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jb-inapp-modal__actions { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.jb-inapp-modal__body { max-height: 68vh; overflow-y: auto; padding: 14px 16px; border-radius: 10px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-surface); min-width: 0; }
+.jb-inapp-modal__pre { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.58; color: var(--jb-text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.jb-inapp-modal__link-box { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 10px; border: 1px solid var(--jb-cyan-border); background: var(--jb-bg-elevated); }
+.jb-inapp-modal__link-hint { display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; line-height: 1.55; color: var(--jb-text-secondary); }
+.jb-inapp-modal__link-row { display: flex; flex-direction: column; gap: 4px; }
+.jb-inapp-modal__link-key { font-size: 11.5px; font-weight: 600; color: var(--jb-text-muted); }
+.jb-inapp-modal__link-val { font-size: 13px; font-weight: 600; color: var(--jb-text-primary); overflow-wrap: anywhere; }
+.jb-inapp-modal__link-url { display: block; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-code); color: var(--jb-cyan); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5; user-select: all; overflow-wrap: anywhere; }
+.jb-fs-dir-list { max-height: 64vh; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding: 8px; border-radius: 10px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-surface); }
+.jb-fs-dir-row { display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--jb-text-primary); font: inherit; font-size: 13px; text-align: left; cursor: pointer; transition: background 0.12s ease, border-color 0.12s ease; }
+.jb-fs-dir-row:hover { background: var(--jb-bg-surface-hover); border-color: var(--jb-cyan-border); }
+.jb-fs-dir-row__icon { display: inline-flex; color: var(--jb-cyan); font-size: 14px; flex: 0 0 auto; }
+.jb-fs-dir-row__name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jb-fs-dir-row__size { flex: 0 0 auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; color: var(--jb-text-muted); }
+.jb-fs-truncated-tip { padding: 6px 10px; margin-bottom: 6px; border-radius: 7px; border: 1px solid var(--jb-warn-border); background: var(--jb-warn-soft); color: var(--jb-warn); font-size: 12px; }
+.jb-fs-img-preview { display: flex; align-items: center; justify-content: center; padding: 10px; }
+.jb-fs-img-preview__img { max-width: 100%; max-height: 60vh; border-radius: 8px; object-fit: contain; }
+
+/* MarkdownBody 渲染的缩略预览图与可下载附件卡片 */
+.jb-md-img-wrap { position: relative; display: inline-flex; align-items: center; justify-content: center; max-width: min(100%, 380px); margin: 6px 6px 6px 0; border-radius: 10px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-code); overflow: hidden; cursor: zoom-in; vertical-align: middle; transition: border-color 0.14s ease, box-shadow 0.14s ease; }
+.jb-md-img-wrap:hover { border-color: var(--jb-cyan-border); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); }
+.jb-md-img-wrap__badge { position: absolute; right: 7px; bottom: 7px; width: 24px; height: 24px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; background: rgba(10, 14, 24, 0.72); color: #ffffff; font-size: 12px; opacity: 0; transition: opacity 0.14s ease; }
+.jb-md-img-wrap:hover .jb-md-img-wrap__badge { opacity: 1; }
+.jb-md-img-thumb { display: block; max-width: 100%; max-height: 260px; object-fit: contain; }
+.jb-md-img-fallback { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 8px; border: 1px dashed var(--jb-border-strong); background: var(--jb-bg-elevated); color: var(--jb-text-muted); font-size: 12px; text-decoration: none; }
+.jb-markdown a.jb-md-attachment-card { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; margin: 4px 6px 4px 0; padding: 6px 10px; border-radius: 9px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-elevated); color: var(--jb-text-primary); text-decoration: none; font-size: 12.5px; line-height: 1.4; vertical-align: middle; transition: border-color 0.14s ease, background 0.14s ease; }
+.jb-markdown a.jb-md-attachment-card:hover { border-color: var(--jb-cyan-border); background: var(--jb-bg-surface-hover); }
+.jb-markdown a.jb-md-attachment-card .jb-md-attachment-card__icon { display: inline-flex; color: var(--jb-cyan); font-size: 15px; flex: 0 0 auto; }
+.jb-markdown a.jb-md-attachment-card .jb-md-attachment-card__name { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.jb-markdown a.jb-md-attachment-card .jb-md-attachment-card__size { padding: 1px 6px; border-radius: 999px; border: 1px solid var(--jb-border); background: var(--jb-bg-surface); color: var(--jb-text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; flex: 0 0 auto; }
+.jb-markdown a.jb-md-attachment-card .jb-md-attachment-card__dl { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 6px; background: var(--jb-accent-soft); color: var(--jb-accent-bright); font-size: 11.5px; font-weight: 600; flex: 0 0 auto; }
+[data-theme=light] .jb-markdown a.jb-md-attachment-card .jb-md-attachment-card__dl { color: var(--jb-accent); }
+/* 全站 Portal 高清大图灯箱预览 */
+.jb-lightbox-backdrop { position: fixed; inset: 0; z-index: 2200; display: flex; flex-direction: column; background: rgba(6, 9, 16, 0.88); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+.jb-lightbox-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 18px; border-bottom: 1px solid rgba(255, 255, 255, 0.12); background: rgba(12, 16, 26, 0.82); color: #f1f5f9; flex: 0 0 auto; }
+.jb-lightbox-bar__title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; font-weight: 620; }
+.jb-lightbox-bar__tools { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.jb-lightbox-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; height: 30px; padding: 0 8px; border-radius: 7px; border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.08); color: #f1f5f9; font: inherit; font-size: 13px; text-decoration: none; cursor: pointer; }
+.jb-lightbox-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.18); border-color: rgba(122, 174, 255, 0.55); }
+.jb-lightbox-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.jb-lightbox-btn--text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; min-width: 52px; }
+.jb-lightbox-btn--close:hover { background: rgba(239, 68, 68, 0.28); border-color: rgba(248, 113, 113, 0.65); }
+.jb-lightbox-stage { flex: 1 1 auto; min-height: 0; display: flex; overflow: auto; padding: 12px; overscroll-behavior: contain; }
+.jb-lightbox-stage__img { flex: none; margin: auto; max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55); display: block; }
+
+/* PC 端公网 Bearer 令牌登录门禁卡片 */
+.jb-auth-shell { width: 100%; height: 100vh; height: 100dvh; display: flex; align-items: safe center; justify-content: center; padding: 24px; overflow-y: auto; background: radial-gradient(640px circle at 22% 18%, var(--jb-accent-soft), transparent 56%), radial-gradient(560px circle at 82% 82%, var(--jb-cyan-soft), transparent 54%), var(--jb-bg-app); }
+.jb-auth-card { width: 100%; min-width: 0; max-width: 440px; padding: 28px 26px; border-radius: 16px; border: 1px solid var(--jb-border-strong); background: var(--jb-bg-surface); box-shadow: var(--jb-shadow-panel); display: flex; flex-direction: column; gap: 16px; }
+.jb-auth-card--checking { align-items: center; text-align: center; padding: 36px 28px; }
+.jb-auth-card__head { display: flex; align-items: flex-start; gap: 14px; }
+.jb-auth-card__logo { width: 48px; height: 48px; border-radius: 12px; overflow: hidden; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 48px; filter: drop-shadow(0 6px 14px rgba(15, 27, 43, 0.32)); }
+.jb-auth-card__title { margin: 0 0 4px; font-size: 18px; font-weight: 700; color: var(--jb-text-primary); }
+.jb-auth-card__subtitle { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--jb-text-secondary); }
+.jb-auth-card__checking-row { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--jb-text-secondary); }
+.jb-auth-card__form { display: flex; flex-direction: column; gap: 10px; }
+.jb-auth-card__label { font-size: 12.5px; font-weight: 600; color: var(--jb-text-secondary); }
+.jb-auth-card__remember { padding: 2px 0; }
+.jb-auth-card__submit { min-height: 40px; font-weight: 600; }
+.jb-auth-card__hint { padding-top: 10px; border-top: 1px solid var(--jb-divider); font-size: 11.5px; line-height: 1.5; color: var(--jb-text-muted); }
+
+.jb-auth-card__logo img { width: 100%; height: 100%; object-fit: contain; }
+.jb-md-img-wrap:focus-visible .jb-md-img-wrap__badge { opacity: 1; }
+.jb-fs-dir-list { list-style: none; margin: 0; }
+.jb-fs-dir-list > li { min-width: 0; }
+[data-theme=light] .jb-fs-dir-row__size { color: var(--jb-text-secondary); }
+
+@media (max-width: 600px) {
+  .jb-auth-shell { padding: 12px; }
+  .jb-auth-card { padding: 16px; overflow-wrap: anywhere; }
+  .jb-md-img-wrap, .jb-markdown a.jb-md-attachment-card { max-width: 100%; margin-inline: 0; }
+  .jb-md-img-wrap__badge { opacity: 1; }
+  .jb-lightbox-bar { flex-wrap: wrap; gap: 6px; padding: max(8px, env(safe-area-inset-top)) 10px 8px; }
+  .jb-lightbox-bar__tools, .jb-inapp-modal__actions { max-width: 100%; flex-wrap: wrap; }
+  .jb-lightbox-btn { min-height: 38px; }
+  .jb-lightbox-stage { padding: 8px 8px max(8px, env(safe-area-inset-bottom)); }
+  .jb-inapp-modal__body { padding: 10px; overflow-wrap: anywhere; }
+  .jb-inapp-modal__body img { max-width: 100%; }
+  .jb-inapp-modal__meta .ant-tag { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+}

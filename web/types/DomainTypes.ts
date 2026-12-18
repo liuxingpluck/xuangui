@@ -54,6 +54,8 @@ export interface SessionMapNode {
   readonly concurrentGroup: string; readonly graphRole?: 'session' | ThinkingNodeType;
   readonly mandatory?: boolean; readonly linkedSessionIds?: readonly string[];
   readonly checkStats?: { readonly followed: number; readonly waived: number; readonly pending: number };
+  readonly sessionRole?: string; readonly dispatcherSessionId?: string;
+  readonly dispatcherTargetSessionId?: string; readonly dispatcherAction?: string;
 }
 export interface SessionMapEdge {
   readonly id: string; readonly source: string; readonly target: string; readonly kind: SessionMapEdgeKind;
@@ -151,20 +153,24 @@ export interface ChecklistTagCountItem { readonly tag: string; readonly count: n
 
 // ======================================= 4. 聊天内嵌画布（ChatCanvas）领域契约 =======================================
 
-export type ChatCanvasKind = 'mindmap' | 'flowchart';
+export type ChatCanvasKind = 'mindmap' | 'flowchart' | 'causal';
 export type FlowNodeKind = 'start' | 'decision' | 'step' | 'end';
+export type CausalEdgePolarity = '+' | '-';
 
 export interface MindmapNodeSpec {
   readonly id: string; readonly label: string; readonly depth: number;
   readonly branchIndex: number; readonly children: readonly MindmapNodeSpec[];
 }
 export interface FlowchartNodeSpec { readonly id: string; readonly label: string; readonly kind: FlowNodeKind; }
-export interface FlowchartEdgeSpec { readonly from: string; readonly to: string; readonly label: string; }
+export interface FlowchartEdgeSpec {
+  readonly from: string; readonly to: string; readonly label: string;
+  readonly polarity?: CausalEdgePolarity;
+}
 export interface MindmapCanvasSpec {
   readonly type: 'mindmap'; readonly title: string; readonly root: MindmapNodeSpec;
 }
 export interface FlowchartCanvasSpec {
-  readonly type: 'flowchart'; readonly title: string;
+  readonly type: 'flowchart' | 'causal'; readonly title: string;
   readonly nodes: readonly FlowchartNodeSpec[]; readonly edges: readonly FlowchartEdgeSpec[];
 }
 export type ChatCanvasSpec = MindmapCanvasSpec | FlowchartCanvasSpec;
@@ -187,6 +193,7 @@ export interface CanvasLayoutEdge {
   readonly id: string; readonly source: string; readonly target: string; readonly pathD: string;
   readonly startX: number; readonly startY: number; readonly endX: number; readonly endY: number;
   readonly hasArrow: boolean; readonly isBackEdge: boolean; readonly depth: number;
+  readonly polarity?: CausalEdgePolarity;
   readonly label: string; readonly labelX: number; readonly labelY: number; readonly labelWidth: number;
 }
 export interface CanvasBounds { readonly width: number; readonly height: number; }

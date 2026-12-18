@@ -1,6 +1,7 @@
 /** 会话属性、机器人归属、归档与标题管理。不发起推理。 */
 import type { Bus } from '../Bus.ts';
 import type {
+  FrontScopeTarget,
   CreateSessionOptions,
   SessionInstance,
   SessionMeta,
@@ -11,11 +12,59 @@ import type {
   SetSessionArchivedResult,
   SetSessionTitleInput,
   SetSessionTitleResult,
+  UpdateSessionTitleInput,
   SwitchCurrentBotInput,
 } from '../types/Types.ts';
+import * as boardUtils from '../utils/BoardAndRoomUtils.ts';
 import * as recordUtils from '../utils/RecordUtils.ts';
-/** 会话目的标题最大保留字符数（超出后自动裁剪，保证侧边栏单行展示整洁）。 */
-const MAX_SESSION_TITLE_CHARS = 30;
+
+
+/** 运行期字段在写入和恢复时一律剔除。 */
+export const TRANSIENT_EXTERNAL_META_KEYS = new Set([
+  'externalTurnActive', 'externalDelivered', 'externalDeliveredText', 'externalTurnSteps', 'externalMaxTurnSteps',
+]);
+
+
+/** 前台范围判定的缺省值，数据库过滤与内存匹配保持一致。 */
+export const FRONT_DEFAULTS = {
+  channel: 'web', workspace: 'default', sender: 'user', executionMode: 'approve',
+} as const;
+
+
+/** 汇总当前消息或历史会话的作用域，避免不同入口对缺省字段采用不同回退值。 */
+export function normalizeFrontScope(input: {
+  channel: unknown;             /** 来源渠道 */
+  botId: string;                /** 当前机器人 */
+  workspace: unknown;           /** 当前工作区 */
+  scopeKey: unknown;            /** 外部隔离域键 */
+  sender: unknown;              /** 发言人 */
+  model: string;                /** 模型 */
+  executionMode: unknown;       /** 执行权限 */
+  isOwner: unknown;             /** 主人身份 */
+  sessionAudience: unknown;     /** 隔离受众 */
+}): FrontScopeTarget {
+  return {
+    channel: recordUtils.readNonEmptyText({ value: input.channel, fallback: FRONT_DEFAULTS.channel }),
+    botId: input.botId, model: input.model,
+    workspace: recordUtils.readNonEmptyText({ value: input.workspace, fallback: FRONT_DEFAULTS.workspace }),
+    sender: recordUtils.readNonEmptyText({ value: input.sender, fallback: FRONT_DEFAULTS.sender }),
+    scopeKey: recordUtils.readNonEmptyText({ value: input.scopeKey }),
+    executionMode: input.executionMode === 'auto' ? 'auto' : FRONT_DEFAULTS.executionMode,
+    isOwner: input.isOwner === true,
+    sessionAudience: recordUtils.readNonEmptyText({ value: input.sessionAudience }),
+  };
+}
+
+
+/** 构造用于前台持续复用的唯一作用域键。 */
+export function buildFrontScopeKey(target: FrontScopeTarget): string {
+  return JSON.stringify([
+    target.channel, target.botId, target.workspace, target.scopeKey, target.sender,
+    target.model, target.executionMode, target.isOwner, target.sessionAudience,
+  ]);
+}
+
+
 /** 从多个候选取值中读取第一个非空字符串（去除首尾空白）。 */
 function readFirstNonEmptyText(candidates: readonly unknown[]): string {
   for (const candidate of candidates) {
@@ -71,6 +120,10 @@ export function 构造初始会话行(input: {
     if (options.seed.titleSource !== undefined) initialMeta.titleSource = options.seed.titleSource;
   }
   if (initialArchived) initialMeta.archived = true;
+  if (typeof initialMeta.title === 'string') {
+    if (initialMeta.titleSource === 'auto') initialMeta.title = boardUtils.clampTopicTitleNoPunct(initialMeta.title);
+    else initialMeta.title = boardUtils.normalizeSessionTitle(initialMeta.title);
+  }
 
   const rawEffort = options?.thinkingEffort ?? options?.seed?.thinkingEffort ?? initialMeta.thinkingEffort;
   initialMeta.thinkingEffort = recordUtils.normalizeThinkingEffort({ value: rawEffort });
@@ -137,13 +190,6 @@ export function applySwitchCurrentBot(params: {
   row.meta.botId = nextBotId;
   row.meta.botName = nextBotName;
   return changed;
-}
-
-/** 规范化会话目的标题为单行纯文本（去除换行与首尾空白，截断至最多 30 个字符）。 */
-export function normalizeSessionTitle(rawTitle: string): string {
-  const singleLine = rawTitle.replace(/[\r\n\t]+/gu, ' ').replace(/\s{2,}/gu, ' ').trim();
-  if (singleLine.length <= MAX_SESSION_TITLE_CHARS) return singleLine;
-  return singleLine.slice(0, MAX_SESSION_TITLE_CHARS).trim();
 }
 
 /** 安全探测 session-store 插件当前是否已挂载在线。 */
@@ -218,6 +264,28 @@ export async function applySetSessionArchived(params: {
   return result;
 }
 
+/** 标题统一在内存与持久化写队列内检查人工优先级，以当前记录为准。 */
+export function decideSessionTitle(input: UpdateSessionTitleInput, previous: Record<string, unknown>) {
+  const { sessionId, source } = input;
+  const oldTitle = recordUtils.readNonEmptyText({ value: previous.title });
+  let oldSource: SessionTitleSource = '';
+  if (oldTitle && (previous.titleSource === 'manual' || previous.titleSource === 'auto')) {
+    oldSource = previous.titleSource;
+  }
+  const at = previous.titleUpdatedAt;
+  let titleUpdatedAt = 0;
+  if (typeof at === 'number' && at > 0 && Number.isFinite(at)) titleUpdatedAt = at;
+  let title = boardUtils.normalizeSessionTitle(input.title);
+  if (source === 'auto') title = boardUtils.clampTopicTitleNoPunct(input.title);
+  if (source === 'auto' && (oldSource === 'manual' || !title)) {
+    return { changed: false, result: { sessionId, title: oldTitle, titleSource: oldSource, titleUpdatedAt } };
+  }
+  const titleSource: SessionTitleSource = title ? source : '';
+  titleUpdatedAt = title ? input.updatedAt : 0;
+  return { changed: true, result: { sessionId, title, titleSource, titleUpdatedAt } };
+}
+
+
 /**
  * 设置会话简短目的标题：规范化文本、保护手动标题不被自动覆盖、同步内存并经 `sessionStore` 落盘。
  * 调用方：由 `Sessions.setTitle` 调用（来自前端手动改名或模型自动概括标题）。
@@ -234,38 +302,9 @@ export async function applySetSessionTitle(params: {
   if (typeof input.title !== 'string') throw new Error('title 必须为字符串');
   if (input.source !== 'auto' && input.source !== 'manual') throw new Error('source 必须为 auto 或 manual');
 
-  const normalizedTitle = normalizeSessionTitle(input.title);
-  if (memSession !== undefined) {
-    const rawTitle = memSession.读取扩展数据('title');
-    let memTitle = '';
-    if (typeof rawTitle === 'string' && rawTitle.trim().length > 0) memTitle = normalizeSessionTitle(rawTitle);
-    const rawSource = memSession.读取扩展数据('titleSource');
-    let memSource: SessionTitleSource = '';
-    if (memTitle.length > 0 && (rawSource === 'auto' || rawSource === 'manual')) memSource = rawSource;
-    const rawUpdatedAt = memSession.读取扩展数据('titleUpdatedAt');
-    let memUpdatedAt = 0;
-    if (typeof rawUpdatedAt === 'number' && Number.isFinite(rawUpdatedAt) && rawUpdatedAt > 0) {
-      memUpdatedAt = rawUpdatedAt;
-    }
-    if (input.source === 'auto' && memSource === 'manual' && memTitle.length > 0) {
-      return { sessionId, title: memTitle, titleSource: 'manual', titleUpdatedAt: memUpdatedAt };
-    }
-    if (input.source === 'auto' && normalizedTitle.length === 0) {
-      return { sessionId, title: memTitle, titleSource: memSource, titleUpdatedAt: memUpdatedAt };
-    }
-  }
-
-
-  // 2. 计算待写入字段（手动清空时重置来源与时间戳），并持久化及同步内存快照
-  let nextTitle = normalizedTitle;
-  let nextSource: SessionTitleSource = input.source;
-  let nextUpdatedAt = Date.now();
-  if (input.source === 'manual' && normalizedTitle.length === 0) {
-    nextTitle = '';
-    nextSource = '';
-    nextUpdatedAt = 0;
-  }
-
+  const decision = decideSessionTitle({ ...input, sessionId, updatedAt: Date.now() }, memSession?.row.meta ?? {});
+  if (!decision.changed && memSession) return decision.result;
+  const { title: nextTitle, titleSource: nextSource, titleUpdatedAt: nextUpdatedAt } = decision.result;
   if (isSessionStoreOnline(bus)) {
     const persisted = await bus.CallFn({
       from: 'sessions', plugin: 'sessionStore', fn: 'updateSessionTitle',
@@ -280,4 +319,27 @@ export async function applySetSessionTitle(params: {
   if (memSession === undefined) throw new Error(`会话不存在：${sessionId}`);
   syncMemoryTitleState(memSession, nextTitle, nextSource, nextUpdatedAt);
   return { sessionId, title: nextTitle, titleSource: nextSource, titleUpdatedAt: nextUpdatedAt };
+}
+
+
+/** 从会话 meta 中提取分配对话审计关联字段（sessionRole / dispatcherSessionId / Target / Action）。 */
+export function extractDispatcherMetaFields(meta: Record<string, unknown>): {
+  readonly sessionRole?: string;                  /** 会话角色 */
+  readonly dispatcherSessionId?: string;          /** 分配审计会话编号 */
+  readonly dispatcherTargetSessionId?: string;    /** 分配目标会话编号 */
+  readonly dispatcherAction?: string;             /** 话题分配动作 */
+} {
+  const lastRoute = recordUtils.toPlainObject(meta.lastTopicRoute);
+  const sessionRole = recordUtils.readOptionalText({ record: meta, key: 'sessionRole' });
+  const dispatcherSessionId = recordUtils.readOptionalText({ record: meta, key: 'dispatcherSessionId' })
+    ?? recordUtils.readOptionalText({ record: lastRoute, key: 'dispatcherSessionId' });
+  const dispatcherTargetSessionId = recordUtils.readOptionalText({ record: meta, key: 'dispatcherTargetSessionId' });
+  const dispatcherAction = recordUtils.readOptionalText({ record: meta, key: 'dispatcherAction' })
+    ?? recordUtils.readOptionalText({ record: lastRoute, key: 'mode' });
+  return {
+    ...(sessionRole !== undefined ? { sessionRole } : {}),
+    ...(dispatcherSessionId !== undefined ? { dispatcherSessionId } : {}),
+    ...(dispatcherTargetSessionId !== undefined ? { dispatcherTargetSessionId } : {}),
+    ...(dispatcherAction !== undefined ? { dispatcherAction } : {}),
+  };
 }

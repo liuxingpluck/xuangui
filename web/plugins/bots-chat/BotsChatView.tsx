@@ -2,11 +2,11 @@
  * 积木 AI 对话插件主视图与左侧统一会话列表组件（BotsChatView）：
  * 1. 左侧混合消息列表平等混排机器人与多 AI 群聊（置顶优先 → 最近活跃时间倒序，支持搜索与右键菜单）；
  * 2. 订阅 FocusStageHelpers.useChatLiveAndUnread 实时维护未读红点与任务栏闪烁；
- * 3. 右侧呈现连续聊天流并按需滑出专属管理面板 BotConfigDrawer 或群聊配置弹窗 GroupRoomModal。
+ * 3. 右侧呈现连续聊天流并按需打开居中可拖动管理弹框 BotConfigDrawer 或群聊配置弹窗 GroupRoomModal。
  */
 import {
   MenuUnfoldOutlined, PlusOutlined, PushpinFilled, PushpinOutlined,
-  ReloadOutlined, RobotOutlined, SearchOutlined, SettingOutlined, TeamOutlined,
+  ReloadOutlined, RobotOutlined, SearchOutlined, SettingOutlined, TeamOutlined, UnorderedListOutlined,
 } from '@ant-design/icons';
 import { Button, Drawer, Dropdown, Tooltip } from 'antd';
 import { Fragment, useEffect, useMemo, useState, type JSX } from 'react';
@@ -14,12 +14,17 @@ import type * as apiClient from '../../core/ApiClient.ts';
 import { switchActiveBot, useChatStore } from '../../flow.ts';
 import { useI18n } from '../../i18n/I18nStore.ts';
 import {
+  buildPaneResizerProps, useCompactSidebar,
   DEFAULT_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, SIDEBAR_WIDTH_STORAGE_KEY, usePaneResize,
 } from '../../shared/PaneResizeHook.ts';
 import { useBotStore } from '../../stores/BotStore.ts';
+import type { BotProfile } from '../../types/Types.ts';
 import { BotConfigDrawer, CreateBotModal, GroupRoomModal } from './BotModals.tsx';
 import { ChatPane } from './ChatPane.tsx';
 import * as focusHelpers from './FocusStageHelpers.ts';
+import {
+  readStoredTopicColumnOpen, saveStoredTopicColumnOpen, TopicColumn,
+} from './TopicColumn.tsx';
 
 
 // ======================================= 1. 常量、属性契约与时间/置顶持久化工具 =======================================
@@ -33,10 +38,19 @@ export interface BotsChatViewProps {
 
 interface UnifiedChatEntry {
   readonly id: string; readonly rowKey: string; readonly name: string; readonly isGroup: boolean;
+  readonly isDefaultDriver?: boolean; readonly workspaceId?: string;
   readonly isLinked?: boolean; readonly avatarUrl: string; readonly pinned: boolean;
   readonly lastMessageAt: number; readonly preview: string; readonly badgeText: string;
   readonly sortFallbackIdx: number; readonly groupRef?: apiClient.GroupRoomItem;
   readonly children?: readonly UnifiedChatEntry[];
+}
+
+function resolvePrimaryDriverId(bots: readonly BotProfile[]): string {
+  const explicit = bots.find((b) => b.isDefaultDriver === true);
+  if (explicit !== undefined) return explicit.id;
+  const byId = bots.find((b) => b.id === 'assistant' || b.id === 'default');
+  if (byId !== undefined) return byId.id;
+  return bots[0]?.id ?? '';
 }
 
 function readStoredIdList(storageKey: string): readonly string[] {
@@ -63,7 +77,12 @@ function formatShortChatTime(ts: number): string {
 
 // ======================================= 2. 左侧统一单聊/群聊会话列表子组件 =======================================
 
-function BotSidebar(props: { readonly onAfterSelect?: () => void }): JSX.Element {
+function BotSidebar(props: {
+  readonly topicColumnOpen: boolean;
+  readonly onToggleTopicColumn: () => void;
+  readonly onOpenBotConfig: (botId: string) => void;
+  readonly onAfterSelect?: () => void;
+}): JSX.Element {
   const { t } = useI18n();
   const { bots, groups, selectedBotId, loadingBots, loadBots, loadGroups } = useBotStore();
   const activeChatBotId = useChatStore((s) => s.activeBotId);
@@ -78,7 +97,9 @@ function BotSidebar(props: { readonly onAfterSelect?: () => void }): JSX.Element
   const [modalOpen, setModalOpen] = useState(false);
   const [createBotOpen, setCreateBotOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<apiClient.GroupRoomItem | null>(null);
-  const { unreadByBotId, markRead } = focusHelpers.useChatLiveAndUnread(loadBots, selectedBotId);
+  const { unreadByBotId } = focusHelpers.useChatLiveAndUnread(loadBots, selectedBotId);
+
+  const primaryDriverId = useMemo(() => resolvePrimaryDriverId(bots), [bots]);
 
   useEffect(() => {
     if (activeChatBotId.length === 0 || timelineEntries.length === 0) return;
@@ -98,11 +119,14 @@ function BotSidebar(props: { readonly onAfterSelect?: () => void }): JSX.Element
     }
   }, [activeChatBotId, timelineEntries]);
 
-  const togglePin = (chatId: string): void => setPinnedIds((prev) => {
-    const next = prev.includes(chatId) ? prev.filter((item) => item !== chatId) : [chatId, ...prev];
-    focusHelpers.savePinnedBotIds(next);
-    return next;
-  });
+  const togglePin = (chatId: string): void => {
+    if (chatId === primaryDriverId) return;
+    setPinnedIds((prev) => {
+      const next = prev.includes(chatId) ? prev.filter((item) => item !== chatId) : [chatId, ...prev];
+      focusHelpers.savePinnedBotIds(next);
+      return next;
+    });
+  };
   const toggleParentCollapse = (parentId: string): void => setCollapsedParentIds((prev) => {
     let next: readonly string[];
     if (prev.includes(parentId)) next = prev.filter((item) => item !== parentId);
@@ -120,6 +144,7 @@ function BotSidebar(props: { readonly onAfterSelect?: () => void }): JSX.Element
       return { ts, preview };
     };
     const sortEntries = (list: UnifiedChatEntry[]): UnifiedChatEntry[] => list.sort((a, b) => {
+      if (Boolean(a.isDefaultDriver) !== Boolean(b.isDefaultDriver)) return a.isDefaultDriver ? -1 : 1;
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
       if (a.pinned && b.pinned) { const d = pinnedIds.indexOf(a.id) - pinnedIds.indexOf(b.id); if (d !== 0) return d; }
       if (a.lastMessageAt !== b.lastMessageAt) return b.lastMessageAt - a.lastMessageAt;
@@ -133,15 +158,17 @@ function BotSidebar(props: { readonly onAfterSelect?: () => void }): JSX.Element
     for (const bot of bots) {
       const { ts, preview } = mergeLive(bot.id, bot.lastMessageAt, bot.lastMessagePreview, '');
       const ws = bot.workspace.trim();
+      const isDriver = bot.isDefaultDriver === true || bot.id === primaryDriverId;
       const entry: UnifiedChatEntry = {
         id: bot.id, rowKey: bot.id, name: bot.name, isGroup: false,
+        isDefaultDriver: isDriver, workspaceId: ws || 'default',
         avatarUrl: focusHelpers.resolveBotAvatarUrl(bot, false),
-        pinned: pinnedIds.includes(bot.id), lastMessageAt: ts, preview,
+        pinned: isDriver || pinnedIds.includes(bot.id), lastMessageAt: ts, preview,
         badgeText: ws.length > 0 && ws !== 'default' ? ws : '', sortFallbackIdx: idx++,
       };
       entryById.set(bot.id, entry);
       const parentId = (bot.parentBotId ?? '').trim();
-      if (parentId.length > 0 && parentId !== bot.id && botById.has(parentId)) {
+      if (!isDriver && parentId.length > 0 && parentId !== bot.id && botById.has(parentId)) {
         const list = childrenByParent.get(parentId) ?? [];
         list.push(entry);
         childrenByParent.set(parentId, list);
@@ -190,7 +217,7 @@ function BotSidebar(props: { readonly onAfterSelect?: () => void }): JSX.Element
       return out;
     };
     return buildTree(roots, 0);
-  }, [bots, groups, liveActivity, pinnedIds, searchText]);
+  }, [bots, groups, liveActivity, pinnedIds, primaryDriverId, searchText]);
 
   const openGroup = (g: apiClient.GroupRoomItem | null): void => { setEditingGroup(g); setModalOpen(true); };
   const sumNestedUnread = (nodes: readonly UnifiedChatEntry[]): number => {
@@ -213,13 +240,17 @@ function BotSidebar(props: { readonly onAfterSelect?: () => void }): JSX.Element
     if (unreadCount > 99) unreadBadge = '99+';
     else if (unreadCount > 0) unreadBadge = String(unreadCount);
     const timeText = formatShortChatTime(entry.lastMessageAt);
+    const isDriver = entry.isDefaultDriver === true;
+    const canTogglePin = !entry.isLinked && !isDriver;
     const pinLabel = entry.pinned ? '取消置顶' : '置顶';
-    const menuItems = entry.isLinked ? [] : [{ key: 'pin', label: pinLabel }];
+    const menuItems = canTogglePin ? [{ key: 'pin', label: pinLabel }] : [];
     if (entry.isGroup && entry.groupRef) menuItems.push({ key: 'edit-group', label: '群聊成员与代理设置' });
+    else if (!entry.isGroup) menuItems.push({ key: 'edit-bot', label: '配置、定时任务与渠道管理' });
     let rowCls = 'jb-chatrow';
     if (depth === 1) rowCls = 'jb-chatrow jb-chatrow--child';
     else if (depth >= 2) rowCls = 'jb-chatrow jb-chatrow--child jb-chatrow--l3';
     if (entry.isLinked) rowCls += ' jb-chatrow--linked';
+    if (isDriver) rowCls += ' jb-chatrow--driver';
     let childWrapCls = 'jb-chatrow-children';
     if (depth >= 1) childWrapCls += ' jb-chatrow-children--l3';
     return (
@@ -229,11 +260,12 @@ function BotSidebar(props: { readonly onAfterSelect?: () => void }): JSX.Element
           onClick: ({ key }) => {
             if (key === 'pin') togglePin(entry.id);
             else if (key === 'edit-group' && entry.groupRef) openGroup(entry.groupRef);
+            else if (key === 'edit-bot') { props.onOpenBotConfig(entry.id); props.onAfterSelect?.(); }
           },
         }}>
           <div className={rowCls} data-active={isActive} data-pinned={entry.pinned}>
             <button type="button" role="option" aria-selected={isActive} className="jb-chatrow__main"
-              onClick={() => { markRead(entry.id); switchActiveBot({ botId: entry.id }); props.onAfterSelect?.(); }}>
+              onClick={() => { switchActiveBot({ botId: entry.id }); props.onAfterSelect?.(); }}>
               <span className="jb-chatrow__avatar" data-group={entry.isGroup} aria-hidden="true">
                 <img className="jb-avatar-gif" src={entry.avatarUrl} alt="" />
                 {unreadBadge.length > 0 && <span className="jb-chatrow__unread">{unreadBadge}</span>}</span>
@@ -254,7 +286,7 @@ function BotSidebar(props: { readonly onAfterSelect?: () => void }): JSX.Element
                     aria-label={isCollapsed ? '展开子会话' : '收起子会话'}
                     onClick={(ev) => { ev.stopPropagation(); toggleParentCollapse(entry.id); }}>
                     {`${isCollapsed ? '▸' : '▾'} ${String(children.length)}`}</button></Tooltip>)}
-              {!entry.isLinked && (
+              {canTogglePin && (
                 <Tooltip title={pinLabel}>
                   <button type="button" className="jb-chatrow__act-btn" data-pinned={entry.pinned}
                     aria-label={pinLabel} onClick={(ev) => { ev.stopPropagation(); togglePin(entry.id); }}>
@@ -263,6 +295,15 @@ function BotSidebar(props: { readonly onAfterSelect?: () => void }): JSX.Element
                 <Tooltip title="群聊成员与代理设置">
                   <button type="button" className="jb-chatrow__act-btn" aria-label={`配置群聊 ${entry.name}`}
                     onClick={(ev) => { ev.stopPropagation(); if (entry.groupRef) openGroup(entry.groupRef); }}>
+                    <SettingOutlined /></button></Tooltip>)}
+              {!entry.isGroup && (
+                <Tooltip title="配置、定时任务与渠道管理">
+                  <button type="button" className="jb-chatrow__act-btn" aria-label={`配置 ${entry.name}`}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      props.onOpenBotConfig(entry.id);
+                      props.onAfterSelect?.();
+                    }}>
                     <SettingOutlined /></button></Tooltip>)}</span></div>
         </Dropdown>
         {hasChildren && !isCollapsed && (
@@ -272,6 +313,10 @@ function BotSidebar(props: { readonly onAfterSelect?: () => void }): JSX.Element
     );
   };
 
+  let topicBtnCls = 'jb-chatlist-head__topic-btn';
+  if (props.topicColumnOpen) topicBtnCls += ' is-active';
+  const topicToggleLabel = props.topicColumnOpen ? '收起主题竖栏' : '展开主题竖栏';
+
   return (
     <section className="jb-sidebar__bots" aria-label="消息会话列表">
       <div className="jb-chatlist-head">
@@ -279,6 +324,11 @@ function BotSidebar(props: { readonly onAfterSelect?: () => void }): JSX.Element
           <SearchOutlined className="jb-chatlist-head__search-icon" />
           <input type="text" className="jb-chatlist-head__input" value={searchText} placeholder={t('common.search')}
             aria-label={t('common.search')} onChange={(ev) => setSearchText(ev.target.value)} /></div>
+        <Tooltip title={topicToggleLabel}>
+          <Button type="text" size="small" className={topicBtnCls}
+            icon={<UnorderedListOutlined />} aria-label={topicToggleLabel}
+            aria-pressed={props.topicColumnOpen}
+            onClick={props.onToggleTopicColumn} /></Tooltip>
         <Dropdown trigger={['click']} menu={{
           items: [
             { key: 'new-bot', icon: <RobotOutlined />, label: '新建机器人 / 接入外部 Agent' },
@@ -330,13 +380,28 @@ export function BotsChatView(props: BotsChatViewProps): JSX.Element {
   const [configOpen, setConfigOpen] = useState(false);
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [topicColumnOpen, setTopicColumnOpen] = useState<boolean>(readStoredTopicColumnOpen);
   const { groups, selectedBotId, loadGroups } = useBotStore();
   const activeGroup = useMemo(() => groups.find((item) => item.id === selectedBotId), [groups, selectedBotId]);
+
+  const setTopicOpen = (next: boolean): void => {
+    setTopicColumnOpen(next);
+    saveStoredTopicColumnOpen(next);
+  };
+  const toggleTopicColumn = (): void => {
+    setTopicColumnOpen((prev) => {
+      const next = !prev;
+      saveStoredTopicColumnOpen(next);
+      return next;
+    });
+  };
 
   useEffect(() => {
     const onUiCmd = (ev: Event): void => {
       const cmd = (ev as CustomEvent<focusHelpers.UiControlCommandPayload>).detail;
-      if (cmd !== undefined && typeof cmd.sidebarCollapsed === 'boolean') setSidebarCollapsed(cmd.sidebarCollapsed);
+      if (cmd === undefined) return;
+      if (typeof cmd.sidebarCollapsed === 'boolean') setSidebarCollapsed(cmd.sidebarCollapsed);
+      if (typeof cmd.topicColumnOpen === 'boolean') setTopicOpen(cmd.topicColumnOpen);
     };
     window.addEventListener(focusHelpers.UI_COMMAND_EVENT, onUiCmd);
     return () => window.removeEventListener(focusHelpers.UI_COMMAND_EVENT, onUiCmd);
@@ -346,34 +411,50 @@ export function BotsChatView(props: BotsChatViewProps): JSX.Element {
     if (activeGroup !== undefined) { setConfigOpen(false); setGroupModalOpen(true); return; }
     setGroupModalOpen(false); setConfigOpen((prev) => !prev);
   };
+  const handleOpenBotConfig = (botId: string): void => {
+    const cleanId = botId.trim();
+    if (cleanId.length === 0) return;
+    if (useBotStore.getState().selectedBotId !== cleanId) switchActiveBot({ botId: cleanId });
+    setGroupModalOpen(false);
+    setConfigOpen(true);
+  };
 
+  // 桌面导航占 56px，主题栏至少 200px，给主对话保留 360px。
+  const chatBudget = Math.max(0, window.innerWidth - 56 - 360);
+  const availableSidebarWidth = chatBudget - (topicColumnOpen ? 200 : 0);
   const sidebarResize = usePaneResize({
     storageKey: SIDEBAR_WIDTH_STORAGE_KEY, defaultWidth: DEFAULT_SIDEBAR_WIDTH,
-    minWidth: MIN_SIDEBAR_WIDTH, getMaxWidth: () => MAX_SIDEBAR_WIDTH, edge: 'right',
+    minWidth: MIN_SIDEBAR_WIDTH, edge: 'right',
+    getMaxWidth: () => Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, availableSidebarWidth)),
   });
   const sidebarClass = sidebarResize.isResizing ? 'jb-sidebar is-resizing' : 'jb-sidebar';
-  let resizerClass = 'jb-pane-resizer jb-pane-resizer--right';
-  if (sidebarResize.isResizing) resizerClass += ' is-active';
+  const compactSidebar = useCompactSidebar();
+  const resizer = buildPaneResizerProps(sidebarResize, 'right', '拖动调整左侧栏宽度，双击恢复默认');
+  const sidebarWidth = sidebarCollapsed ? 24 : sidebarResize.width;
+  const maxTopicWidth = Math.min(500, chatBudget - sidebarWidth);
 
   return (
-    <div className="jb-workspace">
-      {!sidebarCollapsed && (
+    <div className="jb-workspace jb-chat-workspace">
+      {!compactSidebar && !sidebarCollapsed && (
         <aside className={sidebarClass} style={{ width: sidebarResize.width, flexBasis: sidebarResize.width }}
           aria-label="机器人侧边栏">
-          <BotSidebar />
-          <div className={resizerClass} role="separator" aria-orientation="vertical"
-            aria-label="拖动调整左侧栏宽度（双击恢复默认）" title="拖动调整左侧栏宽度，双击恢复默认"
-            onPointerDown={sidebarResize.handlePointerDown} onDoubleClick={sidebarResize.handleResetWidth} /></aside>)}
-      {sidebarCollapsed && (
+          <BotSidebar topicColumnOpen={topicColumnOpen} onToggleTopicColumn={toggleTopicColumn}
+            onOpenBotConfig={handleOpenBotConfig} />
+          <div {...resizer} /></aside>)}
+      {!compactSidebar && sidebarCollapsed && (
         <Tooltip title="展开左侧机器人列表" placement="right">
           <button type="button" className="jb-sidebar-expand-tab" aria-label="展开左侧机器人列表"
             onClick={() => setSidebarCollapsed(false)}><MenuUnfoldOutlined /></button></Tooltip>)}
-      <Drawer title="机器人列表" placement="left" size={288} open={props.mobileSidebarOpen}
+      <TopicColumn open={topicColumnOpen && !compactSidebar} maxWidth={maxTopicWidth}
+        onCollapse={() => setTopicOpen(false)} />
+      {compactSidebar && <Drawer title="机器人列表" placement="left" size={280} open={props.mobileSidebarOpen}
         onClose={props.onCloseMobileSidebar}
         styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', height: '100%' } }}>
-        <BotSidebar onAfterSelect={props.onCloseMobileSidebar} /></Drawer>
+        <BotSidebar topicColumnOpen={topicColumnOpen} onToggleTopicColumn={toggleTopicColumn}
+          onOpenBotConfig={handleOpenBotConfig} onAfterSelect={props.onCloseMobileSidebar} /></Drawer>}
       <ChatPane configOpen={configOpen || groupModalOpen} onToggleConfig={handleToggleTopConfig} />
-      <BotConfigDrawer open={configOpen && activeGroup === undefined} onClose={() => setConfigOpen(false)} />
+      <BotConfigDrawer key={selectedBotId} open={configOpen && activeGroup === undefined}
+        onClose={() => setConfigOpen(false)} />
       <GroupRoomModal open={groupModalOpen && activeGroup !== undefined} editingGroup={activeGroup ?? null}
         onClose={() => setGroupModalOpen(false)} onSaved={() => void loadGroups({ silent: true })}
         onDeleted={({ groupId }) => void loadGroups({ silent: true }).then(() => {

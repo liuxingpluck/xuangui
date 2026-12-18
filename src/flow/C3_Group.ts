@@ -2,34 +2,9 @@
 import type { Bus } from '../Bus.ts';
 import * as groupRoomUtils from '../utils/BoardAndRoomUtils.ts';
 import * as recordUtils from '../utils/RecordUtils.ts';
+import * as inbox from '../plugins/bots/ChannelInbox.ts';
+import * as prompt from '../plugins/bots/HarnessPrompt.ts';
 import * as relayRoutes from '../plugins/ch_web_api/RelayDelivery.ts';
-
-
-// ======================================= 群聊上下文 =======================================
-/** 群消息广播时携带的最近历史发言条数上限。 */
-const RECENT_CONTEXT_LIMIT = 8;
-/** 读取指定群聊最近若干条历史发言作为上下文摘要。 */
-function readRecentGroupMessages(
-  bus: Bus, groupId: string,
-): readonly { readonly role: string; readonly sender: string; readonly text: string }[] {
-  try {
-    const rows = bus.CallFn({
-      from: 'ch_web_api', plugin: 'store', fn: 'queryAll',
-      args: [{
-        sql: 'SELECT role, sender, content FROM bot_messages WHERE bot_id = ? ORDER BY created_at DESC LIMIT ?',
-        params: [groupId, RECENT_CONTEXT_LIMIT],
-      }],
-      reason: '读取多 AI 群聊最近几条发言作为广播上下文',
-    });
-    return [...rows].reverse().map((r) => ({
-      role: typeof r.role === 'string' && r.role.length > 0 ? r.role : 'assistant',
-      sender: typeof r.sender === 'string' && r.sender.length > 0 ? r.sender : 'user',
-      text: (typeof r.content === 'string' ? r.content : '').slice(0, 600),
-    }));
-  } catch {
-    return [];
-  }
-}
 
 
 // ======================================= 派发给群成员并控制互聊轮数 =======================================
@@ -38,6 +13,8 @@ export function createGroupFlow({ bus, notifyRelayWaiters }: {
   bus: Bus;                                                              /** 跨插件调用 */
   notifyRelayWaiters: (input: { readonly workerId: string }) => void;    /** 唤醒等待本轮消息的中继 */
 }) {
+  const dispatchCount = new Map<string, number>();
+  const MAX_DISPATCHES = 64;
   const setMemberTyping = (
     botId: string, memberId: string, memberName: string, active: boolean, sessionId?: string,
   ): void => {
@@ -63,25 +40,20 @@ export function createGroupFlow({ bus, notifyRelayWaiters }: {
     });
     if (targets.length === 0) return 0;
 
-    const recentMessages = readRecentGroupMessages(bus, input.room.id);
-    const recentText = recentMessages.map((m) => `[${m.sender}]: ${m.text}`).join('\n');
-    const headerLine = `【多AI群聊 · ${input.room.name} | 第 ${String(input.hop)}/${String(input.room.maxAiHops)} 轮`
-      + ` | 发言人：${input.senderName}】`;
-    const relayPrompt = [
-      headerLine,
-      input.text, '',
-      recentText.length > 0 ? `--- 近期群聊记录 ---\n${recentText}` : '',
-      '--- 群协作规则 ---',
-      '1. 如你有新观点、执行结果或对其他 AI 的补充指导，请直接回复；',
-      '2. 若无新补充请只回复 [PASS] 保持安静，避免群内刷屏；',
-      '3. 如需把讨论收敛到聚焦画布，可调用 focus_set 点亮本群 1~5 张工作卡。',
-    ].filter((line) => line.length > 0).join('\n');
+    const recentMessages = bus.CallFn({
+      from: 'ch_web_api', plugin: 'sessionStore', fn: 'listGroupMessages',
+      args: [input.room.id], reason: '为群消息派发读取最近发言',
+    });
+    const relayPrompt = prompt.groupMemberPrompt({ ...input, recentMessages });
 
     const configSnap = bus.ReadVal({
       from: 'ch_web_api', plugin: 'resources', key: 'config', reason: '群消息派发时读取最新机器人配置以统一支持本地模型/agy_cli/中继/Webhook',
     });
     let dispatched = 0;
     for (const member of targets) {
+      const key = input.room.id + ':' + input.sessionId;
+      const count = dispatchCount.get(key) ?? 0;
+      if (count >= MAX_DISPATCHES) break;
       const linkedBot = configSnap.bots.find((b) => (
         (member.botId.length > 0 && b.id === member.botId) || b.id === member.id || b.name === member.name
       ));
@@ -102,10 +74,11 @@ export function createGroupFlow({ bus, notifyRelayWaiters }: {
       // ======================================= 中继投递后等待 D4 回执 =======================================
       if (mode === 'relay') {
         const workerId = worker || member.workerId || memberName;
-        relayRoutes.execRelaySql(bus, relayRoutes.SQL_INS_RELAY, [
-          workerId, room.id, 'group', sessionId, relayPrompt,
-          JSON.stringify(groupMeta), JSON.stringify(['web']), 'pending', '', Date.now(), 0,
-        ], '向群聊中继成员投递消息');
+        const created = inbox.写入外置中继收件({
+          bus, workerId, botId: room.id, channel: 'group', sessionId, text: relayPrompt, metadata: groupMeta,
+        });
+        if (!created) continue;
+        recordUtils.setBoundedMap(dispatchCount, key, count + 1, 2048);
         notifyRelayWaiters({ workerId });
         setMemberTyping(room.id, memberId, memberName, true, sessionId);
         dispatched += 1;
@@ -118,6 +91,7 @@ export function createGroupFlow({ bus, notifyRelayWaiters }: {
       if (mode === 'bot' && !linkedBot) continue;
       if (mode === 'webhook' && !url) continue;
       if (mode !== 'bot' && mode !== 'webhook') continue;
+      recordUtils.setBoundedMap(dispatchCount, key, count + 1, 2048);
       dispatched += 1;
       setMemberTyping(room.id, memberId, memberName, true, sessionId);
       void (async () => {
@@ -127,20 +101,21 @@ export function createGroupFlow({ bus, notifyRelayWaiters }: {
             from: 'ch_web_api', plugin: 'bots', fn: 'receiveMessage',
             args: [{
               botId: linkedBot.id, channel: 'group', sender: input.senderName,
+              mergeKey: [room.id, sessionId, memberId, hop, recordUtils.generateId20()].join(':'),
               scopeKey: 'group:' + room.id, text: relayPrompt, sessionKind: 'work',
             }],
             reason: '群聊调用本机机器人，隔离单聊历史',
           });
+          if (result.index < result.count - 1) return;
           const row = await result.turn.runResult;
           if (row.state !== 'failed' && row.state !== 'stopped') text = row.reply.trim();
           if (text.startsWith('Unable to connect')) text = '';
         } else {
           const response = await groupRoomUtils.dispatchWebhookWithProxy({
             url, proxy: hook?.proxy || member.webhookProxy, token: hook?.token || member.webhookToken,
-            payload: {
-              event: 'group.message', ...groupMeta, sender: input.senderName, text: input.text, recentMessages,
-              replyEndpoint: '/api/groups/' + encodeURIComponent(room.id) + '/member-reply',
-            },
+            payload: prompt.groupWebhookPayload({
+              ...groupMeta, sessionId, sender: input.senderName, text: input.text, recentMessages,
+            }),
           });
           if (!response.ok) throw new Error(response.error);
           if (!response.replyText) return; // 对端稍后通过 member-reply 回传，保留输入状态。

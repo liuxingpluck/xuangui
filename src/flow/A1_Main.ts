@@ -7,6 +7,7 @@ import { Decision } from '../plugins/decision/Index.ts';
 import { ModelRunner } from '../plugins/model-runner/Index.ts';
 import { ModelTree } from '../plugins/model-tree/Index.ts';
 import { Scheduler } from '../plugins/scheduler/Index.ts';
+import { ScreenGuide } from '../plugins/screen-guide/Index.ts';
 import { SessionStore } from '../plugins/session-store/Index.ts';
 import { Store } from '../plugins/store/Index.ts';
 import { VoiceAsr } from '../plugins/voice-asr/Index.ts';
@@ -86,11 +87,15 @@ export async function createApp(options: CreateAppOptions = {}): Promise<busServ
     await bus.Mount({ plugin: BuiltinTools, config: { bus }, reason: '登记文件操作与工作子会话工具' });
     if (enableStore) {
       await bus.Mount({ plugin: Store, config: { bus, dbPath: options.dbPath }, reason: '打开 SQLite 数据库' });
-      await bus.Mount({ plugin: SessionStore, config: { bus }, reason: '持久化会话与消息' });
+      const recoverStaleRunningOnBoot = options.recoverStaleRunningOnBoot ?? true;
+      await bus.Mount({ plugin: SessionStore, config: { bus, recoverStaleRunningOnBoot }, reason: '持久化会话与消息' });
     }
     await bus.Mount({ plugin: ModelRunner, config: { bus }, reason: '响应模型调用' });
     await bus.Mount({ plugin: Bots, config: { bus }, reason: '接收渠道消息、组装提示词与保存战报' });
-    if (Array.isArray(config.raw.external_flows)) {
+    if (recordUtils.toPlainObject(config.raw.screen_overlay ?? config.raw.screen_guide).enabled !== false) {
+      await bus.Mount({ plugin: ScreenGuide, config: { bus }, reason: '加载桌面透明标注与代码领读内部插件' });
+    }
+    if (Array.isArray(config.raw.external_flows) && config.raw.external_flows.length > 0) {
       await bus.Mount({
         plugin: externalFlows.装配外部流程, config: { bus }, manifest: externalFlows.manifest,
         reason: '登记外部服务提供的流程工具',
@@ -157,8 +162,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<busServ
     async close(): Promise<void> {
       if (closed) return;
       closed = true;
-      bus.CallFn({
-        from: 'app', plugin: 'sessions', fn: 'stopAllRunning', args: ['服务停机'], reason: '停机卸载前一键停止全部运行中会话防止挂死',
+      await bus.CallFn({
+        from: 'app', plugin: 'sessions', fn: 'stopAllAndDrain', args: ['服务停机'], reason: '卸载前停止并等待会话收尾',
       });
       await ctx.fiber.dispose();
     },

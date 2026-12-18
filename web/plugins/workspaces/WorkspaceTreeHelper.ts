@@ -5,6 +5,7 @@
  * 2. 支持关键词搜索自动保留命中子节点及其全部祖先路径、已归档显隐过滤与环路防死循环保护；
  * 3. 调用方：WorkspaceSidebar.tsx、web/mobile/views/workspaces/*。
  */
+import * as logger from '../../core/Logger.ts';
 import type { SessionMapEdge, SessionMapNode } from '../../types/DomainTypes.ts';
 
 
@@ -132,8 +133,9 @@ export function buildSessionTreeRows(input: {
 
 /** 统一构造固定工作区对外暴露的同步会话 HTTP API 完整地址（兼容 HTTP/HTTPS 反代与桌面壳回退）。 */
 export function buildWorkspaceAgentApiUrl(wsId: string): string {
-  let origin = 'http://127.0.0.1:30086';
+  const origin = 'http://127.0.0.1:30086';
   const hasHttpWin = typeof window !== 'undefined' && /^https?:$/iu.test(window.location.protocol);
-  if (hasHttpWin && window.location.origin.length > 0) origin = window.location.origin;
-  return `${origin}/api/workspaces/${encodeURIComponent(wsId)}/agent/reply`;
+  const path = `/api/workspaces/${encodeURIComponent(wsId)}/agent/reply`;
+  if (!hasHttpWin) return origin + path;
+  return new URL(logger.resolveApiRequestPath(path), window.location.origin).href;
 }

@@ -18,6 +18,9 @@ import {
   buildChecklistItemUrl, copyTextSafe, extractErrorMessage, formatRelativeTimeLabel,
 } from '../../utils/CommonUtils.ts';
 import { ChecklistBlockList } from './ChecklistBlockList.tsx';
+import {
+  buildTagsForQuadrant, CHECKLIST_QUADRANTS, resolveChecklistQuadrant,
+} from './ChecklistQuadrantView.tsx';
 import { ChecklistParentBreadcrumb, ChecklistSubtaskSection } from './ChecklistSubtaskSection.tsx';
 
 
@@ -103,20 +106,46 @@ export function ChecklistDetailPane(props: ChecklistDetailPaneProps): JSX.Elemen
             </div>
           </div>
 
-          <Input className="jb-chk-detail__title-input" value={doc.renderedTitle} placeholder="输入任务标题…"
-            aria-label="任务标题" onChange={(ev) => doc.setTitleDraft(ev.target.value)}
-            onBlur={() => void doc.commitTitle()} onPressEnter={(ev) => ev.currentTarget.blur()} />
-          <div className="jb-chk-detail__tags-inline" aria-label="任务标签管理">
-            <TagOutlined className="jb-chk-detail__tags-icon" />
-            {item.tags.map((tag) => (
-              <Tag key={tag} color="blue" closable className="jb-chk-detail__tag-chip"
-                onClose={(ev) => { ev.preventDefault(); void updateTags(item.tags.filter((e) => e !== tag)); }}>
-                #{tag}
-              </Tag>
-            ))}
-            <Input size="small" className="jb-chk-detail__tag-input" value={doc.tagDraft} placeholder="+ 标签"
-              aria-label="行内新增标签" onChange={(ev) => doc.setTagDraft(ev.target.value)}
-              onPressEnter={() => void doc.addTags(item.tags, updateTags)} />
+          <div className="jb-chk-detail__title-tags-row">
+            <Input className="jb-chk-detail__title-input" value={doc.renderedTitle} maxLength={20}
+              showCount={{ formatter: ({ count }) => `${String(count)}/20` }}
+              placeholder="输入任务标题…" aria-label="任务标题"
+              onChange={(ev) => doc.setTitleDraft(ev.target.value)}
+              onBlur={() => void doc.commitTitle()} onPressEnter={(ev) => {
+                if (!ev.nativeEvent.isComposing) ev.currentTarget.blur();
+              }} />
+            <div className="jb-chk-detail__tags-inline" aria-label="任务标签管理">
+              <span className="jb-chk-detail-quads" role="group" aria-label="快捷切换四象限">
+                {CHECKLIST_QUADRANTS.map((q) => {
+                  const active = resolveChecklistQuadrant(item) === q.key;
+                  return (
+                    <button
+                      key={q.key}
+                      type="button"
+                      className="jb-chk-detail-quad-btn"
+                      data-tone={q.tone}
+                      data-active={active}
+                      title={`归入「${q.roman} ${q.title}」`}
+                      onClick={() => void updateTags(buildTagsForQuadrant(item.tags, q.key))}
+                    >
+                      {q.shortLabel}
+                    </button>
+                  );
+                })}
+              </span>
+              <TagOutlined className="jb-chk-detail__tags-icon" />
+              <Input size="small" className="jb-chk-detail__tag-input" value={doc.tagDraft} placeholder="+ 标签"
+                aria-label="行内新增标签" onChange={(ev) => doc.setTagDraft(ev.target.value)}
+                onPressEnter={(ev) => {
+                  if (!ev.nativeEvent.isComposing) void doc.addTags(item.tags, updateTags);
+                }} />
+              {item.tags.map((tag) => (
+                <Tag key={tag} color="blue" closable className="jb-chk-detail__tag-chip"
+                  onClose={(ev) => { ev.preventDefault(); void updateTags(item.tags.filter((e) => e !== tag)); }}>
+                  #{tag}
+                </Tag>
+              ))}
+            </div>
           </div>
         </header>
 
@@ -136,7 +165,7 @@ export function ChecklistDetailPane(props: ChecklistDetailPaneProps): JSX.Elemen
             </div>
           </section>
           <ChecklistSubtaskSection item={item} />
-          <ChecklistBlockList item={item} />
+          <ChecklistBlockList key={item.id} item={item} />
         </div>
       </div>
     </main>

@@ -24,13 +24,18 @@ interface ModelSearchSelectProps {
   readonly onChange: (nextValue: string) => void;
 }
 
+function getProviderId(value: string): string {
+  const slash = value.indexOf('/');
+  return slash > 0 ? value.slice(0, slash) : 'other';
+}
+
+
 function extractProviderChips(options: readonly ModelSearchOption[]): readonly ProviderChipItem[] {
   const counts = new Map<string, number>();
   for (const item of options) {
     const cleanVal = item.value.trim();
     if (!cleanVal) continue;
-    const slashIdx = cleanVal.indexOf('/');
-    const providerId = slashIdx > 0 ? cleanVal.slice(0, slashIdx) : 'other';
+    const providerId = getProviderId(cleanVal);
     counts.set(providerId, (counts.get(providerId) ?? 0) + 1);
   }
   return Array.from(counts.entries(), ([id, count]) => ({ id, count }));
@@ -45,7 +50,7 @@ function filterModelOptions(
   if (!cleanProvider && tokens.length === 0) return [...options];
   return options.filter((opt) => {
     const val = opt.value.trim();
-    if (cleanProvider && val !== cleanProvider && !val.startsWith(`${cleanProvider}/`)) return false;
+    if (cleanProvider && getProviderId(val) !== cleanProvider) return false;
     if (tokens.length === 0) return true;
     const hay = `${opt.value} ${opt.label}`.toLowerCase();
     return tokens.every((tok) => hay.includes(tok));
@@ -58,11 +63,17 @@ export function ModelSearchSelect(props: ModelSearchSelectProps): react.JSX.Elem
   const [query, setQuery] = react.useState('');
   const [providerFilter, setProviderFilter] = react.useState('');
   const inputRef = react.useRef<InputRef | null>(null);
-  const focusTimerRef = react.useRef<number | undefined>(undefined);
-
-  react.useEffect(() => () => {
-    if (focusTimerRef.current !== undefined) window.clearTimeout(focusTimerRef.current);
-  }, []);
+  react.useLayoutEffect(() => {
+    if (!open) return;
+    const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
+    const timer = window.setTimeout(() => {
+      if (document.activeElement === document.body) inputRef.current?.focus();
+    }, 40);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [open]);
 
   const labelByValue = react.useMemo(() => new Map(props.options.map((o) => [o.value, o.label])), [props.options]);
   const providerChips = react.useMemo(() => extractProviderChips(props.options), [props.options]);
@@ -75,17 +86,15 @@ export function ModelSearchSelect(props: ModelSearchSelectProps): react.JSX.Elem
 
   const handleOpenChange = (nextOpen: boolean): void => {
     setOpen(nextOpen);
-    if (!nextOpen) { setQuery(''); setProviderFilter(''); return; }
-    window.requestAnimationFrame(() => inputRef.current?.focus());
-    if (focusTimerRef.current !== undefined) window.clearTimeout(focusTimerRef.current);
-    focusTimerRef.current = window.setTimeout(() => {
-      focusTimerRef.current = undefined;
-      inputRef.current?.focus();
-    }, 40);
+    if (!nextOpen) {
+      setQuery('');
+      setProviderFilter('');
+    }
   };
 
   const handleSearchKeyDown = (ev: react.KeyboardEvent<HTMLInputElement>): void => {
     ev.stopPropagation();
+    if (ev.nativeEvent.isComposing) return;
     if (ev.key === 'Escape') { ev.preventDefault(); handleOpenChange(false); return; }
     if (ev.key === 'Enter' && filteredOptions.length > 0) {
       ev.preventDefault();

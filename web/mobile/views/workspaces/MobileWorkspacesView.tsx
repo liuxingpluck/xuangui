@@ -7,10 +7,12 @@
 import * as I from '@ant-design/icons';
 import { Alert, App as AntdApp, Button, Input, Tag } from 'antd';
 import { useEffect, useMemo, useState, type JSX } from 'react';
+import { useWorkspaceSender } from '../../../flow.ts';
 import { WorkspaceFilesDrawer } from '../../../plugins/workspaces/WorkspaceFilesDrawer.tsx';
 import {
   buildSessionTreeRows, buildWorkspaceAgentApiUrl, isNodeArchived,
 } from '../../../plugins/workspaces/WorkspaceTreeHelper.ts';
+import { useScopedDraft } from '../../../shared/ComposerDraft.ts';
 import { useWorkspaceStore } from '../../../stores/WorkspaceStore.ts';
 import type { SessionMapNode } from '../../../types/DomainTypes.ts';
 import type { SessionState } from '../../../types/Types.ts';
@@ -20,7 +22,7 @@ import {
 import {
   jumpToWorkspaceSessionTrace, mkAction, MobileActionSheet, MobileCenterSpin, MobileEmptyState, MobileField,
   MobileFormModal, MobileIconBtn, MobileRenameSessionModal, MobileTreeGuides, onEv, runWithToast,
-  useVisiblePoll, type MobileActionSheetItem,
+  useComposerAttachments, useVisiblePoll, type MobileActionSheetItem,
 } from '../../shared/MobileSharedParts.tsx';
 import { MobileWorkspaceForkSheet, MobileWorkspaceSessionView } from './MobileWorkspaceSessionView.tsx';
 
@@ -83,7 +85,7 @@ export function MobileWorkspacesView(): JSX.Element {
   // 1. 订阅工作区 Store，挂载目录初始加载与 4 秒可见态静默轮询
   const { message: antdMsg } = AntdApp.useApp();
   const {
-    workspaces, selectedWorkspaceId, inSessionView, mapSnapshot, loadingMap, mapError, searchKeyword,
+    workspaces, selectedWorkspaceId, selectedNodeId, inSessionView, mapSnapshot, loadingMap, mapError, searchKeyword,
     includeArchived, loadWorkspaces, selectWorkspace, loadWorkspaceMap, enterSessionView, enterNewSessionView,
     openFilesDrawer, setSearchKeyword, setIncludeArchived, patchSession,
   } = useWorkspaceStore();
@@ -99,9 +101,9 @@ export function MobileWorkspacesView(): JSX.Element {
   useEffect(() => {
     if (selectedWorkspaceId) void loadWorkspaceMap({ workspaceId: selectedWorkspaceId, silent: false });
   }, [selectedWorkspaceId, loadWorkspaceMap]);
-  useVisiblePoll(selectedWorkspaceId.length > 0, WORKSPACE_POLL_MS, () => {
-    void loadWorkspaceMap({ workspaceId: selectedWorkspaceId, silent: true });
-  });
+  useVisiblePoll(selectedWorkspaceId.length > 0, WORKSPACE_POLL_MS, () => (
+    loadWorkspaceMap({ workspaceId: selectedWorkspaceId, silent: true })
+  ));
 
 
   // 2. 派生树形会话行、归档计数及选中节点底部操作表动作项
@@ -110,6 +112,14 @@ export function MobileWorkspacesView(): JSX.Element {
   );
   const validSnap = mapSnapshot?.workspaceId === selectedWorkspaceId ? mapSnapshot : undefined;
   const nodes = validSnap?.nodes ?? []; const edges = validSnap?.edges ?? [];
+  // 返回目录时二级页会卸载。发送锁、草稿和上传计数留在目录，按工作区与会话分开。
+  const activeNode = nodes.find((node) => node.id === selectedNodeId);
+  const sender = useWorkspaceSender({
+    workspaceId: selectedWorkspaceId, selectedSessionId: selectedNodeId,
+    isArchived: activeNode !== undefined && isNodeArchived(activeNode),
+  });
+  const [text, setText] = useScopedDraft(sender.scope, '');
+  const att = useComposerAttachments(!inSessionView || sender.sending, sender.scope, selectedWorkspaceId);
   const archivedCount = validSnap?.archivedCount ?? nodes.filter((n) => isNodeArchived(n)).length;
   const treeRows = useMemo(
     () => buildSessionTreeRows({ nodes, edges, searchKeyword, includeArchived }),
@@ -162,7 +172,7 @@ export function MobileWorkspacesView(): JSX.Element {
 
   return (
     <section className="jb-m-workspaces-view" aria-label="手机端工作区视图">
-      {inSessionView && <MobileWorkspaceSessionView />}
+      {inSessionView && <MobileWorkspaceSessionView sender={sender} text={text} setText={setText} att={att} />}
       {!inSessionView && (
         <section className="jb-m-ws-tree-view" aria-label="工作区树形会话目录">
           <div className="jb-m-ws-strip" role="tablist" aria-label="切换工作区">
